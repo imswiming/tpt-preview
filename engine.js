@@ -1,0 +1,790 @@
+// The heavy work, run in a background worker so the page stays smooth while it is dragged.
+// The page sends jobs; nothing here touches the page. Without workers (or in Node) the same code
+// runs where it is.
+(function engineModule(root) {
+  'use strict';
+
+  // The effects a track's chain can hold. Each control is [key, label, min, max, step, start, unit].
+  let trouble = ''; // why a plugin could not run, for the page to show
+  const stereo = (track) => (track.length > 1 ? track : [track[0], track[0]]);
+  const band = (type, freq, gain, q, slope = 12) => ({ type, freq, gain, q, slope, on: true, spectral: false });
+  const eqThree = (p) => [band('lowshelf', 200, p.low, 0.71), band('bell', p.midHz, p.mid, 1), band('highshelf', 4000, p.high, 0.71)];
+  const cuts = (p) => [p.lowHz > 20 && band('lowcut', p.lowHz, 0, 0.71, 24),
+    p.highHz < 20000 && band('highcut', p.highHz, 0, 0.71, 24)].filter(Boolean);
+  // The fixed bands: in linear phase, one long filter (which takes no account of modulation, as
+  // the export doesn't).
+  const fixedStages = (fixed, linear) => {
+    if (!fixed.length) return [];
+    if (linear) return [{ type: 'linear', bands: fixed.map(({ mods, ...b }) => b) }];
+    return [{ type: 'sections', bands: fixed }];
+  };
+  // The graph equalizer's bands, as the player can take them a moment at a time: null if it can't
+  // (added harmonics are shaped by the whole recording). `quick` takes it anyway, without them, to
+  // hear while the exact one is worked out.
+  const liveEq = ({ bands, linear }, quick) => {
+    const on = bands.filter((b) => b.on !== false);
+    const added = on.filter((b) => b.add && b.add !== 'off'), kept = on.filter((b) => !added.includes(b));
+    if (!quick && added.some((b) => b.add === 'harmonics')) return null;
+    const fixed = kept.filter((b) => !b.spectral), moving = kept.filter((b) => b.spectral && b.mode !== 'distort' && (b.mode === 'compress' || (b.mode === 'transient' && b.solo) || Math.abs(b.gain || 0) >= 0.1));
+    const dynamic = fixed.filter((b) => b.mode === 'compress');
+    const changed = [...fixedStages(fixed, linear), dynamic.length && { type: 'dyneq', bands: dynamic },
+      moving.length && { type: 'spectralEq', bands: moving },
+      ...kept.filter((b) => b.spectral && b.mode === 'distort').map((band) => ({ type: 'distort', band }))].filter(Boolean);
+    const sounds = added.filter((b) => b.add !== 'harmonics');
+    if (!sounds.length) return changed;
+    // New sound is made from what the equalizer is fed, beside it, and laid on top.
+    const beside = (stages) => ({ stages, from: [[-1, 1]] });
+    return [{ type: 'map', nodes: [beside(changed), ...sounds.map(({ mods, ...band }, n) => beside([{ type: 'add', band, n }]))],
+      out: [[0, 1], ...sounds.map((_, n) => [n + 1, 1])] }];
+  };
+  const FX = {
+    graph: {
+      name: 'Equalizer (graph)', controls: [], params: () => ({ bands: [], linear: false }),
+      live: liveEq,
+      apply: (DSP, t, sr, p, onsets) => (p.bands.length ? DSP.applyEq(t, sr, p.bands, { linear: p.linear, onsets }) : t),
+    },
+    gain: {
+      name: 'Gain', controls: [['db', 'Level', -36, 24, 0.5, 0, ' dB']],
+      live: (p) => ({ type: 'gain', ...p }),
+      apply: (DSP, t, sr, p) => t.map((ch) => ch.map((v) => v * 10 ** (p.db / 20))),
+      stream: () => {
+        let was = null;
+        return {
+          process(p, l, r) {
+            const g = 10 ** (p.db / 20), from = was === null ? g : was;
+            was = g;
+            const ramp = (ch) => Float32Array.from(ch, (v, i) => v * (from + ((g - from) * (i + 1)) / ch.length));
+            return [ramp(l), ramp(r)];
+          },
+        };
+      },
+    },
+    eq: {
+      name: 'EQ Three', controls: [['low', 'Low', -18, 18, 0.5, 0, ' dB'], ['mid', 'Mid', -18, 18, 0.5, 0, ' dB'],
+        ['midHz', 'Mid at', 100, 8000, 10, 1000, ' Hz'], ['high', 'High', -18, 18, 0.5, 0, ' dB']],
+      live: (p) => ({ type: 'sections', bands: eqThree(p) }),
+      apply: (DSP, t, sr, p) => DSP.applyEq(t, sr, eqThree(p)),
+    },
+    filter: {
+      name: 'Filter', controls: [['lowHz', 'Low cut', 20, 2000, 5, 20, ' Hz'], ['highHz', 'High cut', 200, 20000, 50, 20000, ' Hz']],
+      live: (p) => ({ type: 'sections', bands: cuts(p) }),
+      apply: (DSP, t, sr, p) => DSP.applyEq(t, sr, cuts(p)),
+    },
+    shifter: {
+      name: 'Transient shifter', controls: [['lowMs', 'Lows', -10, 10, 0.1, 0, ' ms'], ['midMs', 'Mids', -10, 10, 0.1, 0, ' ms'],
+        ['highMs', 'Highs', -10, 10, 0.1, 0, ' ms']],
+      // (The player is given the hit markers along with the settings.)
+      live: (p) => (p.lowMs || p.midMs || p.highMs ? { type: 'shifter', ...p } : []),
+      apply: (DSP, t, sr, p, onsets) => DSP.shiftBands(t, sr, onsets, p),
+    },
+    harmonics: {
+      name: 'Harmonics', controls: [['lowHz', 'Make from', 20, 8000, 10, 100, ' Hz'], ['highHz', 'to', 40, 12000, 10, 2000, ' Hz'],
+        ['amountDb', 'Level', -48, 0, 1, -12, ' dB'], ['even', 'Even', 0, 1, 0.05, 1, ''], ['odd', 'Odd', 0, 1, 0.05, 0.5, '']],
+      live: (p) => ({ type: 'harmonics', lowHz: p.lowHz, highHz: p.highHz, amountDb: p.amountDb, levels: [p.even, p.odd, 0, 0, 0, 0, 0] }),
+      apply: (DSP, t, sr, p) => DSP.harmonicsOf(t, sr, { ...p, levels: [p.even, p.odd, 0, 0, 0, 0, 0] }),
+    },
+    spectral: {
+      name: 'Frequency limiter', controls: [['driveDb', 'Drive', 0, 36, 0.5, 0, ' dB'], ['ceilingDb', 'Ceiling', -60, 0, 1, -24, ' dB'],
+        ['slope', 'Slope', 0, 6, 0.5, 3, ' dB/oct'], ['smoothing', 'Smoothing', 0, 1, 0.05, 0.5, '']],
+      live: (p) => ({ type: 'spectral', ...p }),
+      apply: (DSP, t, sr, p) => DSP.spectralLimit(t, sr, p),
+    },
+    maximiser: {
+      name: 'Maximiser (clean limiter)', controls: [['driveDb', 'Drive', 0, 24, 0.5, 6, ' dB'], ['ceilingDb', 'Ceiling', -12, 0, 0.1, -1, ' dB']],
+      live: (p) => ({ type: 'max', ...p }),
+      apply: (DSP, t, sr, p) => DSP.maximize(t, sr, p),
+    },
+    limiter: {
+      name: 'Waveform limiter', controls: [['driveDb', 'Drive', 0, 36, 0.5, 0, ' dB'], ['ceilingDb', 'Ceiling', -24, 0, 0.1, -0.3, ' dB']],
+      live: (p) => ({ type: 'limit', ...p }),
+      apply: (DSP, t, sr, p) => DSP.limit(t, p),
+    },
+    fshift: {
+      name: 'Band frequency shifter', controls: [['lowHz', 'From', 20, 20000, 1, 200, ' Hz'], ['highHz', 'To', 20, 20000, 1, 2000, ' Hz'],
+        ['shiftHz', 'Shift by', -2000, 2000, 0.1, 0, ' Hz'], ['fineHz', 'Fine', -10, 10, 0.01, 0, ' Hz']],
+      live: (p) => ({ type: 'fshift', ...p }),
+      apply: (DSP, t, sr, p) => DSP.freqShift(t, sr, p),
+    },
+    // Runs a VST effect on this computer, through vsthost/vsthost.py. Too slow to run as it plays.
+    vst: {
+      name: 'VST plugin', controls: [], params: () => ({ id: '', name: '', values: {} }),
+      live: (p) => (p.id ? null : []),
+      apply: (DSP, t, sr, p) => {
+        if (!p.id) return t;
+        try {
+          return root.VST.processSync(p.id, p.values, t, sr);
+        } catch (e) {
+          trouble = `VST ${p.name}: ${e.message}`;
+          return t;
+        }
+      },
+    },
+    // Works on the other tracks, not this one: see duckRegions.
+    duck: {
+      name: 'Ducker', controls: [['thresholdDb', 'Threshold', -60, 0, 1, -30, ' dB'], ['beforeMs', 'Before', 0, 200, 1, 5, ' ms'],
+        ['afterMs', 'After', 5, 1000, 5, 150, ' ms'], ['amountDb', 'Duck by', 0, 48, 1, 12, ' dB'], ['fadeInMs', 'Fade in', 1, 500, 1, 10, ' ms'], ['fadeOutMs', 'Fade out', 1, 2000, 1, 60, ' ms'],
+        ['freqHz', 'Band at', 20, 16000, 1, 100, ' Hz'], ['widthOct', 'Width', 0.2, 4, 0.1, 1, ' oct']],
+      params: () => ({ targets: [], transient: true, useThreshold: true, thresholdDb: -30, beforeMs: 5, afterMs: 150,
+        amountDb: 12, fadeInMs: 10, fadeOutMs: 60, bandOnly: false, freqHz: 100, widthOct: 1 }),
+      live: () => [],
+      apply: (DSP, t) => t,
+    },
+    flanger: {
+      name: 'Flanger', controls: [['hiPassHz', 'Hi pass', 20, 2000, 5, 100, ' Hz'], ['mix', 'Dry/wet', 0, 1, 0.01, 0.5, ''], ['delayMs', 'Delay time', 0.1, 20, 0.05, 2.5, ' ms'],
+        ['feedback', 'Feedback', 0, 0.95, 0.01, 0.6, ''], ['lfoAmount', 'LFO amount', 0, 1, 0.01, 1, ''], ['shape', 'LFO shape', 0, 5, 1, 0, ''],
+        ['rateHz', 'LFO rate', 0.02, 8, 0.01, 0.11, ' Hz'], ['phase', 'LFO phase', 0, 360, 1, 180, '°'],
+        ['envAmount', 'Envelope', -1, 1, 0.01, 0, ''], ['envAttackMs', 'Attack', 0.5, 200, 0.5, 6, ' ms'], ['envReleaseMs', 'Release', 5, 2000, 5, 200, ' ms']],
+      // The polarity of the feedback is the ＋/− button beside the pad, not a slider.
+      params: () => ({ hiPassHz: 100, mix: 0.5, delayMs: 2.5, feedback: 0.6, negative: 0, followTrack: 0, followOctave: 0, followHold: 1, followMarked: 0, lfoAmount: 1, shape: 0, rateHz: 0.11, phase: 180, envAmount: 0, envAttackMs: 6, envReleaseMs: 200 }),
+      get choices() { return { shape: (root.DSP && root.DSP.FLANGE_SHAPES) || [] }; },
+      stream: (DSP, sr) => { const s = DSP.flangerStream(sr); return { process: (p, l, r) => s.process(p, l, r) }; },
+      live: (p) => ({ type: 'flanger', ...p }),
+      apply: (DSP, t, sr, p) => DSP.flanger(p.phase % 360 ? stereo(t) : t, sr, p),
+    },
+    bandsplit: {
+      name: 'Band split', controls: [['bands', 'Bands', 2, 3, 1, 2, ''], ['hz', 'Crossover', 20, 20000, 1, 200, ' Hz'], ['hz2', 'Upper crossover', 20, 20000, 1, 3000, ' Hz'], ['band', 'Output', 0, 3, 1, 3, '']],
+      // In a chain it passes one band (Output). In the chain map it has an output for every band, so
+      // each can go its own way; together they add back to the original exactly. The player runs
+      // the same zero-phase filters as one long symmetrical one, reading ahead as far as it reaches.
+      outputs: (p) => (p.bands >= 3 ? ['Low', 'Mid', 'High'] : ['Low', 'High']),
+      // With a band soloed, the others are silent, so only it goes down any wire.
+      split: (DSP, t, sr, p) => {
+        const all = DSP.bandSplitAll(t, sr, p);
+        return (p.band || 0) >= all.length ? all : all.map((band, i) => (i === p.band ? band : band.map((ch) => new Float32Array(ch.length))));
+      },
+      get choices() { return { band: ['Low band only', 'Mid band only (the high band with 2 bands)', 'High band only (3 bands)', 'All bands (unchanged)'] }; },
+      live: ({ hz, hz2, bands, band }) => {
+        const count = bands >= 3 ? 3 : 2;
+        return (band || 0) >= count ? [] : { type: 'bands', hz, hz2, count, band: band || 0 };
+      },
+      apply: (DSP, t, sr, p) => DSP.bandSplit(t, sr, p),
+    },
+    transient: {
+      name: 'Transient designer',
+      controls: [['mix', 'Mix', 0, 1, 0.01, 1, ''], ['hitMs', 'Hit length', 10, 400, 1, 80, ' ms'], ['attackDb', 'Attack', -24, 12, 0.5, 0, ' dB'], ['sustainDb', 'Sustain', -24, 12, 0.5, 0, ' dB'],
+        ['driveDb', 'Drive on the hit', 0, 36, 0.5, 0, ' dB'], ['pitchAmount', 'Pitched copy of the hit', 0, 1, 0.01, 0, ''], ['layer', 'Added sound', 0, 3, 1, 0, ''],
+        ['layerDb', 'Added level', -36, 6, 0.5, -12, ' dB'], ['layerHz', 'Thump pitch', 30, 600, 1, 55, ' Hz'], ['layerMs', 'Thump decay', 20, 1000, 1, 180, ' ms'],
+        ['noiseHz', 'Click tone', 500, 16000, 10, 6000, ' Hz'], ['noiseMs', 'Click decay', 2, 200, 1, 25, ' ms']],
+      params: () => ({ mix: 1, hitMs: 80, attackDb: 0, sustainDb: 0, driveDb: 0, pitchAmount: 0, layer: 0, layerDb: -12, layerHz: 55, layerMs: 180, noiseHz: 6000, noiseMs: 25, pitchEnv: [[0, 24], [0.2, 0], [1, 0]] }),
+      get choices() { return { layer: ['None', 'Sine thump', 'Noise click', 'Thump and click'] }; },
+      // Works from the hit markers, which the player is given along with the settings.
+      live: (p) => ({ type: 'transient', ...p }),
+      apply: (DSP, t, sr, p, onsets) => DSP.transientDesign(t, sr, p, onsets || []),
+    },
+    sublevel: {
+      name: 'Sub leveler', controls: [['freqHz', 'Below', 30, 300, 1, 120, ' Hz'], ['targetDb', 'Target', -40, -3, 0.5, -20, ' dB'],
+        ['amount', 'Amount', 0, 1, 0.01, 1, ''], ['speedMs', 'Speed', 20, 2000, 10, 100, ' ms'], ['boostDb', 'Most lift', 0, 24, 0.5, 12, ' dB']],
+      stream: (DSP, sr) => { const s = DSP.subLevelStream(sr); return { process: (p, l, r) => s.process(p, l, r) }; },
+      live: (p) => ({ type: 'sublevel', ...p }),
+      apply: (DSP, t, sr, p) => DSP.subLevel(t, sr, p),
+    },
+    clipper: {
+      name: 'Clipper', controls: [['thresholdDb', 'Threshold', -36, 0, 0.1, -6, ' dB'], ['softness', 'Softness', 0, 1, 0.01, 0, ''],
+        ['makeup', 'Make-up gain', 0, 1, 1, 0, ''], ['outDb', 'Output', -24, 12, 0.5, 0, ' dB']],
+      get choices() { return { makeup: ['Off', 'On'] }; },
+      stream: (DSP) => ({ process: (p, l, r) => DSP.clipper([l, r], p) }),
+      live: (p) => ({ type: 'clipper', ...p }),
+      apply: (DSP, t, sr, p) => DSP.clipper(t, p),
+    },
+    trash: {
+      name: 'Trash (distortion)', controls: [['shape', 'Shape', 0, 11, 1, 0, ''], ['drive', 'Drive', 0, 48, 0.5, 12, ' dB'], ['style', 'Style', 0, 1, 0.01, 0.5, ''],
+        ['tilt', 'Tilt', -12, 12, 0.5, 0, ' dB'], ['cutoff', 'Cutoff', 200, 20000, 10, 20000, ' Hz'], ['scream', 'Scream', 0, 1, 0.01, 0, ''],
+        ['mix', 'Mix', 0, 1, 0.01, 1, ''], ['outDb', 'Output', -24, 12, 0.5, 0, ' dB'], ['auto', 'Auto gain', 0, 1, 1, 1, '']],
+      // Controls drawn as a list of names rather than a slider.
+      get choices() { return { shape: (root.DSP && root.DSP.TRASH_SHAPES) || [], auto: ['Off', 'On'] }; },
+      stream: (DSP, sr) => { const s = DSP.trashStream(sr); return { process: (p, l, r) => s.process(p, l, r) }; },
+      live: (p) => ({ type: 'trash', ...p }),
+      apply: (DSP, t, sr, p) => DSP.trashFx(t, sr, p),
+    },
+    delayfx: {
+      name: 'Delay', controls: [['timeMs', 'Time', 1, 2000, 1, 375, ' ms'], ['feedback', 'Feedback', 0, 0.95, 0.01, 0.4, ''],
+        ['toneHz', 'Tone', 500, 20000, 50, 6000, ' Hz'], ['pingPong', 'Ping-pong', 0, 1, 0.05, 0, ''], ['mix', 'Mix', 0, 1, 0.01, 0.3, '']],
+      stream: (DSP, sr) => { const s = DSP.delayStream(sr); return { process: (p, l, r) => s.process(p, l, r) }; },
+      live: (p) => ({ type: 'delayfx', ...p }),
+      apply: (DSP, t, sr, p) => DSP.delayEcho(p.pingPong ? stereo(t) : t, sr, p),
+    },
+    reverb: {
+      name: 'Reverb', controls: [['size', 'Size', 0, 1, 0.01, 0.6, ''], ['damping', 'Damping', 0, 1, 0.01, 0.5, ''],
+        ['preMs', 'Pre-delay', 0, 200, 1, 20, ' ms'], ['width', 'Width', 0, 1, 0.05, 1, ''], ['mix', 'Mix', 0, 1, 0.01, 0.25, '']],
+      stream: (DSP, sr) => { const s = DSP.reverbStream(sr); return { process: (p, l, r) => s.process(p, l, r) }; },
+      live: (p) => ({ type: 'reverb', ...p }),
+      apply: (DSP, t, sr, p) => DSP.reverbFx(p.width ? stereo(t) : t, sr, p),
+    },
+    widener: {
+      name: 'Widener', controls: [['amount', 'Amount', 0, 1, 0.05, 0.4, ''], ['spreadMs', 'Spread', 0.5, 12, 0.5, 3, ' ms'],
+        ['keepBelowHz', 'Keep below', 20, 500, 10, 150, ' Hz']],
+      live: (p) => ({ type: 'widen', ...p }),
+      apply: (DSP, t, sr, p) => DSP.widen(stereo(t), sr, p),
+    },
+  };
+
+  // An effect's live stages, each named after the effect (so the player keeps it from one change to
+  // the next) and given the effect's modulation curves, which it follows as it plays. Null or
+  // undefined when the effect can't be played as it goes.
+  function liveStages(fx, quick) {
+    const stages = FX[fx.type].live && FX[fx.type].live(fx.params, quick);
+    if (!stages) return null;
+    const curves = (fx.auto || []).filter((a) => a.points.length);
+    const mods = (fx.mods || []).filter((m) => m.on !== false).map((m) => ({ ...m })); // a copy, with the follower's levels
+    const follow = FX[fx.type].stream ? { ...(curves.length ? { curves } : null), ...(mods.length ? { mods } : null) } : null;
+    const named = (s) => ({ ...s, ...(fx.id ? { sid: `${fx.id}.${s.type}${s.n === undefined ? '' : s.n}` } : null) });
+    // (The stages the equalizer lays out side by side are named after it too.)
+    const within = (s) => (s.type === 'map' && fx.type === 'graph' ? { ...s, nodes: s.nodes.map((node) => ({ ...node, stages: node.stages.map(named) })) } : s);
+    return [].concat(stages).map((s) => named({ ...within(s), ...follow }));
+  }
+
+  // A wire marked `back` sends an output to an earlier input: { times (0 is for ever), level, delayMs }.
+  // It is laid out as that many more passes through the effects in the loop, each a delay later and
+  // quieter by the level. "For ever" stops once a pass would be 60 dB down.
+  const rounds = (wire) => (wire.times === 0 ? Math.min(40, Math.ceil(60 / -Math.min(-1.5, wire.level || 0))) : Math.max(1, wire.times || 1));
+  function unroll(chain, patched) {
+    const list = [...chain], wires = patched.filter((w) => !w.back);
+    for (const [n, back] of patched.filter((w) => w.back).entries()) {
+      const reach = (start, next) => {
+        const seen = new Set([start]);
+        for (const id of seen) for (const w of wires) if (next(w)[0] === id) seen.add(next(w)[1]);
+        return seen;
+      };
+      const down = reach(back.to, (w) => [w.from, w.to]), up = reach(back.from, (w) => [w.to, w.from]);
+      const loop = new Set([...down].filter((id) => up.has(id) && id !== 'in' && id !== 'out'));
+      if (!loop.has(back.to) || !loop.has(back.from)) continue;
+      // Only what was there before this wire is repeated.
+      const inner = wires.filter((w) => loop.has(w.from) && loop.has(w.to));
+      const leaving = wires.filter((w) => loop.has(w.from) && !loop.has(w.to));
+      const originals = list.filter((f) => loop.has(f.id));
+      let last = back.from;
+      for (let k = 1; k <= rounds(back) && list.length < 240; k++) {
+        const copy = (id) => `${id}~${n}.${k}`, echo = `echo~${n}.${k}`;
+        list.push(...originals.map((f) => ({ ...f, id: copy(f.id) })),
+          { id: echo, type: 'delay', on: true, params: { ms: back.delayMs || 0 } });
+        wires.push({ from: last, to: echo, level: back.level === undefined ? -6 : Math.min(back.times === 0 ? -1.5 : 12, back.level) },
+          { from: echo, to: copy(back.to), level: 0 },
+          ...inner.map((w) => ({ ...w, from: copy(w.from), to: copy(w.to) })),
+          ...leaving.map((w) => ({ ...w, from: copy(w.from) })));
+        last = copy(back.from);
+      }
+    }
+    return { list, wires };
+  }
+
+  // The order to work a wired chain in: each effect after everything that feeds it, and only those
+  // that lead to the output. Wires are { from, to, level (dB) }, between effect ids, 'in' and 'out'.
+  // Returns { nodes: [{ fx, from: [[index, gain]] }], out: [[index, gain]] }, index -1 being the input.
+  function route(chain, patched) {
+    const { list, wires } = unroll(chain, patched);
+    const nodes = [], at = new Map([['in', -1]]), visiting = new Set();
+    const feeding = (to) => wires.filter((w) => w.to === to).map((w) => [visit(w.from), w.level <= -60 ? 0 : 10 ** ((w.level || 0) / 20), w.port ?? -1])
+      .filter(([i]) => i !== null);
+    function visit(id) {
+      if (at.has(id)) return at.get(id);
+      const fx = list.find((f) => f.id === id);
+      if (!fx || visiting.has(id)) return null;
+      visiting.add(id);
+      const from = feeding(id);
+      nodes.push({ fx, from });
+      at.set(id, nodes.length - 1);
+      return nodes.length - 1;
+    }
+    const out = feeding('out');
+    return { nodes, out };
+  }
+
+  // Sounds added together, each at its own gain.
+  function blend(parts, channels, length) {
+    return Array.from({ length: Math.max(channels, ...parts.map(([t]) => t.length)) }, (_, c) => {
+      const out = new Float32Array(length);
+      for (const [track, gain] of parts) {
+        const ch = track[Math.min(c, track.length - 1)];
+        for (let i = 0; i < length; i++) out[i] += (ch[i] || 0) * gain;
+      }
+      return out;
+    });
+  }
+
+  // A chain whose effects are wired into paths rather than a line is handled as one effect.
+  FX.map = {
+    name: 'Chain map', hidden: true, controls: [],
+    live: ({ nodes: list, wires }, quick) => {
+      // Holding the volume means measuring the whole result, so it is worked out first.
+      if (wires.some((w) => w.back && w.keepVolume)) return null;
+      const { nodes, out } = route(list, wires);
+      // A node with several outputs (a band split) becomes one player node for each output that is
+      // wired on. A wire that names no output carries all of them together: the sound as it came.
+      const staged = [], at = []; // at[i]: where node i went, as a function of the output wanted
+      const moved = (from) => from.flatMap(([i, gain, port]) => (i < 0 ? [[-1, gain]] : at[i](port).map((to) => [to, gain])));
+      for (const { fx, from } of nodes) {
+        const def = fx.on ? FX[fx.type] : null;
+        const add = (stages, wires) => (stages ? staged.push({ id: fx.id, stages, from: wires }) - 1 : staged.push(null) - 1);
+        const inputs = moved(from);
+        if (def && def.split) {
+          const count = def.outputs(fx.params).length, solo = fx.params.band || 0, made = [];
+          const port = (p) => made[p] ?? (made[p] = add(p < 0 ? [] : liveStages({ ...fx, params: { ...fx.params, band: p } }, quick)
+            .map((s) => ({ ...s, sid: `${s.sid || 'bands'}.${p}` })), inputs));
+          at.push((wanted) => {
+            if (wanted < 0) return [port(solo < count ? solo : -1)];
+            const p = Math.min(wanted, count - 1);
+            return solo < count && p !== solo ? [] : [port(p)];
+          });
+        } else {
+          const index = add(def ? liveStages(fx, quick) : [], inputs);
+          at.push(() => [index]);
+        }
+      }
+      const ends = moved(out);
+      // Very many passes are more than can be done while playing: those are worked out first.
+      return staged.includes(null) || staged.length > 48 ? null : { type: 'map', nodes: staged, out: ends };
+    },
+    apply: (DSP, t, sr, { nodes: list, wires }, onsets) => {
+      const run = (patched) => {
+        const { nodes, out } = route(list, patched), made = [];
+        // A node with several outputs (a band split) keeps each as made[i].ports[port].
+        // A wire that names no output of such a node carries all of them added together: the whole sound.
+        const mix = (from) => blend(from.flatMap(([i, gain, port]) => (i < 0 ? [[t, gain]] : made[i].ports
+          ? (port < 0 ? made[i].ports.map((band) => [band, gain]) : [[made[i].ports[Math.min(port, made[i].ports.length - 1)], gain]])
+          : [[made[i], gain]])), t.length, t[0].length);
+        for (const { fx, from } of nodes) {
+          const input = mix(from), def = FX[fx.type];
+          if (fx.on && def && def.split) made.push({ ports: def.split(DSP, input, sr, fx.params) });
+          else made.push(fx.on && def ? applyFx(DSP, fx, input, sr, onsets) : input);
+        }
+        return mix(out);
+      };
+      const result = run(wires);
+      if (!wires.some((w) => w.back && w.keepVolume)) return result;
+      // As loud as the same wiring with no feedback at all, however many times it goes round.
+      const power = (chs) => chs.reduce((sum, ch) => sum + ch.reduce((s, v) => s + v * v, 0), 0) / chs.length;
+      const now = power(result);
+      if (!now) return result;
+      const gain = Math.sqrt(power(run(wires.filter((w) => !w.back))) / now);
+      return result.map((ch) => ch.map((v) => v * gain));
+    },
+  };
+
+  // The wait on the way round a feedback loop.
+  FX.delay = {
+    name: 'Delay', hidden: true, controls: [],
+    live: ({ ms }) => ({ type: 'echo', ms }),
+    apply: (DSP, t, sr, { ms }) => {
+      const by = Math.round((ms / 1000) * sr);
+      return t.map((ch) => {
+        const out = new Float32Array(ch.length);
+        out.set(ch.subarray(0, Math.max(0, ch.length - by)), Math.min(by, ch.length));
+        return out;
+      });
+    },
+  };
+
+  // An effect whose settings follow curves over time (see DSP.autoValues): worked through in short
+  // blocks, each with the settings the curves give at its middle. Only the effects that can be
+  // worked block by block (those with a `stream`) can be modulated.
+  const curved = (fx) => !!(FX[fx.type] && FX[fx.type].stream) && ((!!fx.auto && fx.auto.some((a) => a.points && a.points.length)) || (!!fx.mods && fx.mods.some((m) => m.on !== false)));
+  function applyFx(DSP, fx, input, sr, onsets) {
+    if (!curved(fx)) return FX[fx.type].apply(DSP, input, sr, fx.params, onsets);
+    const stream = FX[fx.type].stream(DSP, sr), [l, r] = stereo(input), n = l.length, BLOCK = 256;
+    const out = [new Float32Array(n), new Float32Array(n)];
+    for (let i = 0; i < n; i += BLOCK) {
+      const m = Math.min(BLOCK, n - i);
+      const done = stream.process({ ...fx.params, ...DSP.autoValues(fx.auto, i + m / 2), ...DSP.modValues(fx.mods, i + m / 2, sr) }, l.subarray(i, i + m), r.subarray(i, i + m));
+      out[0].set(done[0], i);
+      out[1].set(done[1], i);
+    }
+    return input.length > 1 ? out : [out[0]];
+  }
+
+  // The effects in a chain, those inside a wired one included.
+  const inside = (chain) => chain.flatMap((fx) => (fx.type === 'map' ? [fx, ...fx.params.nodes] : [fx]));
+
+  // A track through its chain, first effect first; those switched off are passed over.
+  // A short sound on a long timeline is mostly silence after it: only the part with sound (and two
+  // seconds for filters to ring out) is worked on. The start is left where it is, so anything that
+  // goes by position in the song is unchanged. Plugins may ring for longer, so they get it all.
+  function chainSpan(track, sr, on) {
+    const total = track[0].length;
+    if (inside(on).some((fx) => fx.type === 'vst')) return total;
+    let end = 0;
+    for (const ch of track) {
+      let i = total;
+      while (i > end && !ch[i - 1]) i--;
+      end = Math.max(end, i);
+    }
+    // Echoes going round a loop ring on after the sound.
+    const ringing = on.flatMap((f) => (f.type === 'map' ? f.params.wires.filter((w) => w.back) : []))
+      .reduce((ms, w) => ms + rounds(w) * (w.delayMs || 0), 0);
+    end += Math.round((2 + ringing / 1000) * sr);
+    return end > 0.8 * total ? total : end;
+  }
+  function applyChain(DSP, track, sr, chain, onsets) {
+    const on = chain.filter((fx) => fx.on && FX[fx.type]);
+    const run = (input) => on.reduce((t, fx) => applyFx(DSP, fx, t, sr, onsets), input);
+    if (!on.length || inside(on).some((fx) => fx.type === 'vst')) return run(track);
+    const total = track[0].length, end = chainSpan(track, sr, on);
+    if (end === total) return run(track);
+    return run(track.map((ch) => ch.subarray(0, end))).map((ch) => {
+      const whole = new Float32Array(total);
+      whole.set(ch.subarray(0, total));
+      return whole;
+    });
+  }
+
+  const STAGES = { mastered: 'the master effects', equalised: 'master equalizer', unbanded: 'mixing the tracks', heard: 'what you hear', original: 'mixing the originals' };
+
+  function createEngine(DSP) {
+    const audio = new Map(); // key -> track, sent by the page once
+    const memo = {}; // stage name -> { key, value }
+    const sent = {}; // result name -> the value the page already has
+    let serial = 0;
+    const ids = new WeakMap();
+    const id = (v) => {
+      if (!ids.has(v)) ids.set(v, ++serial);
+      return ids.get(v);
+    };
+
+    // Work a stage out again only when its input or settings have changed.
+    const chained = new Map(); // audio key -> { key, value }: each track through its own effects
+    // Effects that can't be played as they go come first in a chain; those after the last of them
+    // can, so the page plays them live over the first part's result. That first part is worked out
+    // (and kept) on its own, so moving a live effect's knob doesn't work it out again.
+    const splitAt = (fx) => { let cut = 0; fx.forEach((f, i) => { if (!(FX[f.type] && FX[f.type].live && FX[f.type].live(f.params) !== null)) cut = i + 1; }); return cut; };
+    const through = (t, sr, onsets) => {
+      const fx = (t.fx || []).filter((f) => f.on);
+      if (!fx.length) return t.processed;
+      const extra = inside(fx).some((f) => f.type === 'shifter') && onsets;
+      const key = `${sr}${JSON.stringify([fx, extra])}`, cut = splitAt(fx), head = fx.slice(0, cut), tail = fx.slice(cut);
+      let kept = chained.get(t.processed);
+      if (!kept || kept.key !== key) {
+        const before = trouble;
+        const name = (list) => list.map((f) => FX[f.type]?.name || f.type).join(', ');
+        let first = kept && kept.prefix;
+        const firstKey = `${sr}${JSON.stringify([head, extra])}`;
+        if (cut && tail.length) {
+          if (!first || first.key !== firstKey) {
+            first = { key: firstKey, json: JSON.stringify(head), id: ++serial,
+              value: timed(`a track's effects (${name(head)})`, () => applyChain(DSP, audio.get(t.processed), sr, head, onsets)) };
+          }
+          const value = timed(`a track's later effects (${name(tail)})`, () => applyChain(DSP, first.value, sr, tail, onsets));
+          kept = { key, value, id: ++serial, prefix: first };
+        } else {
+          const value = timed(`a track's effects (${name(fx)})`, () => applyChain(DSP, audio.get(t.processed), sr, fx, onsets));
+          kept = { key, value, id: ++serial };
+        }
+        chained.set(t.processed, kept);
+        if (trouble !== before) kept.key = null; // try again next time
+      }
+      return kept;
+    };
+    const sentStems = new Set(); // ids of chain results the page already has
+    let took = []; // the slow parts of this piece of work, for the log
+    const timed = (name, make) => {
+      const began = Date.now(), value = make(), ms = Date.now() - began;
+      if (ms > 500) took.push([name, ms]);
+      return value;
+    };
+    const stage = (name, key, make) => {
+      if (!memo[name] || memo[name].key !== key) memo[name] = { key, value: timed(STAGES[name] || name, make) };
+      return memo[name].value;
+    };
+
+    function sum(parts, total) {
+      const out = [new Float32Array(total), new Float32Array(total)];
+      for (const { track, gain } of parts) {
+        for (let c = 0; c < 2; c++) {
+          const ch = track[Math.min(c, track.length - 1)];
+          for (let i = 0; i < total; i++) out[c][i] += (ch[i] || 0) * gain;
+        }
+      }
+      return out;
+    }
+
+    // The mix being listened to. `job.tracks` are the ones being heard: { original, processed, gain }.
+    function render(job) {
+      trouble = '';
+      took = [];
+      if (job.resend) { for (const name of Object.keys(sent)) delete sent[name]; sentStems.clear(); }
+      for (const [key, track] of job.add) audio.set(key, track);
+      for (const key of job.drop) { audio.delete(key); chained.delete(key); }
+      const { sr, total, onsets, fx } = job;
+      const effected = job.tracks.map((t) => through(t, sr, t.onsets && t.onsets.length ? t.onsets : onsets));
+      const parts = (which) => job.tracks.map((t, i) => {
+        const done = which === 'processed' && typeof effected[i] === 'object';
+        let track = done ? effected[i].value : audio.get(t[which]);
+        if (which === 'processed' && t.ducks && t.ducks.length) track = DSP.duckBlock(track.map((ch) => Float32Array.from(ch)), 0, t.ducks, sr);
+        return { track, gain: t.gain };
+      });
+      const tracksKey = (which) => JSON.stringify([total, job.tracks.map((t, i) =>
+        [which === 'processed' && typeof effected[i] === 'object' ? `fx${effected[i].id}` : t[which], t.gain, which === 'processed' && t.ducks])]);
+      const original = stage('original', tracksKey('original'), () => sum(parts('original'), total));
+
+      // Summed, then de-flanged, moved onto the beats, remade at the hits and shifted, as switched on.
+      const unbandedKey = JSON.stringify([tracksKey('processed'), onsets, fx.deflange, fx.quantize, fx.lab && { ...fx.lab, sample: id(fx.lab.sample || fx) }]);
+      const early = stage('unbanded', unbandedKey, () => {
+        let out = sum(parts('processed'), total), hits = onsets;
+        if (fx.deflange) {
+          const each = parts('processed').map((p) => p.track.map((ch) => ch.map((v) => v * p.gain)));
+          out = DSP.deflange(each, out, sr, fx.deflange);
+        }
+        if (fx.quantize) ({ track: out, onsets: hits } = DSP.quantize(out, sr, onsets, fx.quantize.grid, fx.quantize.strength));
+        if (fx.lab) out = DSP.remakeHits(out, sr, hits, fx.lab);
+        return { out, hits };
+      });
+      const { hits } = early;
+      const unbanded = stage('shifted', `${id(early)}${JSON.stringify(fx.shift)}`,
+        () => (fx.shift ? DSP.shiftBands(early.out, sr, hits, fx.shift) : early.out));
+      const processed = stage('processed', `${id(unbanded)}${JSON.stringify(fx.regions)}`,
+        () => (fx.regions.length ? DSP.applyBandEdits(unbanded, sr, fx.regions) : unbanded));
+      // The master's own effect chain, on the whole mix, before the master devices that follow.
+      const mastered = stage('mastered', `${id(processed)}${JSON.stringify([fx.master, fx.master && hits])}`,
+        () => (fx.master && fx.master.length ? applyChain(DSP, processed, sr, fx.master, hits) : processed));
+      const equalised = stage('equalised', `${id(mastered)}${JSON.stringify(fx.eq)}`,
+        () => (fx.eq ? DSP.applyEq(mastered, sr, fx.eq.bands, { linear: fx.eq.linear, onsets: hits }) : mastered));
+      const excited = stage('excited', `${id(equalised)}${JSON.stringify(fx.harm)}`,
+        () => (fx.harm ? DSP.harmonicsOf(equalised, sr, fx.harm) : equalised));
+      const shaped = stage('shaped', `${id(excited)}${JSON.stringify(fx.spectral)}`,
+        () => (fx.spectral ? DSP.spectralLimit(excited, sr, fx.spectral) : null));
+      const limited = stage('limited', `${id(shaped || excited)}${JSON.stringify(fx.limit)}`,
+        () => (fx.limit ? DSP.limit(shaped || excited, fx.limit) : shaped || excited));
+      // Last in the chain, so no limiter can disturb the mono sum.
+      const finished = stage('finished', `${id(limited)}${JSON.stringify(fx.widen)}`,
+        () => (fx.widen ? DSP.widen(limited, sr, fx.widen) : limited));
+      const trim = stage('trim', `${id(original)} ${id(finished)} ${fx.keepVolume}`,
+        () => (fx.keepVolume ? DSP.matchGain(original, finished) : 1));
+
+      // "Hear": the original, the result (blended by the mix slider) or what differs; then in mono.
+      const listen = (hear, wet, inMono) => {
+        let out = original;
+        if (hear !== 'original') {
+          out = finished.map((ch) => ch.map((v) => v * trim));
+          original.forEach((ch, c) => {
+            if (hear === 'processed' && wet < 1) ch.forEach((v, i) => { out[c][i] = v * (1 - wet) + out[c][i] * wet; });
+            if (hear === 'difference') ch.forEach((v, i) => { out[c][i] -= v; });
+          });
+        }
+        if (!inMono) return out;
+        const mono = out[0].map((v, i) => (v + out[1][i]) / 2);
+        return [mono, Float32Array.from(mono)];
+      };
+      const heard = stage('heard', `${id(original)} ${id(finished)} ${trim} ${job.hear} ${job.wet} ${job.mono}`,
+        () => listen(job.hear, job.wet, job.mono));
+
+      const parts2 = job.window && stage('parts', `${id(unbanded)} ${job.window.start} ${job.window.end}`,
+        () => DSP.splitBands(DSP.windowOf(DSP.mono(unbanded), job.window.start, job.window.end, sr), sr));
+
+      const widened = stage('readout', `${id(limited)} ${id(finished)} ${!!fx.widen}`, () => {
+        if (!fx.widen) return '';
+        const before = DSP.stereoStats(limited), after = DSP.stereoStats(finished);
+        const change = 10 * Math.log10((after.monoEnergy + 1e-12) / (before.monoEnergy + 1e-12));
+        return `Stereo likeness ${before.correlation.toFixed(2)} → ${after.correlation.toFixed(2)} (1 = mono). ` +
+          `Mono level change ${Math.abs(change) < 0.05 ? '0.0' : change.toFixed(1)} dB.`;
+      });
+
+      // Each track that can't be processed as it plays goes back on its own too, so the page can
+      // mute, solo and balance it without waiting for the mix to be made again.
+      const ownStems = [];
+      job.tracks.forEach((t, i) => {
+        const done = effected[i];
+        if (typeof done !== 'object' || !done.key) return;
+        const on = t.fx.filter((f) => f.on);
+        if (on.every((f) => FX[f.type] && FX[f.type].live && FX[f.type].live(f.params) !== null)) return;
+        // What the page keeps is the part that can't be played as it goes; the rest it plays live.
+        const first = done.prefix, sentId = first ? first.id : done.id;
+        if (sentStems.has(sentId)) return;
+        sentStems.add(sentId);
+        ownStems.push([t.processed, first ? first.json : JSON.stringify(on), first ? first.value : done.value]);
+      });
+
+      // Only what has changed goes back to the page.
+      const out = { trim, widened, trouble, took, ownStems };
+      for (const [name, value] of Object.entries({ processed, unbanded, equalised, excited, original, shaped, heard, parts: parts2 || null })) {
+        if (sent[name] === value) continue;
+        sent[name] = value;
+        out[name] = value;
+      }
+      return out;
+    }
+
+    const exportMix = (job) => {
+      render(job);
+      const { value } = memo.heard;
+      for (const name of Object.keys(sent)) delete sent[name]; // that reply was not kept by the page
+      sentStems.clear();
+      return value;
+    };
+    // One track as it leaves its chain, for saving on its own.
+    const chain = ({ track, sr, fx, onsets, ducks }) => {
+      const out = applyChain(DSP, track, sr, fx || [], onsets);
+      return ducks && ducks.length ? DSP.duckBlock(out.map((ch) => Float32Array.from(ch)), 0, ducks, sr) : out;
+    };
+
+    // Hit detection and alignment: what each track becomes, and the report on it.
+    function align(job) {
+      const { sr, mode, fix, find, reference, options } = job;
+      const onsets = job.onsets || (job.ref ? DSP.detectOnsets(DSP.mono(job.ref), sr, options) : []);
+      const { tracks } = job; // the ones this mode works on, already moved and flipped
+      let result = tracks, report = [], fixes = [];
+      if (mode === 'single') {
+        let input = tracks[0];
+        // For one stereo file the two sides are lined up with each other first.
+        if (fix && input.length === 2) {
+          const fixed = DSP.fixCancellation([[input[0]], [input[1]]], sr, 0, onsets, options);
+          input = [fixed.tracks[0][0], fixed.tracks[1][0]];
+        }
+        result = [DSP.alignSingle(input, sr, onsets, options)];
+      } else if (tracks.length > 1) {
+        if (fix) {
+          ({ tracks: result, report: fixes } = DSP.fixCancellation(tracks, sr, reference, onsets, options));
+          report = fixes.filter((r) => r.done).map((r) => r.done);
+        } else {
+          ({ tracks: result, report } = DSP.alignTracks(tracks, sr, reference, onsets, options));
+        }
+      }
+      // Compare each pair before and after processing.
+      const findings = [];
+      const pair = (name, track, a, b, c, d) => {
+        const was = DSP.cancellation(a, b, sr);
+        findings.push({ name, track, before: was, after: DSP.cancellation(c, d, sr) });
+      };
+      if (find || fix) {
+        if (mode === 'single') {
+          if (tracks[0].length === 2) pair('Left against right', job.index, tracks[0][0], tracks[0][1], result[0][0], result[0][1]);
+        } else {
+          tracks.forEach((track, n) => {
+            if (n === reference) return;
+            pair(job.names[n], n, DSP.mono(tracks[reference]), DSP.mono(track), DSP.mono(result[reference]), DSP.mono(result[n]));
+          });
+        }
+      }
+      return { onsets, result, report, fixes, findings, grid: onsets.length > 2 ? DSP.estimateGrid(onsets, sr) : null };
+    }
+
+    const positions = (job) => DSP.findPositions(DSP.mono(job.ref), DSP.mono(job.track), job.sr, job.onsets);
+
+    // A short stretch through the equalizer (and frequency limiter), to draw while a band is dragged.
+    function preview({ track, sr, bands, linear, onsets, spectral }) {
+      const out = DSP.applyEq(track, sr, bands, { linear, onsets });
+      return { track: out, shaped: spectral ? DSP.spectralLimit(out, sr, spectral) : null };
+    }
+
+    // How far the spectral bands are pulling each frequency at one moment, for the yellow line.
+    function reduction({ track, sr, bands, linear, at, lead }) {
+      const fixed = DSP.applyEq(track, sr, bands.filter((b) => !b.spectral), { linear, onsets: [] });
+      return DSP.spectralReduction(fixed, sr, bands, at, lead);
+    }
+
+    const warp = ({ track, sr, ratio, hits }) => DSP.warp(track, sr, ratio, hits);
+    // The hits of one track, from its own sound.
+    const hits = ({ track, sr, options }) => DSP.detectOnsets(DSP.mono(track), sr, options);
+
+    return { render, exportMix, align, positions, preview, reduction, chain, warp, hits };
+  }
+
+  // Copying a long recording to or from the worker in one go holds the page up for tens of
+  // milliseconds. So long ones are sent ahead of their message, a piece at a time, and put back
+  // together at the other end.
+  const PIECE = 1 << 19;
+  let sentAhead = 0;
+  // `value` with its long recordings swapped for numbers; `found` collects them (one used twice is
+  // sent once, and arrives as one).
+  function takeOut(value, found) {
+    if (value instanceof Float32Array) {
+      if (value.length <= 2 * PIECE) return value;
+      if (!found.has(value)) found.set(value, ++sentAhead);
+      return { sentAhead: found.get(value) };
+    }
+    if (Array.isArray(value)) return value.map((v) => takeOut(v, found));
+    if (!value || Object.getPrototypeOf(value) !== Object.prototype) return value;
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, takeOut(v, found)]));
+  }
+  function putBack(value, got) {
+    if (Array.isArray(value)) return value.map((v) => putBack(v, got));
+    if (!value || Object.getPrototypeOf(value) !== Object.prototype) return value;
+    if (value.sentAhead) return got.get(value.sentAhead);
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, putBack(v, got)]));
+  }
+  const piece = (data, id, at) => ({ piece: id, at, length: data.length, data: data.slice(at, at + PIECE) });
+  const addPiece = (got, { piece: id, at, length, data }) => {
+    if (!got.has(id)) got.set(id, new Float32Array(length));
+    got.get(id).set(data, at);
+  };
+
+  // In the worker: answer each job in turn.
+  if (typeof root.document === 'undefined' && typeof root.postMessage === 'function' && typeof module === 'undefined') {
+    const engine = createEngine(root.DSP);
+    const got = new Map();
+    root.onmessage = ({ data }) => {
+      if (data.piece) return addPiece(got, data);
+      const { n, name } = data, job = putBack(data.job, got);
+      got.clear();
+      try {
+        const found = new Map(), result = takeOut(engine[name](job), found);
+        for (const [long, id] of found) {
+          for (let at = 0; at < long.length; at += PIECE) {
+            const part = piece(long, id, at);
+            root.postMessage(part, [part.data.buffer]);
+          }
+        }
+        root.postMessage({ n, result });
+      } catch (e) {
+        root.postMessage({ n, error: String((e && e.stack) || e) });
+      }
+    };
+    return;
+  }
+
+  // In the page: start the worker from the source of these two files, which works from a file too.
+  function start(DSP) {
+    const waiting = new Map();
+    let n = 0, worker = null, local = null;
+    const inPage = () => (local = local || createEngine(DSP));
+    try {
+      const code = `(${DSP.source})(self);\n${root.VST ? `(${root.VST.source})(self);\n` : ''}(${engineModule})(self);`;
+      worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+      const got = new Map();
+      worker.onmessage = ({ data }) => {
+        if (data.piece) return addPiece(got, data);
+        if (data.result !== undefined) data.result = putBack(data.result, got);
+        got.clear();
+        const job = waiting.get(data.n);
+        waiting.delete(data.n);
+        if (data.error) job.reject(new Error(data.error));
+        else job.resolve(data.result);
+      };
+    } catch (e) {
+      console.warn('No background worker; working in the page instead.', e);
+    }
+    const run = (name, job) => {
+      if (!worker) return new Promise((resolve) => setTimeout(() => resolve(inPage()[name](job)), 0));
+      return new Promise((resolve, reject) => {
+        waiting.set(++n, { resolve, reject });
+        send(n, name, job);
+      });
+    };
+    // Jobs reach the worker in the order asked, so one with nothing long waits behind one that has.
+    let line = null;
+    const send = (id, name, job) => {
+      const found = new Map(), message = { n: id, name, job: takeOut(job, found) };
+      if (!line && !found.size) return worker.postMessage(message);
+      const mine = line = (line || Promise.resolve()).then(async () => {
+        for (const [long, key] of found) {
+          for (let at = 0; at < long.length; at += PIECE) {
+            const part = piece(long, key, at);
+            worker.postMessage(part, [part.data.buffer]);
+            await (root.nextTask ? root.nextTask() : new Promise((r) => setTimeout(r)));
+          }
+        }
+        worker.postMessage(message);
+      }).catch((e) => { waiting.get(id)?.reject(e); waiting.delete(id); })
+        .then(() => { if (line === mine) line = null; });
+    };
+    // Noted in the log: the whole mix every time, the small jobs only when they are slow.
+    return (name, job) => {
+      const began = performance.now();
+      return run(name, job).finally(() => {
+        const ms = performance.now() - began;
+        if (root.AppLogAdd && (ms > 150 || name === 'render' || name === 'align' || name === 'exportMix')) root.AppLogAdd(`worked out: ${name}`, ms);
+      });
+    };
+  }
+
+  const api = { createEngine, start, FX, applyChain, chainSpan, liveStages, eqStages: liveEq };
+  if (typeof module !== 'undefined') module.exports = api;
+  else root.Engine = api;
+})(this);

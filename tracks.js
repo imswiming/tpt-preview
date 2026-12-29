@@ -1,0 +1,1539 @@
+// Picking a track, its effect chain along the bottom, and MIDI tracks. Shares app.js's state.
+'use strict';
+
+// ----------------------------------------------------------------- which track
+
+// The track whose chain is shown; null shows the master: its own chain, or (on the Mix devices
+// tab) the devices that work on the whole mix.
+let devicesTab = false;
+function showMaster(devices) {
+  devicesTab = devices;
+  if (state.selected) select(null);
+  else showSelected();
+}
+function select(track) {
+  if (state.selected === track) return;
+  state.selected = track;
+  if (allEqs) eqPick = track;
+  showSelected();
+}
+
+function showSelected() {
+  if (state.selected && !state.tracks.includes(state.selected)) state.selected = null;
+  const track = state.selected;
+  document.querySelectorAll('#lanes .lane').forEach((lane, i) => lane.classList.toggle('selected', state.tracks[i] === track));
+  $('dock').classList.toggle('onTrack', !!track);
+  $('dock').classList.toggle('devices', !track && devicesTab);
+  $('chainMaster').className = !track && !devicesTab ? 'on' : '';
+  $('chainDevices').className = !track && devicesTab ? 'on' : '';
+  $('chainTrack').hidden = !track;
+  $('chainTrack').className = track ? 'on' : '';
+  $('chainTrack').textContent = track ? track.name : '';
+  showChain();
+  showRoll();
+  draw();
+}
+
+// ----------------------------------------------------------------------- chain
+
+const newEffect = (type) => {
+  const def = Engine.FX[type];
+  return { id: newId(), type, on: true, params: def.params ? def.params() : Object.fromEntries(def.controls.map((c) => [c[0], c[5]])) };
+};
+
+function chainChanged() {
+  showChain();
+  audioChanged();
+}
+
+function moveEffect(track, from, to) {
+  if (to < 0 || to >= track.fx.length || from === to) return;
+  track.fx.splice(to, 0, track.fx.splice(from, 1)[0]);
+  chainChanged();
+}
+
+const make = (tag, props = {}, ...children) => {
+  const el = Object.assign(document.createElement(tag), props);
+  el.append(...children);
+  return el;
+};
+
+function instrumentDevice(track) {
+  const pick = make('select');
+  for (const name of Midi.instruments()) pick.add(new Option(name, name));
+  pick.value = track.instrument;
+  pick.onchange = () => {
+    const drums = track.instrument === 'Drum kit';
+    track.instrument = pick.value;
+    // Drum hits and pitched notes don't mean the same thing on each other's rows.
+    if (drums !== (pick.value === 'Drum kit')) { track.notes = []; track.subs = {}; track.subSel = null; }
+    notesChanged(track);
+    showChain();
+  };
+  const sampler = track.instrument === 'Sampler', spectral = track.instrument === 'Spectral', granular = track.instrument === 'Granular';
+  if (track.instrument === 'Note edit') return noteEditDevice(track);
+  if (track.instrument === 'Drum synth') return DrumUI.device(track, pick);
+  return make('section', { className: `device${sampler || spectral ? ' sampler' : granular ? ' sampler granular' : ''}` },
+    make('div', { className: 'title', textContent: sampler ? 'Sampler' : spectral ? 'Spectral instrument' : granular ? 'Granular synth' : 'Instrument' }),
+    make('div', { className: 'body' }, make('label', {}, 'Sound ', pick), ...(sampler ? samplerControls(track) : spectral ? spectralControls(track) : granular ? granularControls(track) : [
+      make('small', { textContent: 'Double-click in the grid under the tracks to add notes. The effects to the right work on what this plays.' })])));
+}
+
+// --------------------------------------------------------------------- sampler
+
+const PADS = 16;
+const padded = (sample) => sample.slicing === 'pads';
+const emptySampler = () => ({ data: new Float32Array(0), sr: state.sr, name: '', root: 60, start: 0, end: 1, attack: 0.002, release: 0.05, gainDb: 0, mode: 'once', slicing: 'pads', pads: Array(PADS).fill(null), slices: null });
+
+// Puts a sound on a pad: the one given, or the first empty one.
+function setPad(track, data, sr, name, i) {
+  const { pads } = track.sample;
+  if (i === undefined) i = pads.findIndex((p) => !p);
+  if (i < 0) { status('Every pad is full. Right-click one to empty it.'); return; }
+  pads[i] = { data, sr, name };
+  notesChanged(track);
+  showChain();
+  showRoll();
+}
+
+function setSample(track, data, sr, name) {
+  if (track.sample && padded(track.sample)) { setPad(track, data, sr, name); return; }
+  // The key it sounds at, if it has a clear pitch.
+  const found = Synth.fromSample(data, sr, name);
+  const root = found.tonality > 0.25 && found.f0 > 0 ? Math.max(24, Math.min(96, Math.round(69 + 12 * Math.log2(found.f0 / 440)))) : 60;
+  const slicing = track.sample ? track.sample.slicing : 'off';
+  track.sample = { data, sr, name, root, start: 0, end: 1, attack: 0.002, release: 0.05, gainDb: 0, mode: slicing === 'off' ? 'held' : 'once', slicing };
+  cut(track.sample);
+  notesChanged(track);
+  showChain();
+  showRoll();
+}
+
+// `pad` is which drum pad to fill, when there are pads.
+async function loadSample(track, file, pad) {
+  status(`Reading ${file.name}…`);
+  try {
+    const decoded = await decode(file);
+    const data = Synth.trim(DSP.mono(decoded.track), decoded.sr), name = file.name.replace(/\.[^.]+$/, '');
+    if (track.sample && padded(track.sample)) setPad(track, data, decoded.sr, name, pad);
+    else setSample(track, data, decoded.sr, name);
+    status(`${file.name} is in the sampler.`);
+  } catch (e) {
+    status(`Couldn't read ${file.name}.`);
+  }
+}
+
+// Whether the sampler's rows are slices or pads rather than keys.
+const sliced = (track) => track.instrument === 'Sampler' && !!(track.sample && (track.sample.slices || padded(track.sample)));
+
+function cut(sample) {
+  sample.slices = sample.slicing === 'off' || padded(sample) ? null : Midi.slicesFor(sample, sample.slicing);
+}
+
+function setSlicing(track, how) {
+  const sample = track.sample, was = sliced(track);
+  // Going to pads, each takes a slice (or the first takes the whole sound), so the notes still fit.
+  if (how === 'pads' && (!sample.pads || sample.pads.every((p) => !p))) {
+    const at = sample.slices || [sample.start, sample.end];
+    sample.pads = Array.from({ length: PADS }, (_, i) => (sample.data.length && i < at.length - 1
+      ? { data: sample.data.slice(Math.floor(at[i] * sample.data.length), Math.floor(at[i + 1] * sample.data.length)), sr: sample.sr, name: sample.slices ? `${sample.name} ${i + 1}` : sample.name }
+      : null));
+  }
+  sample.slicing = how;
+  // A sampler that began as pads takes its first sound as the one to play or slice.
+  const first = how !== 'pads' && !sample.data.length && sample.pads.find((p) => p);
+  if (first) Object.assign(sample, { data: first.data, sr: first.sr, name: first.name });
+  cut(sample);
+  // Rows mean slices or keys, never both, so notes don't carry over between the two.
+  if (was !== sliced(track)) {
+    track.notes = [];
+    sample.mode = sliced(track) ? 'once' : 'held';
+  }
+  notesChanged(track);
+  showChain();
+  showRoll();
+}
+
+// One note for each slice, where it was in the recording: together they play it as it was.
+function layOutSlices(track) {
+  const sample = track.sample, { slices } = sample;
+  const beatsIn = (fraction) => (((fraction - slices[0]) * sample.data.length) / sample.sr) * (grid().bpm / 60);
+  track.notes = slices.slice(0, -1).map((from, i) => ({ pitch: Midi.SLICE_BASE + i, start: beatsIn(from), length: beatsIn(slices[i + 1]) - beatsIn(from) }));
+  notesChanged(track);
+}
+
+// The recording, with the part that plays lit. Drag either edge of it.
+function drawSample(canvas, sample) {
+  if (!canvas.clientWidth) return;
+  const { g, w, h } = fit(canvas);
+  g.fillStyle = '#15181d';
+  g.fillRect(0, 0, w, h);
+  let peak = 1e-9;
+  for (const v of sample.data) peak = Math.max(peak, Math.abs(v));
+  g.fillStyle = '#4cc2ff';
+  for (let x = 0; x < w; x++) {
+    let top = 0;
+    for (let i = Math.floor((x * sample.data.length) / w), end = Math.floor(((x + 1) * sample.data.length) / w); i < end; i++) {
+      top = Math.max(top, Math.abs(sample.data[i]));
+    }
+    g.fillRect(x, h / 2 - (top / peak) * (h / 2), 1, Math.max(1, (top / peak) * h));
+  }
+  g.fillStyle = 'rgba(10, 11, 14, .7)';
+  g.fillRect(0, 0, sample.start * w, h);
+  g.fillRect(sample.end * w, 0, w - sample.end * w, h);
+  if (sample.slices) {
+    g.fillStyle = '#fff';
+    g.font = `${10 * (window.devicePixelRatio || 1)}px system-ui`;
+    sample.slices.slice(0, -1).forEach((at, i) => {
+      g.fillRect(at * w, 0, 1, h);
+      if ((sample.slices[i + 1] - at) * w > 14) g.fillText(String(i + 1), at * w + 3, 11);
+    });
+  }
+  g.fillStyle = '#ff9d2e';
+  g.fillRect(sample.start * w, 0, 2, h);
+  g.fillRect(sample.end * w - 2, 0, 2, h);
+}
+
+// Plays what a pad holds, over whatever else is playing.
+function hitPad(track, i) {
+  const sample = track.sample, pitch = Midi.SLICE_BASE + i;
+  const seconds = padded(sample) ? sample.pads[i].data.length / sample.pads[i].sr
+    : ((sample.slices[i + 1] - sample.slices[i]) * sample.data.length) / sample.sr;
+  audioContext = audioContext || new AudioContext();
+  audioContext.resume();
+  const length = Math.max(1, Math.round(Math.min(10, seconds) * state.sr));
+  if (!Instruments.press(track, { pitch, start: 0, length: (length / state.sr) * 2 }, length)) {
+    playOnce(Midi.channels([{ pitch, start: 0, length: (length / state.sr) * 2 }], 'Sampler', state.sr, 120, 0, length, sample));
+  }
+}
+
+// One button for each slice, or sixteen that each hold a sound.
+function drumPads(track) {
+  const sample = track.sample, multi = padded(sample);
+  const count = multi ? PADS : sample.slices.length - 1;
+  const grid = make('div', { className: `pads${count > 16 ? ' many' : ''}` });
+  for (let i = 0; i < count; i++) {
+    const held = multi ? sample.pads[i] : true;
+    const pick = make('input', { type: 'file', accept: 'audio/*,.wav', multiple: true, hidden: true });
+    const load = async (files) => { for (const [n, f] of [...files].entries()) await loadSample(track, f, n ? undefined : i); };
+    pick.onchange = () => load(pick.files);
+    const pad = make('button', { className: (held ? 'pad' : 'pad empty') + (!multi && (sample.sel || 0) === i ? ' picked' : '') },
+      make('b', { textContent: i + 1 }), multi ? make('span', { textContent: held ? held.name : '+' }) : '');
+    pad.title = !multi ? `Plays slice ${i + 1}` : held ? `${held.name}. Click to play, drop a sound to replace it, right-click to empty it.` : 'Click to load a sound, or drop one here';
+    // Sounds as it goes down, like a real pad.
+    pad.onpointerdown = (e) => {
+      if (e.button || !held) return;
+      if (!multi && (sample.sel || 0) !== i) { sample.sel = i; showChain(); }
+      hitPad(track, i);
+      pad.classList.add('hit');
+      setTimeout(() => pad.classList.remove('hit'), 120);
+    };
+    if (multi) {
+      pad.onclick = () => { if (!held) pick.click(); };
+      pad.oncontextmenu = (e) => { e.preventDefault(); if (held) { sample.pads[i] = null; notesChanged(track); showChain(); showRoll(); } };
+      pad.ondragover = (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); };
+      pad.ondrop = (e) => { if (e.dataTransfer.files.length) { e.preventDefault(); e.stopPropagation(); load(e.dataTransfer.files); } };
+    }
+    grid.append(pad, pick);
+  }
+  return grid;
+}
+
+function samplerControls(track) {
+  const file = make('input', { type: 'file', accept: 'audio/*,.wav', hidden: true, multiple: true });
+  file.onchange = async () => { for (const f of padded(track.sample || {}) ? file.files : [file.files[0]]) await loadSample(track, f); };
+  const actions = make('div', { className: 'actions' },
+    make('button', { textContent: 'Load a sample', onclick: () => file.click() }),
+    make('button', { textContent: 'Try a demo clap', onclick: () => setSample(track, Synth.trim(Demo.claps(48000, 1), 48000), 48000, 'Demo clap') }),
+    file);
+  const sample = track.sample;
+  if (!sample) {
+    actions.append(make('button', { className: 'usePads', textContent: 'Drum pads (multisample)', title: 'Sixteen pads, each with a sound of its own', onclick: () => { track.sample = emptySampler(); track.notes = []; notesChanged(track); showChain(); showRoll(); } }));
+    return [actions, make('small', { textContent: 'Load a sound, or drop a file on this panel. Then double-click in the grid to add notes: higher rows play it higher.' })];
+  }
+  const canvas = make('canvas', { className: 'sampleWave', title: 'Drag to set where the sound starts and ends' });
+  canvas.onpointerdown = (down) => {
+    const at = (e) => Math.max(0, Math.min(1, (e.clientX - canvas.getBoundingClientRect().left) / canvas.clientWidth));
+    const edge = Math.abs(at(down) - sample.start) <= Math.abs(at(down) - sample.end) ? 'start' : 'end';
+    const move = (e) => {
+      sample[edge] = edge === 'start' ? Math.min(at(e), sample.end - 0.005) : Math.max(at(e), sample.start + 0.005);
+      cut(sample);
+      drawSample(canvas, sample);
+      instrumentMoved(track, sample.slices ? Midi.SLICE_BASE : sample.root);
+    };
+    canvas.setPointerCapture(down.pointerId);
+    move(down);
+    canvas.onpointermove = move;
+    canvas.onpointerup = canvas.onpointercancel = () => {
+      canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
+      notesChanged(track);
+      showRoll();
+      audition(track, sample.slices ? Midi.SLICE_BASE : sample.root);
+    };
+  };
+  if (!padded(sample)) requestAnimationFrame(() => drawSample(canvas, sample));
+
+  const root = make('select');
+  for (let p = 24; p <= 96; p++) root.add(new Option(noteName2(p), p));
+  root.value = sample.root;
+  root.onchange = () => { sample.root = Number(root.value); notesChanged(track); };
+  const mode = make('select');
+  for (const [value, text] of [['held', 'While the note lasts'], ['once', 'All the way through'], ['loop', 'Loop while held']]) mode.add(new Option(text, value));
+  mode.value = sample.mode;
+  mode.onchange = () => { sample.mode = mode.value; notesChanged(track); };
+  const chop = make('select', { className: 'chop' });
+  for (const [value, text] of [['off', 'One sound across the keys'], ['hits', 'Transient: slice at each hit'], ['8', 'Slice into 8'], ['16', 'Slice into 16'], ['32', 'Slice into 32'], ['pads', 'Multisample: a sound per pad']]) chop.add(new Option(text, value));
+  chop.value = sample.slicing;
+  chop.onchange = () => setSlicing(track, chop.value);
+  const slider = (key, label, min, max, step, show) => {
+    const input = make('input', { type: 'range', min, max, step });
+    input.value = sample[key];
+    const output = make('output', { textContent: show(sample[key]) });
+    input.oninput = () => { sample[key] = Number(input.value); output.textContent = show(sample[key]); instrumentMoved(track, sliced(track) ? Midi.SLICE_BASE : sample.root); };
+    input.onchange = () => { notesChanged(track); audition(track, sliced(track) ? Midi.SLICE_BASE : sample.root); };
+    return make('label', {}, label, input, output);
+  };
+  const ms = (v) => `${Math.round(v * 1000)} ms`;
+  if (sample.slices) {
+    actions.append(make('button', { className: 'layOut', textContent: 'Put the slices on the timeline', title: 'Replaces the notes with one for each slice, in order, so it plays as recorded. Then move them around.', onclick: () => layOutSlices(track) }));
+  }
+  // Slices each have a sound of their own: the one picked on the pads is the one shown here.
+  const perSlice = () => {
+    if (!sample.slices || padded(sample)) return [];
+    const i = Math.min(sample.sel || 0, sample.slices.length - 2), D = Midi.SLICE_DEFAULTS;
+    const mine = () => (sample.per = sample.per || [])[i] || (sample.per[i] = {});
+    const get = (key) => ((sample.per || [])[i] || {})[key] ?? D[key];
+    const change = (key, v) => { mine()[key] = v; };
+    const done = () => { notesChanged(track); audition(track, Midi.SLICE_BASE + i); };
+    const dial = (key, label, min, max, step, show, fallback) => {
+      const input = make('input', { type: 'range', min, max, step });
+      const shown = () => { const v = get(key); return v === null || v === undefined ? fallback : v; };
+      input.value = shown();
+      const output = make('output', { textContent: show(shown()) });
+      input.oninput = () => { change(key, Number(input.value)); output.textContent = show(Number(input.value)); instrumentMoved(track, Midi.SLICE_BASE + i); };
+      input.onchange = done;
+      return make('label', {}, label, input, output);
+    };
+    const tick = (key, label, title) => {
+      const box = make('input', { type: 'checkbox', checked: !!get(key), title });
+      box.onchange = () => { change(key, box.checked ? 1 : 0); done(); };
+      return make('label', { title }, label, box);
+    };
+    const fit = make('select', { title: 'Stretches or squeezes the slice to fill this many beats at the project BPM, keeping its pitch' });
+    for (const [v, t] of [[0, 'Stretch by the slider'], [0.25, 'Fit to 1/4 beat'], [0.5, 'Fit to 1/2 beat'], [1, 'Fit to 1 beat'], [2, 'Fit to 2 beats'], [4, 'Fit to 4 beats']]) fit.add(new Option(t, v));
+    fit.value = get('fitBeats');
+    fit.onchange = () => { change('fitBeats', Number(fit.value)); done(); };
+    const randomise = make('button', { className: 'randomAll', textContent: '🎲 Randomise all slices', title: 'Gives every slice new pitch, stretch, envelope, filter, level and pan, and sometimes plays it backwards. Press again for another go.',
+      onclick: () => {
+        const r = (a, b) => a + Math.random() * (b - a), some = (p, v, other) => (Math.random() < p ? v : other);
+        sample.per = Array.from({ length: sample.slices.length - 1 }, () => ({
+          semis: some(0.6, Math.round(r(-12, 12)), 0), fine: some(0.4, Math.round(r(-40, 40)), 0), stretch: some(0.4, +r(0.6, 1.6).toFixed(2), 1), keepLength: 0,
+          reverse: some(0.2, 1, 0), attack: some(0.4, +r(0.002, 0.04).toFixed(3), null), hold: 0, decay: some(0.4, +r(0.05, 0.6).toFixed(2), 0), sustain: +r(0.2, 1).toFixed(2),
+          release: +r(0.03, 0.4).toFixed(2), lowpass: some(0.4, Math.round(Math.exp(r(Math.log(800), Math.log(16000)))), 20000), highpass: some(0.3, Math.round(Math.exp(r(Math.log(60), Math.log(1500)))), 20),
+          volDb: +r(-8, 0).toFixed(1), pan: +r(-0.8, 0.8).toFixed(2),
+        }));
+        notesChanged(track);
+        showChain();
+        audition(track, Midi.SLICE_BASE + i);
+      } });
+    const reset = make('button', { textContent: 'Reset this slice', onclick: () => { if (sample.per) delete sample.per[i]; notesChanged(track); showChain(); } });
+    const st = (v) => `${v > 0 ? '+' : ''}${v}`;
+    return [make('div', { className: 'actions' }, randomise, reset),
+      make('small', { textContent: `Slice ${i + 1}: click a pad to choose another.` }),
+      dial('semis', 'Pitch', -24, 24, 1, (v) => `${st(v)} st`), dial('fine', 'Fine tune', -100, 100, 1, (v) => `${st(v)} ct`),
+      make('label', {}, 'Time', fit), dial('stretch', 'Stretch', 0.25, 4, 0.01, (v) => `×${v}`), tick('keepLength', 'Keep length when pitched', 'Pitch changes without the slice getting shorter or longer'), tick('reverse', 'Reverse', 'Plays this slice backwards'),
+      tick('loop', 'Loop while held', 'Repeats this slice for as long as the note is held, with a crossfade at the join'),
+      dial('loopStart', 'Loop from', 0, 0.95, 0.01, (v) => `${Math.round(v * 100)}%`, 'Where in the slice the loop begins'), dial('loopEnd', 'Loop to', 0.05, 1, 0.01, (v) => `${Math.round(v * 100)}%`, 'Where in the slice the loop ends'),
+      dial('xfadeMs', 'Crossfade', 0, 500, 1, (v) => `${v} ms`, 'How long the end of the loop is blended into its start'),
+      dial('attack', 'Attack', 0, 0.5, 0.001, ms, sample.attack ?? 0.002), dial('hold', 'Hold', 0, 1, 0.005, ms), dial('decay', 'Decay', 0, 2, 0.005, ms),
+      dial('sustain', 'Sustain', 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`), dial('release', 'Release', 0.005, 2, 0.005, ms, sample.release ?? 0.05),
+      dial('highpass', 'High-pass', 20, 4000, 1, (v) => `${v} Hz`), dial('lowpass', 'Low-pass', 200, 20000, 1, (v) => `${v} Hz`),
+      dial('volDb', 'Volume', -36, 12, 0.5, (v) => `${v} dB`), dial('pan', 'Pan', -1, 1, 0.01, (v) => (v === 0 ? 'C' : v < 0 ? `L${Math.round(-v * 100)}` : `R${Math.round(v * 100)}`))];
+  };
+  const sensitivity = sample.slicing === 'hits' ? [make('label', { title: 'How easily a hit is found: higher cuts more slices' }, 'Sensitivity ',
+    Object.assign(make('input', { type: 'range', min: 0.05, max: 1, step: 0.01 }), { value: sample.sens ?? 0.6, onchange(e) { sample.sens = Number(e.target.value); sample.per = null; cut(sample); notesChanged(track); showChain(); showRoll(); } }))] : [];
+  const about = padded(sample) ? 'Each pad plays its own sound, on its own row of the grid.'
+    : sample.slices ? `${sample.name}: ${sample.slices.length - 1} slices, one on each pad and row of the grid.` : sample.name;
+  return [actions, make('small', { textContent: about }), ...(padded(sample) ? [] : [canvas]), ...(sliced(track) ? [drumPads(track)] : []),
+    make('label', {}, 'Mode ', chop), ...(sliced(track) ? [] : [make('label', {}, 'Root note ', root)]), make('label', {}, 'Plays ', mode),
+    slider('attack', 'Attack', 0, 0.5, 0.001, ms), slider('release', 'Release', 0.005, 2, 0.005, ms),
+    slider('gainDb', 'Level', -36, 12, 0.5, (v) => `${v} dB`), ...sensitivity, ...perSlice()];
+}
+
+function addSampler() {
+  addMidiTrack();
+  const track = state.selected;
+  track.name = track.name.replace('MIDI', 'Sampler');
+  track.instrument = 'Sampler';
+  lanes();
+}
+
+function effectDevice(track, fx, index) {
+  const def = Engine.FX[fx.type];
+  const on = make('input', { type: 'checkbox', checked: fx.on });
+  on.onchange = () => { fx.on = on.checked; chainChanged(); };
+  const button = (text, title, click) => make('button', { textContent: text, title, onclick: click });
+  // A ＋ that turns into a list of effects; the one picked goes in at `where`.
+  const addNext = (title, where, placeholder) => {
+    const plus = button('＋', title, () => {
+      const list = make('select', { title: 'Choose the effect to add' });
+      list.add(new Option(placeholder, ''));
+      for (const [type, d] of Object.entries(Engine.FX)) if (!d.hidden) list.add(new Option(d.name, type));
+      list.onchange = () => {
+        if (!list.value) return;
+        const added = newEffect(list.value);
+        track.fx.splice(where, 0, added);
+        chainChanged();
+        if (added.type === 'graph') openGraph(added);
+      };
+      list.onblur = () => list.replaceWith(plus);
+      plus.replaceWith(list);
+      list.focus();
+      if (list.showPicker) try { list.showPicker(); } catch (err) { /* opens on a click instead */ }
+    });
+    return plus;
+  };
+  const title = make('div', { className: 'title', draggable: true, title: 'Drag to move it in the chain' },
+    make('label', {}, on, def.name),
+    make('span', { className: 'order' },
+      // On a wired chain the cables say what comes first.
+      // Left of the arrows adds an effect before this one, right of them adds one after it.
+      ...(track.wires ? [] : [addNext('Add an effect before this one', index, 'Add before…'),
+        button('◀', 'Earlier in the chain', () => moveEffect(track, index, index - 1)),
+        button('▶', 'Later in the chain', () => moveEffect(track, index, index + 1)),
+        addNext('Add an effect after this one', index + 1, 'Add after…')]),
+      button('✕', 'Remove', () => { track.fx.splice(index, 1); chainChanged(); })));
+  const body = make('div', { className: 'body' });
+  for (const [key, label, min, max, step, start, unit] of def.controls) {
+    const names = def.choices && def.choices[key];
+    if (names) { // a list of names, the value being the place in it
+      if (fx.params[key] === undefined) fx.params[key] = start;
+      const list = make('select');
+      names.forEach((name, i) => list.add(new Option(name, i)));
+      list.value = fx.params[key];
+      list.onchange = () => { fx.params[key] = Number(list.value); audioChanged(); };
+      body.append(make('label', {}, label, list));
+      continue;
+    }
+    const input = make('input', { type: 'range', min, max, step });
+    // An effect made before a control existed takes its starting value.
+    if (fx.params[key] === undefined) fx.params[key] = start;
+    input.value = fx.params[key];
+    const output = make('output', { textContent: `${fx.params[key]}${unit}` });
+    input.oninput = () => {
+      fx.params[key] = Number(input.value);
+      output.textContent = `${fx.params[key]}${unit}`;
+      if (typeof recordAuto === 'function' && !track.owner) recordAuto(track, fx, key, fx.params[key]); // when recording
+      audioChanged();
+    };
+    input.addEventListener('change', () => { if (typeof endRecording === 'function') endRecording(); });
+    const moved = (fx.mods || []).some((m) => m.key === key);
+    const row = make('label', { className: moved ? 'modulated' : '', title: def.stream ? 'Right-click to add an LFO or envelope follower' : '' }, label + (moved ? ' 〰' : ''), input, output);
+    if (def.stream) { row.oncontextmenu = (e) => modMenu(e, track, fx, key); row.modRef = { fx, key }; }
+    body.append(row);
+  }
+  if (fx.type === 'graph') body.append(...makeMiniEq(fx));
+  else body.prepend(makeFxView(track, fx));
+  if (fx.type === 'flanger') { body.prepend(flangerPad(track, fx)); body.append(flangerFollow(track, fx)); }
+  if (fx.type === 'bandsplit') body.prepend(bandSolo(fx));
+  if (fx.type === 'trash') body.prepend(trashShape(track, fx));
+  if (fx.type === 'transient') body.prepend(pitchEnvelope(fx));
+  if (fx.type === 'duck') duckControls(body, track, fx);
+  if (fx.type === 'vst') vstControls(body, fx);
+  if (fx.type === 'fshift') typedControls(body, fx);
+  const modules = modPanel(track, fx);
+  if (modules) body.append(modules);
+  const device = make('section', { className: `device fx${fx.type === 'duck' || fx.type === 'vst' || fx.type === 'flanger' || fx.type === 'bandsplit' || fx.type === 'trash' || fx.type === 'transient' ? ' wide' : fx.type === 'graph' ? ' graphDevice' : ''}${fx.on ? '' : ' off'}` }, title, body);
+  title.ondragstart = (e) => e.dataTransfer.setData('text/fx', String(index));
+  device.ondragover = (e) => { if (e.dataTransfer.types.includes('text/fx')) e.preventDefault(); };
+  device.ondrop = (e) => { e.preventDefault(); moveEffect(track, Number(e.dataTransfer.getData('text/fx')), index); };
+  return device;
+}
+
+// The transient designer's pitch envelope: across is the length of a hit, up is how many semitones
+// the added thump (and the pitched copy of the hit) are above or below their own pitch. Click to add
+// a point, drag one to move it, double-click (or right-click) one to take it away.
+function pitchEnvelope(fx) {
+  const canvas = make('canvas', { className: 'pitchEnv', title: 'Pitch over the length of a hit (semitones). Click to add a point, drag to move it, double-click to remove it.' });
+  const RANGE = 36;
+  fx.params.pitchEnv = fx.params.pitchEnv || [[0, 24], [0.2, 0], [1, 0]];
+  const points = () => fx.params.pitchEnv;
+  const place = (e) => { const b = canvas.getBoundingClientRect(); return [Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)), Math.round(Math.max(-RANGE, Math.min(RANGE, (0.5 - (e.clientY - b.top) / b.height) * 2 * RANGE)))]; };
+  const paint = () => {
+    if (!canvas.isConnected) return;
+    const { g, w, h, ratio } = fit(canvas), Y = (s) => h / 2 - (s / RANGE) * (h / 2 - 4 * ratio);
+    g.fillStyle = '#15171b';
+    g.fillRect(0, 0, w, h);
+    g.fillStyle = '#2a2f38';
+    for (const s of [-24, -12, 0, 12, 24]) g.fillRect(0, Y(s), w, s ? ratio : 2 * ratio);
+    g.fillStyle = '#6b7380';
+    g.font = `${10 * ratio}px system-ui`;
+    for (const s of [-24, 0, 24]) g.fillText(`${s > 0 ? '+' : ''}${s}`, 3 * ratio, Y(s) - 2 * ratio);
+    const list = points().slice().sort((a, b) => a[0] - b[0]);
+    g.strokeStyle = '#ffd23c';
+    g.lineWidth = 2 * ratio;
+    g.beginPath();
+    for (let x = 0; x <= 120; x++) { const v = DSP.curveAt ? null : null; void v; const at = x / 120; let s = list[0] ? list[0][1] : 0; for (let i = 1; i < list.length; i++) if (at >= list[i - 1][0]) { const [a, va] = list[i - 1], [b, vb] = list[i]; s = at >= b ? vb : va + ((vb - va) * (at - a)) / Math.max(1e-9, b - a); } if (x) g.lineTo(at * w, Y(s)); else g.moveTo(0, Y(s)); }
+    g.stroke();
+    g.fillStyle = '#ffd23c';
+    for (const [t, s] of list) { g.beginPath(); g.arc(t * w, Y(s), 4 * ratio, 0, 2 * Math.PI); g.fill(); }
+    g.fillStyle = '#98a0ab';
+    g.fillText(`hit length ${fx.params.hitMs} ms`, w - 90 * ratio, h - 4 * ratio);
+  };
+  const near = (e) => {
+    const b = canvas.getBoundingClientRect();
+    return points().findIndex(([t, s]) => Math.hypot(t * b.width - (e.clientX - b.left), (0.5 - s / (2 * RANGE)) * b.height - (e.clientY - b.top)) < 9);
+  };
+  canvas.onpointerdown = (down) => {
+    down.preventDefault();
+    let i = near(down);
+    if (down.button === 2) { if (i >= 0 && points().length > 1) { points().splice(i, 1); audioChanged(); paint(); } return; }
+    canvas.setPointerCapture(down.pointerId);
+    if (i < 0) { points().push(place(down)); i = points().length - 1; }
+    const move = (e) => { points()[i] = place(e); audioChanged(); paint(); };
+    move(down);
+    canvas.onpointermove = move;
+    canvas.onpointerup = canvas.onpointercancel = () => { canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null; };
+  };
+  canvas.ondblclick = (e) => { const i = near(e); if (i >= 0 && points().length > 1) { points().splice(i, 1); audioChanged(); paint(); } };
+  canvas.oncontextmenu = (e) => e.preventDefault();
+  trashPads.add({ canvas, paint });
+  requestAnimationFrame(paint);
+  return make('div', { className: 'pitchTop' }, make('small', { textContent: 'Pitch envelope of the hit (drawn per hit marker)' }), canvas);
+}
+
+// The flanger's delay can follow the notes of a MIDI track: each note's pitch becomes a delay time (its
+// period, 1 / frequency), so with feedback the flanger rings at the pitch of the notes played.
+function flangerFollow(track, fx) {
+  const p = fx.params;
+  const from = make('select', { title: 'A MIDI track whose notes set the delay time' });
+  from.add(new Option('Off: use the delay time above', 0));
+  for (const t of state.tracks) if (t.midi && t.instrument !== 'Drum kit' && !(t.instrument === 'Sampler' && t.sample && (t.sample.slices || t.sample.slicing === 'pads'))) from.add(new Option(t.name, t.id));
+  from.value = p.followTrack || 0;
+  const octave = make('select', { title: 'Shift the pitch it rings at' });
+  for (let o = -2; o <= 3; o++) octave.add(new Option(o ? `${o > 0 ? '+' : ''}${o} octave${Math.abs(o) > 1 ? 's' : ''}` : 'Same pitch', o));
+  octave.value = p.followOctave || 0;
+  const hold = make('input', { type: 'checkbox', checked: p.followHold !== 0 });
+  const marked = make('input', { type: 'checkbox', checked: p.followMarked === 1 });
+  marked.onchange = () => { p.followMarked = marked.checked ? 1 : 0; audioChanged(); };
+  const changed = () => { audioChanged(); };
+  from.onchange = () => { p.followTrack = Number(from.value); chainChanged(); };
+  octave.onchange = () => { p.followOctave = Number(octave.value); changed(); };
+  hold.onchange = () => { p.followHold = hold.checked ? 1 : 0; changed(); };
+  const picked = Number(p.followTrack) > 0;
+  return make('div', { className: 'flangeFollow' }, make('label', { title: 'Each note sets the delay to the length of one cycle of its pitch' }, 'Follow the notes of ', from),
+    ...(picked ? [make('label', {}, 'Rings ', octave), make('label', { title: 'When no note is sounding, the last one goes on' }, hold, 'Hold the last note'),
+      make('label', { title: 'Only the notes marked with the Flanger button on the piano roll set the delay' }, marked, 'Only notes marked on the roll'),
+      make('small', { textContent: 'The delay time follows the notes while they play. Turn the feedback up to hear the pitch.' })] : []));
+}
+
+// Trash's waveshape: what comes out (up) for each level that goes in (across), after the drive. The
+// line is the shape in use; drag across it to draw your own (the shape you started from is copied
+// first, so you reshape it). The faint diagonal is no change at all.
+const trashPads = new Set(); // the pictures drawn again as the other settings move
+setInterval(() => { for (const pad of trashPads) { if (pad.canvas.isConnected) pad.paint(); else trashPads.delete(pad); } }, 150);
+function trashShape(track, fx) {
+  const canvas = make('canvas', { className: 'trashShape', title: 'The waveshape: input level across, output level up. Drag on it to draw your own shape.' });
+  const p = fx.params, custom = () => Math.round(p.shape) === DSP.TRASH_CUSTOM;
+  const table = () => (custom() && p.curve ? p.curve : DSP.trashCurve(p.shape, p.style ?? 0.5));
+  const paint = () => {
+    if (!canvas.isConnected) return;
+    const { g, w, h, ratio } = fit(canvas), pad = 6 * ratio, X = (u) => pad + ((u + 1) / 2) * (w - 2 * pad), Y = (v) => h / 2 - (Math.max(-1.3, Math.min(1.3, v)) / 1.3) * (h / 2 - pad);
+    g.fillStyle = '#15171b';
+    g.fillRect(0, 0, w, h);
+    g.fillStyle = '#2a2f38';
+    g.fillRect(0, h / 2, w, ratio);
+    g.fillRect(w / 2, 0, ratio, h);
+    for (const f of [-0.5, 0.5]) { g.fillRect(X(f), 0, ratio, h); g.fillRect(0, Y(f), w, ratio); }
+    g.strokeStyle = '#3a404a';
+    g.setLineDash([4 * ratio, 4 * ratio]);
+    g.beginPath(); g.moveTo(X(-1), Y(-1)); g.lineTo(X(1), Y(1)); g.stroke();
+    g.setLineDash([]);
+    const t = table();
+    g.strokeStyle = custom() ? '#ffd23c' : '#4cc2ff';
+    g.lineWidth = 2 * ratio;
+    g.beginPath();
+    for (let x = 0; x <= 160; x++) { const u = -1 + (2 * x) / 160, v = custom() ? DSP.curveRead(t, u) : DSP.curveRead(t, u); if (x) g.lineTo(X(u), Y(v)); else g.moveTo(X(u), Y(v)); }
+    g.stroke();
+    if (custom()) { g.fillStyle = '#ffd23c'; t.forEach((v, i) => { g.beginPath(); g.arc(X(-1 + (2 * i) / (t.length - 1)), Y(v), 2.5 * ratio, 0, 2 * Math.PI); g.fill(); }); }
+  };
+  const toCustom = () => { if (!custom()) { p.curve = DSP.trashCurve(p.shape, p.style ?? 0.5); p.shape = DSP.TRASH_CUSTOM; } };
+  canvas.onpointerdown = (down) => {
+    down.preventDefault();
+    canvas.setPointerCapture(down.pointerId);
+    toCustom();
+    let before = null;
+    const put = (e) => {
+      const box = canvas.getBoundingClientRect(), n = p.curve.length, pad = 6;
+      const at = (e.clientX - box.left - pad) / (box.width - 2 * pad), value = -((e.clientY - box.top - box.height / 2) / (box.height / 2 - pad)) * 1.3;
+      const i = Math.max(0, Math.min(n - 1, Math.round(at * (n - 1)))), v = Math.round(Math.max(-1.3, Math.min(1.3, value)) * 1000) / 1000;
+      // Points skipped by a quick drag are filled in along the way.
+      const from = before === null ? i : before.i;
+      for (let k = Math.min(from, i); k <= Math.max(from, i); k++) {
+        const f = from === i ? 1 : (k - from) / (i - from);
+        p.curve[k] = Math.round(((before ? before.v : v) + (v - (before ? before.v : v)) * f) * 1000) / 1000;
+      }
+      before = { i, v };
+      audioChanged();
+      paint();
+    };
+    put(down);
+    canvas.onpointermove = put;
+    canvas.onpointerup = canvas.onpointercancel = () => { canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null; chainChanged(); };
+  };
+  const tidy = (title, run) => make('button', { textContent: title, onclick: () => { toCustom(); run(p.curve); audioChanged(); chainChanged(); } });
+  const mirror = tidy('Mirror', (c) => { for (let i = 0; i < c.length / 2; i++) c[i] = -c[c.length - 1 - i]; });
+  mirror.title = 'Makes the left half the upside-down mirror of the right, for odd harmonics only';
+  const smooth = tidy('Smooth', (c) => { const o = c.slice(); for (let i = 1; i < c.length - 1; i++) c[i] = Math.round(((o[i - 1] + 2 * o[i] + o[i + 1]) / 4) * 1000) / 1000; });
+  const straight = tidy('Straight', (c) => { for (let i = 0; i < c.length; i++) c[i] = Math.round((-1 + (2 * i) / (c.length - 1)) * 1000) / 1000; });
+  trashPads.add({ canvas, paint });
+  requestAnimationFrame(paint);
+  return make('div', { className: 'trashTop' }, canvas, make('div', { className: 'trashTools' }, mirror, smooth, straight, make('small', { textContent: 'Drag on the graph to draw a shape' })));
+}
+
+// The flanger's pad: delay time across (a log scale), feedback up, and the ＋/− that turns the
+// feedback over (＋ rings brightly, − is hollow and metallic). Dragging it sets both at once.
+const FLANGE_DELAY = [0.1, 20];
+function flangerPad(track, fx) {
+  const pad = make('canvas', { className: 'flangePad', title: 'Drag: delay time across, feedback up' });
+  const sign = make('button', { className: 'flangeSign', title: 'Polarity of the feedback: ＋ or −' });
+  const showSign = () => { sign.textContent = fx.params.negative ? '−' : '＋'; };
+  showSign();
+  sign.onclick = () => { fx.params.negative = fx.params.negative ? 0 : 1; showSign(); audioChanged(); draw(); };
+  const logRange = Math.log(FLANGE_DELAY[1] / FLANGE_DELAY[0]);
+  const xOf2 = (ms) => Math.log(ms / FLANGE_DELAY[0]) / logRange, msOf = (x) => FLANGE_DELAY[0] * Math.exp(x * logRange);
+  const paint = () => {
+    if (!pad.isConnected) return;
+    const { g, w, h, ratio } = fit(pad);
+    g.fillStyle = '#15171b';
+    g.fillRect(0, 0, w, h);
+    g.fillStyle = '#2a2f38';
+    for (const f of [0.25, 0.5, 0.75]) { g.fillRect(f * w, 0, 1, h); g.fillRect(0, f * h, w, 1); }
+    const x = xOf2(fx.params.delayMs) * w, y = (1 - fx.params.feedback / 0.95) * h;
+    g.strokeStyle = fx.params.negative ? '#6ac7ff' : '#ffd23c';
+    g.lineWidth = 2.5 * ratio;
+    g.beginPath();
+    g.arc(x, y, 7 * ratio, 0, 2 * Math.PI);
+    g.stroke();
+  };
+  const set = (e) => {
+    const box = pad.getBoundingClientRect();
+    const fxn = Math.min(1, Math.max(0, (e.clientX - box.left) / box.width)), fyn = Math.min(1, Math.max(0, 1 - (e.clientY - box.top) / box.height));
+    fx.params.delayMs = Math.round(msOf(fxn) * 20) / 20;
+    fx.params.feedback = Math.round(fyn * 0.95 * 100) / 100;
+    if (typeof recordAuto === 'function') { recordAuto(track, fx, 'delayMs', fx.params.delayMs); recordAuto(track, fx, 'feedback', fx.params.feedback); }
+    audioChanged();
+    paint();
+  };
+  pad.onpointerdown = (e) => {
+    e.preventDefault();
+    pad.setPointerCapture(e.pointerId);
+    set(e);
+    pad.onpointermove = set;
+    pad.onpointerup = () => { pad.onpointermove = pad.onpointerup = null; if (typeof endRecording === 'function') endRecording(); chainChanged(); }; // the sliders follow
+  };
+  requestAnimationFrame(paint);
+  return make('div', { className: 'flangeTop' }, pad, make('div', { className: 'flangeLabels' }, make('span', { textContent: 'Delay time →' }), make('span', { textContent: '↑ Feedback' }), sign));
+}
+
+// The frequencies are easier typed than found on a slider.
+function typedControls(body, fx) {
+  [...body.querySelectorAll('input[type=range]')].forEach((slider, i) => {
+    const [key, , min, max, step, , unit] = Engine.FX[fx.type].controls[i];
+    const box = make('input', { type: 'number', min, max, step, value: fx.params[key] });
+    box.onchange = () => {
+      fx.params[key] = Math.max(min, Math.min(max, Number(box.value) || 0));
+      box.value = fx.params[key];
+      audioChanged();
+    };
+    slider.nextElementSibling.textContent = unit;
+    slider.replaceWith(box);
+  });
+}
+
+let vstList = null; // the plugins the helper found
+const vstInfo = new Map(); // plugin id -> its parameters
+
+// Choosing a plugin and setting it up. Only the page served by the helper can reach it.
+function vstControls(body, fx) {
+  const note = make('small', { textContent: 'Looking for your plugins…' });
+  body.append(note);
+  const absent = () => {
+    note.textContent = 'To use VSTs, run  python vsthost/vsthost.py  in the app\'s folder and open the address it shows (http://127.0.0.1:8766/). See vsthost/README.md.';
+  };
+  const changed = () => audioChanged();
+  const setting = (p) => {
+    const value = fx.params.values[p.key] ?? p.value;
+    const keep = (v) => { fx.params.values = { ...fx.params.values, [p.key]: v }; changed(); };
+    if (p.type === 'bool') {
+      const tick = make('input', { type: 'checkbox', checked: !!value });
+      tick.onchange = () => keep(tick.checked);
+      return make('label', { className: 'check' }, tick, p.name);
+    }
+    if (p.type === 'choice') {
+      const pick = make('select');
+      for (const c of p.choices) pick.add(new Option(c, c));
+      pick.value = value;
+      pick.onchange = () => keep(pick.value);
+      return make('label', {}, p.name, pick);
+    }
+    const input = make('input', { type: 'range', min: p.min ?? 0, max: p.max ?? 1, step: p.step || 'any' });
+    input.value = value;
+    const show = (v) => `${Number(Number(v).toFixed(2))} ${p.unit || ''}`;
+    const output = make('output', { textContent: show(value) });
+    input.oninput = () => { output.textContent = show(input.value); };
+    input.onchange = () => keep(Number(input.value)); // worked out when let go
+    return make('label', {}, p.name, input, output);
+  };
+  const fill = async () => {
+    if (!window.VST) return absent();
+    vstList = vstList || await VST.list();
+    if (!vstList.length) { note.textContent = 'No VST3 plugins were found on this computer.'; return; }
+    const pick = make('select');
+    pick.add(new Option('Choose a plugin…', ''));
+    for (const p of vstList) pick.add(new Option(p.name, p.id));
+    pick.value = fx.params.id;
+    pick.onchange = () => {
+      fx.params = { id: pick.value, name: pick.value ? pick.selectedOptions[0].text : '', values: {} };
+      chainChanged();
+    };
+    note.replaceWith(make('label', {}, 'Plugin', pick));
+    if (!fx.params.id) return;
+    if (!vstInfo.has(fx.params.id)) vstInfo.set(fx.params.id, await VST.params(fx.params.id));
+    const open = make('button', { textContent: 'Open the plugin window' });
+    open.onclick = async () => {
+      open.disabled = true;
+      try {
+        fx.params.values = (await VST.editor(fx.params.id, fx.params.values)).params;
+        chainChanged();
+      } catch (e) {
+        status(e.message);
+        open.disabled = false;
+      }
+    };
+    body.append(open, ...vstInfo.get(fx.params.id).params.map(setting));
+  };
+  fill().catch((e) => { absent(); if (location.port === '8766') note.textContent = e.message; });
+}
+
+// Which tracks this one turns down, and whether by its hits or by its level. The tracks are picked
+// from a dropdown list; it stays open while ticking, even though the chain is drawn again.
+let duckListOpen = false;
+function duckControls(body, track, fx) {
+  const tick = (text, checked, change) => {
+    const input = make('input', { type: 'checkbox', checked });
+    input.onchange = () => { change(input.checked); chainChanged(); };
+    return make('label', { className: 'check' }, input, text);
+  };
+  const others = state.tracks.filter((t) => t !== track);
+  // Sliders that don't apply to the switches as they stand are greyed.
+  const sliders = [...body.querySelectorAll('input[type=range]')];
+  const slider = (key) => sliders[Engine.FX.duck.controls.findIndex((c) => c[0] === key)];
+  slider('thresholdDb').disabled = !fx.params.useThreshold;
+  slider('widthOct').disabled = !fx.params.bandOnly;
+  // A frequency is easier typed than found on a slider.
+  const hz = make('input', { type: 'number', min: 20, max: 16000, value: fx.params.freqHz, disabled: !fx.params.bandOnly });
+  hz.onchange = () => { fx.params.freqHz = Math.max(20, Math.min(16000, Number(hz.value) || 100)); hz.value = fx.params.freqHz; audioChanged(); };
+  slider('freqHz').nextElementSibling.textContent = 'Hz';
+  slider('freqHz').replaceWith(hz);
+  const chosen = others.filter((t) => fx.params.targets.includes(t.id)).map((t) => t.name);
+  const list = make('details', { className: 'pick', open: duckListOpen && !!others.length },
+    make('summary', { textContent: chosen.length ? chosen.join(', ') : 'Choose tracks to duck…', title: 'The tracks this one turns down' }),
+    make('div', { className: 'list' }, ...others.map((t) => tick(t.name, fx.params.targets.includes(t.id), (on) => {
+      duckListOpen = true;
+      fx.params.targets = on ? [...fx.params.targets, t.id] : fx.params.targets.filter((i) => i !== t.id);
+    }))));
+  list.ontoggle = () => { duckListOpen = list.open; };
+  body.prepend(
+    make('small', { textContent: others.length ? 'Duck these tracks when this one sounds:' : 'Add another track for this one to duck.' }),
+    ...(others.length ? [list] : []),
+    tick('Transient trigger (duck at each hit)', fx.params.transient, (on) => { fx.params.transient = on; }),
+    tick('Volume threshold (only above the level)', fx.params.useThreshold, (on) => { fx.params.useThreshold = on; }),
+    tick('Only duck one frequency band', fx.params.bandOnly, (on) => { fx.params.bandOnly = on; }));
+}
+
+function openGraph(fx) {
+  openedEq = fx;
+  showEq();
+  drawEq();
+  $('eqPanel').scrollIntoView({ block: 'nearest' });
+}
+
+function showChain() {
+  // The master has a chain of its own, ahead of its devices.
+  const box = $('chain'), track = state.selected || state.masterTrack;
+  showEq();
+  if (typeof parkBandControls === 'function') parkBandControls();
+  if (typeof showMapButton === 'function') showMapButton();
+  if (typeof mapDevice === 'function' && mapOpen && !state.selected) { mapOpen = false; showMapButton(); }
+  if (typeof mapDevice === 'function' && mapOpen) {
+    const picked = mapPick && mapPick.fx ? track.fx.findIndex((f) => f.id === mapPick.fx) : -1;
+    box.replaceChildren(...(track.midi ? [instrumentDevice(track)] : []), mapDevice(track),
+      ...(picked < 0 ? [] : [effectDevice(track, track.fx[picked], picked)]));
+    return;
+  }
+  const add = make('select');
+  add.add(new Option('+ Add effect…', ''));
+  for (const [type, def] of Object.entries(Engine.FX)) if (!def.hidden) add.add(new Option(def.name, type));
+  add.onchange = () => {
+    if (!add.value) return;
+    const fx = newEffect(add.value);
+    track.fx.push(fx);
+    chainChanged();
+    if (fx.type === 'graph') openGraph(fx);
+  };
+  box.replaceChildren(
+    ...(track.midi ? [instrumentDevice(track)] : (track !== state.masterTrack && track.audio && track.audio[0].length > 1 ? [notesDevice(track), DrumUI.fitDevice(track)] : [])),
+    ...(subsFor(track) ? subsDevices(track) : []),
+    ...track.fx.map((fx, i) => effectDevice(track, fx, i)),
+    make('section', { className: 'device add' },
+      make('div', { className: 'title', textContent: 'Add to the chain' }),
+      make('div', { className: 'body' }, add, make('small', {
+        textContent: track === state.masterTrack
+          ? 'The whole mix goes through this chain from left to right, then on to the master devices.'
+          : 'Sound goes through the chain from left to right, then into the mix, where the master devices work on it.',
+      }))));
+}
+
+// ----------------------------------------------------------------- notes from a recording
+// An audio track is broken into the notes it holds: a MIDI track is made whose notes are those, on the
+// piano roll. Move a note up or down to retune it, drag its end to stretch it, delete it, copy it. A
+// note that is not touched plays exactly what was recorded.
+const noteSettings = { voices: 4, sensitivity: 0.5, minMs: 80 };
+
+function notesDevice(track) {
+  const slider = (key, label, min, max, step, unit = '') => {
+    const input = make('input', { type: 'range', min, max, step, value: noteSettings[key] });
+    const out = make('output', { textContent: `${noteSettings[key]}${unit}` });
+    input.oninput = () => { noteSettings[key] = Number(input.value); out.textContent = `${noteSettings[key]}${unit}`; };
+    return make('label', {}, label, input, out);
+  };
+  const go = make('button', { textContent: 'Break into notes', title: 'Makes a MIDI track from the notes in this recording, to edit on the piano roll' });
+  go.onclick = () => { go.disabled = true; status('Looking for the notes…'); setTimeout(() => { try { addNoteTrack(track); } finally { go.disabled = false; } }, 30); };
+  return make('section', { className: 'device' }, make('div', { className: 'title', textContent: 'Notes in this recording' }),
+    make('div', { className: 'body' }, slider('voices', 'Notes at once', 1, 8, 1), slider('sensitivity', 'Sensitivity', 0, 1, 0.05), slider('minMs', 'Shortest note', 40, 400, 10, ' ms'), go,
+      make('small', { textContent: 'Finds the notes (chords too) and puts them on a new MIDI track. Breath, noise and hits stay as they were.' })));
+}
+
+function addNoteTrack(source) {
+  const sr = state.sr, began = performance.now();
+  const data = DSP.mono(source.audio), found = Notes.analyse(data, sr, noteSettings);
+  if (!found.notes.length) { status('No notes found: try more sensitivity or a shorter shortest note.'); return; }
+  const { bpm, offset } = grid(), beat = 60 / bpm, shiftSec = (source.offset || 0) / sr - offset;
+  const nominal = (n) => (n.u0 * Notes.HOP - Notes.HOP / 2) / sr + shiftSec;
+  const lowest = Math.min(shiftSec, ...found.notes.map(nominal)) / beat, push = lowest < 0 ? Math.ceil(-lowest) : 0;
+  const notes = found.notes.map((n) => {
+    const whole = Math.round(n.pitch);
+    return { pitch: whole, fine: Math.round((n.pitch - whole) * 1000) / 1000, start: nominal(n) / beat + push, length: ((n.u1 - n.u0 + 1) * Notes.HOP) / sr / beat, src: n.id };
+  });
+  const number = state.tracks.filter((t) => t.midi).length + 1;
+  const sample = { sr, notes: found.notes, residual: found.residual, residualAt: shiftSec / beat + push, residualDb: 0, keepResidual: true, formant: false, gainDb: 0 };
+  const track = { ...newTrack(`${source.name} notes`, [new Float32Array(1)]), midi: true, notes, instrument: 'Note edit', sample };
+  source.mute = true; // the notes (and the leftover sound) are the recording now
+  state.tracks.push(track);
+  renderMidi(track);
+  state.stale = false;
+  if (state.mode !== 'multi') setMode('multi');
+  else { lanes(); changed(false); }
+  select(track);
+  status(`${found.notes.length} notes found (${Math.round(performance.now() - began)} ms).`);
+}
+
+function noteEditDevice(track) {
+  const sample = track.sample;
+  const tick = (key, label, title, rerender = true, off = false) => {
+    const box = make('input', { type: 'checkbox', checked: off ? sample[key] === true : sample[key] !== false });
+    box.onchange = () => { sample[key] = box.checked; if (rerender) { renderMidi(track); heard(); } };
+    return make('label', { title }, box, label);
+  };
+  const level = make('input', { type: 'range', min: -36, max: 6, step: 0.5, value: sample.residualDb || 0 });
+  level.oninput = () => { sample.residualDb = Number(level.value); instrumentMoved(track); };
+  level.onchange = () => { renderMidi(track); heard(); };
+  return make('section', { className: 'device sampler' }, make('div', { className: 'title', textContent: 'Sample notes' }),
+    make('div', { className: 'body' },
+      make('small', { textContent: `${sample.notes.length} notes found in the recording. Move a note up or down to change its pitch, drag its end to stretch it, delete it to take it out. Notes you leave alone play as recorded.` }),
+      tick('formant', 'Keep the tone colour (formants) when a note moves', 'For voices and instruments with a body: the strength of each harmonic is read from the original sound at its new frequency. Leave it off for basses and synths, where the whole sound should move with the note', true, true),
+      tick('keepResidual', 'Leftover sound (breath, noise, hits)', 'Everything that is not a note, left where it was'),
+      make('label', {}, 'Leftover level ', level)));
+}
+
+// ------------------------------------------------- tracks under a drum kit or sliced sampler
+// Each slice, pad or drum has a track of its own under the instrument: `track.subs[pitch].fx` is a
+// chain that only that sound goes through, before the track's own chain. They are made when the
+// notes are played into the track's audio (renderMidi), so they are heard everywhere the track is.
+
+const subsFor = (track) => track.midi && (track.instrument === 'Drum kit' || track.instrument === 'Note edit' || (track.instrument === 'Sampler' && !!track.sample && !!(track.sample.slices || track.sample.pads && track.sample.slicing === 'pads')));
+const subFx = (track, key) => ((track.subs || {})[key] || { fx: [] }).fx;
+const subHasFx = (track) => Object.values(track.subs || {}).some((s) => s.fx.some((f) => f.on));
+// A sound under an instrument is known by a key: its pitch (a drum, slice or pad), or which note of the recording it is.
+const subKeyOf = (track, note) => (track.instrument === 'Note edit' ? `n${note.src}` : String(note.pitch));
+const noteLabel = (src) => `${noteName2(Math.round(src.pitch))} · ${((src.u0 * Notes.HOP) / (state.sr || 48000)).toFixed(2)} s`;
+function subLabel(track, key) {
+  if (track.instrument === 'Note edit') { const src = (track.sample.notes || []).find((s) => `n${s.id}` === key); return src ? noteLabel(src) : key; }
+  return rowName(track, Number(key));
+}
+// The sounds listed: every row for a drum kit or slicer, the notes there are for a recording.
+const subEntries = (track) => (track.instrument === 'Note edit'
+  ? [...new Set(track.notes.map((n) => n.src))].map((id) => `n${id}`).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
+  : rollPitches(track).slice().reverse().map(String));
+
+function subsDevices(track) {
+  track.subs = track.subs || {};
+  const keys = subEntries(track), picked = track.subSel == null ? null : String(track.subSel);
+  const list = make('div', { className: 'subList' });
+  for (const k of keys) {
+    const fx = subFx(track, k), used = fx.filter((f) => f.on).length;
+    const row = make('button', { className: `subRow${k === picked ? ' picked' : ''}${used ? ' used' : ''}`, title: 'Effects for this sound only' },
+      make('span', { textContent: subLabel(track, k) }), make('b', { textContent: used ? `${used} fx` : '' }));
+    row.onclick = () => { track.subSel = k === track.subSel ? null : k; showChain(); };
+    list.append(row);
+  }
+  const device = make('section', { className: 'device subs' }, make('div', { className: 'title', textContent: track.instrument === 'Note edit' ? 'Notes' : 'Tracks in this instrument' }),
+    make('div', { className: 'body' }, list, make('small', { textContent: 'Pick one to give that sound effects of its own. The chain to the right is the whole instrument.' })));
+  if (picked === null || !keys.includes(picked)) return [device];
+  const sub = track.subs[picked] = track.subs[picked] || { fx: [] };
+  const view = { fx: sub.fx, owner: track, name: subLabel(track, picked) };
+  const add = make('select');
+  add.add(new Option(`+ Add effect to ${view.name}…`, ''));
+  for (const [type, def] of Object.entries(Engine.FX)) if (!def.hidden && type !== 'map' && type !== 'bandsplit' && type !== 'duck') add.add(new Option(def.name, type));
+  add.onchange = () => { if (!add.value) return; sub.fx.push(newEffect(add.value)); chainChanged(); };
+  return [device, ...sub.fx.map((fx, i) => { const d = effectDevice(view, fx, i); d.classList.add('subFx'); return d; }),
+    make('section', { className: 'device add subFx' }, make('div', { className: 'title', textContent: `Effects for ${view.name}` }), make('div', { className: 'body' }, add))];
+}
+
+// A change on a sound's own chain is worked into the track's audio soon after.
+let subTimer = null, subBusy = false;
+function subsTouched() {
+  const track = state.selected;
+  if (!track || !track.midi || track.subSel === null || track.subSel === undefined || !subHasFx(track)) return;
+  subsSchedule(track);
+}
+function subsSchedule(track) {
+  if (subBusy || !subHasFx(track)) return;
+  clearTimeout(subTimer);
+  subTimer = setTimeout(() => {
+    if (!state.tracks.includes(track)) return;
+    subBusy = true;
+    try { renderMidi(track); audioChanged(); } finally { subBusy = false; }
+  }, 120);
+}
+
+// Taking hold of a note of a slice or drum makes that sound the one shown in the sampler and under
+// the instrument, so its settings and effects are the ones to edit.
+function activateSound(track, note) {
+  if (!subsFor(track)) return;
+  const key = subKeyOf(track, note), i = note.pitch - Midi.SLICE_BASE, sample = track.sample;
+  const sameSlice = track.instrument !== 'Sampler' || !sample || (sample.sel || 0) === i;
+  if (track.subSel === key && sameSlice) return;
+  track.subSel = key;
+  if (track.instrument === 'Sampler' && sample && i >= 0) sample.sel = i;
+  showChain();
+}
+
+// The notes as the channels of a track: the sounds with effects of their own are made apart, put
+// through those effects, and mixed back in.
+function renderSubs(track, bpm, offset, length) {
+  const sound = soundOf(track), noteEdit = track.instrument === 'Note edit';
+  // The leftover sound of a recording is not part of any one note.
+  const make1 = (notes, leftover = true) => Midi.channels(notes, track.instrument, state.sr, bpm, offset, length, noteEdit && !leftover ? { ...sound, keepResidual: false } : sound);
+  const subs = subsFor(track) ? Object.entries(track.subs || {}).filter(([, s]) => s.fx.some((f) => f.on)) : [];
+  if (!subs.length) return make1(track.notes);
+  const own = new Set(subs.map(([k]) => k));
+  let mix = make1(track.notes.filter((n) => !own.has(subKeyOf(track, n))));
+  for (const [key, s] of subs) {
+    const mine = track.notes.filter((n) => subKeyOf(track, n) === key);
+    if (!mine.length) continue;
+    const onsets = mine.map((n) => Math.round(offset * state.sr + n.start * beatSamples()));
+    const part = Engine.applyChain(DSP, make1(mine, false), state.sr, s.fx, onsets);
+    const count = Math.max(mix.length, part.length), sum = [];
+    for (let c = 0; c < count; c++) {
+      const a = mix[Math.min(c, mix.length - 1)], b = part[Math.min(c, part.length - 1)], out = new Float32Array(length);
+      for (let i = 0; i < length; i++) out[i] = (mix.length > c || mix.length === 1 ? a[i] : 0) + (i < b.length ? b[i] : 0);
+      sum.push(out);
+    }
+    mix = sum;
+  }
+  return mix;
+}
+
+// ----------------------------------------------------------------- MIDI tracks
+
+const BAR = 4; // beats
+const beatsToSample = (beats) => grid().offset * state.sr + beats * beatSamples();
+const sampleToBeats = (sample) => (sample - grid().offset * state.sr) / beatSamples();
+
+// Long enough for the other recordings and for the last note, in whole bars.
+function midiLength(track) {
+  const recorded = state.tracks.reduce((n, t) => (t.midi ? n : Math.max(n, t.audio[0].length + Math.max(0, t.offset))), 0);
+  const last = track.notes.reduce((n, note) => Math.max(n, note.start + note.length), 0);
+  const bars = Math.max(recorded ? 1 : 4, Math.ceil(last / BAR));
+  return Math.max(recorded, Math.round(beatsToSample(bars * BAR)));
+}
+
+// What the instrument plays from, if it plays a recording.
+const soundOf = (track) => (track.instrument === 'Granular' ? (track.granular = track.granular || Granular.fresh())
+  : track.instrument === 'Spectral' ? track.spectral : track.sample);
+
+const setAudio = (track, audio) => {
+  track.audio = audio;
+  track.processed = audio;
+};
+
+// Play the notes into the track's audio again. A long part takes a while, so it is worked out a
+// slice at a time, with `waiting` set until it is done; the old sound stays till then. (Note edit and
+// sounds with effects of their own are still made in one go.)
+function renderMidi(track) {
+  const { bpm, offset } = grid(), length = midiLength(track);
+  track.job = track.waiting = null; // whatever was being worked out is out of date
+  const grains = track.instrument === 'Granular';
+  if (!grains && (track.instrument === 'Note edit' || (subsFor(track) && subHasFx(track)))) {
+    setAudio(track, renderSubs(track, bpm, offset, length));
+    return;
+  }
+  // (A copy of the notes: one added or taken away meanwhile starts again, rather than upsetting this.)
+  const job = grains ? Granular.work(track.notes, soundOf(track), state.sr, bpm, offset, length)
+    : Midi.work(track.notes.slice(), track.instrument, state.sr, bpm, offset, length, soundOf(track));
+  let made = null;
+  const slice = () => {
+    const until = performance.now() + 5;
+    let step;
+    do step = job.next(); while (!step.done && performance.now() < until);
+    if (step.done) made = step.value;
+    return step.done;
+  };
+  track.job = job;
+  if (slice()) return setAudio(track, made);
+  // A track that has never been this long needs something of the right length meanwhile.
+  if (track.audio[0].length < length) {
+    setAudio(track, track.audio.map((ch) => { const longer = new Float32Array(length); longer.set(ch); return longer; }));
+  }
+  status(grains ? 'Working out the grains…' : 'Playing the notes into the track…');
+  track.waiting = (async () => {
+    do await nextTask(); while (track.job === job && !slice());
+    if (track.job !== job) return;
+    await Peaks.prepare(made); // for its picture, a piece at a time
+    if (track.job !== job) return;
+    setAudio(track, made);
+    track.waiting = null;
+    status(grains ? 'Grains done.' : 'Done.');
+    if (state.tracks.includes(track)) heard();
+  })();
+}
+
+// A tempo change moves every note.
+const tempoMoved = () => state.tracks.filter((t) => t.midi).forEach(renderMidi);
+
+// A knob being turned is heard as it turns: while playing, the track is made again a few times a
+// second (less often when that takes long); when stopped, a taste of it is played.
+let turning = null, turnTook = 0, settling = null;
+function instrumentMoved(track, taste) {
+  Instruments.moved(track); // notes already sounding follow
+  if (source && source.live && Instruments.playing(track)) {
+    // Played from its notes: the player is told at once, and the track's picture is made again
+    // when the knob has come to rest.
+    updateLive();
+    clearTimeout(settling);
+    settling = setTimeout(() => { if (state.tracks.includes(track)) { renderMidi(track); audioChanged(); } }, 250);
+    return;
+  }
+  if (turning) return;
+  turning = setTimeout(() => {
+    turning = null;
+    if (!state.tracks.includes(track)) return;
+    // One still being worked out is left to finish, or a long one would never be heard until let go.
+    if (track.waiting) { instrumentMoved(track, taste); return; }
+    const began = performance.now();
+    if (source) { renderMidi(track); audioChanged(); }
+    else if (taste !== undefined) audition(track, taste);
+    turnTook = performance.now() - began;
+  }, Math.max(source ? 80 : 220, turnTook * 2));
+}
+
+function notesChanged(track) {
+  renderMidi(track);
+  heard();
+}
+
+// Shows and plays what the tracks are now.
+function heard() {
+  const total = length();
+  if (state.view.length > total || !state.view.length) state.view = { start: 0, length: total };
+  drawRoll();
+  draw();
+  audioChanged();
+}
+
+// An audio track with nothing on it yet: clips can be dragged to it, and with it selected
+// "Add audio" puts the file on it.
+function addAudioTrack() {
+  state.sr = state.sr || 48000;
+  const number = state.tracks.filter((t) => !t.midi && t.clips && !t.clips.length).length + 1;
+  const audio = [new Float32Array(state.tracks.length ? length() : 8 * state.sr)];
+  const track = { ...newTrack(`Audio ${number}`, audio), clips: [], built: audio };
+  const first = !state.tracks.length;
+  state.tracks.push(track);
+  state.stale = false;
+  if (state.mode !== 'multi') setMode('multi');
+  else { lanes(); changed(false); }
+  if (first) state.view = { start: 0, length: length() };
+  select(track);
+}
+
+function addMidiTrack() {
+  state.sr = state.sr || 48000;
+  const number = state.tracks.filter((t) => t.midi).length + 1;
+  const track = { ...newTrack(`MIDI ${number}`, [new Float32Array(1)]), midi: true, notes: [], instrument: 'Drum kit' };
+  const first = !state.tracks.length;
+  state.tracks.push(track);
+  renderMidi(track);
+  state.stale = false;
+  // MIDI plays along with the other tracks, which only multi-track mode does.
+  if (state.mode !== 'multi') setMode('multi');
+  else { lanes(); changed(false); }
+  if (first) state.view = { start: 0, length: length() };
+  select(track);
+}
+
+// ------------------------------------------------------------------ piano roll
+
+const ROW = 14;
+const rollTrack = () => (state.selected && state.selected.midi ? state.selected : null);
+// Top row first: the drums by name, or four octaves of keys.
+// Rows with names (drums, slices) rather than keys.
+const named = (track) => track.instrument === 'Drum kit' || sliced(track);
+function rollPitches(track) {
+  if (track.instrument === 'Drum kit') return [...Midi.DRUMS].reverse().map((d) => d.pitch);
+  if (sliced(track)) return Array.from({ length: padded(track.sample) ? PADS : track.sample.slices.length - 1 }, (_, i) => Midi.SLICE_BASE + i).reverse();
+  if (track.instrument === 'Note edit') return Array.from({ length: 72 }, (_, i) => 96 - i);
+  return Array.from({ length: 48 }, (_, i) => 83 - i);
+}
+const rowHeight = (track) => (track.instrument === 'Drum kit' ? ROW * 2 : sliced(track) ? ROW * 1.5 : ROW);
+const rowName = (track, p) => {
+  if (!sliced(track)) return Midi.DRUMS.find((d) => d.pitch === p).name;
+  const i = p - Midi.SLICE_BASE;
+  return padded(track.sample) ? `${i + 1} ${(track.sample.pads[i]?.name || '').slice(0, 9)}` : `Slice ${i + 1}`;
+};
+const noteName2 = (p) => `${['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'][p % 12]}${Math.floor(p / 12) - 1}`;
+const rollStep = () => ($('rollGrid').value === '0' ? 0 : Number($('rollGrid').value)); // in beats
+
+// The glide box shows the first selected note's; typing sets it on all the selected.
+function updateRollTools(track) {
+  const box = $('rollGlide');
+  if (!box || document.activeElement === box) return;
+  const first = track.notes.find((n) => rollPicked.has(n));
+  box.value = first ? first.glide || 0 : 0;
+}
+$('rollGlide').onchange = () => {
+  const track = rollTrack();
+  if (!track) return;
+  const ms = Math.max(0, Number($('rollGlide').value) || 0);
+  for (const n of track.notes) if (rollPicked.has(n)) { if (ms) n.glide = ms; else delete n.glide; }
+  notesChanged(track);
+};
+$('rollFollow').onclick = () => {
+  const track = rollTrack();
+  if (!track) return;
+  const picked = track.notes.filter((n) => rollPicked.has(n));
+  const on = picked.some((n) => !n.follow); // mixed or none marked: mark them all
+  for (const n of picked) { if (on) n.follow = true; else delete n.follow; }
+  audioChanged();
+  drawRoll();
+};
+
+function showRoll() {
+  const track = rollTrack();
+  $('rollPanel').hidden = !track;
+  if (!track) return;
+  $('rollCanvas').style.height = `${rollPitches(track).length * rowHeight(track)}px`;
+  $('rollCanvas').className = `roll-${named(track) ? 'named' : 'keys'}`;
+  $('rollTitle').textContent = `${track.name}: ${track.instrument}`;
+  drawRoll();
+}
+
+const rollPicked = new Set(); // the notes selected in the grid
+let rollBox = null; // the selection rectangle being dragged, as fractions of the grid
+
+function drawRoll() {
+  const track = rollTrack();
+  if (!track || $('rollPanel').hidden) return;
+  const { g, w, h, ratio } = fit($('rollCanvas'));
+  if (!w) return;
+  const pitches = rollPitches(track), rh = h / pitches.length, drums = named(track);
+  pitches.forEach((p, i) => {
+    const black = !drums && [1, 3, 6, 8, 10].includes(p % 12);
+    g.fillStyle = black || (drums && i % 2) ? '#191c21' : '#20242b';
+    g.fillRect(0, i * rh, w, rh - 1);
+  });
+  // Grid lines: the step being drawn on, beats, and bars.
+  const step = Math.max(rollStep() || 0.25, 0.0625);
+  if ((step * beatSamples() * w) / state.view.length > 5) {
+    for (let b = Math.ceil(sampleToBeats(state.view.start) / step) * step; beatsToSample(b) < state.view.start + state.view.length; b += step) {
+      const bar = Math.abs(b / BAR - Math.round(b / BAR)) < 1e-6, beat = Math.abs(b - Math.round(b)) < 1e-6;
+      g.fillStyle = bar ? '#59626f' : beat ? '#3a414c' : '#2b3038';
+      g.fillRect(Math.round(xOf(beatsToSample(b), w)), 0, 1, h);
+    }
+  }
+  g.font = `${10 * ratio}px system-ui`;
+  for (const note of track.notes) {
+    const row = pitches.indexOf(note.pitch);
+    if (row < 0) continue;
+    const x = xOf(beatsToSample(note.start), w), wide = (note.length * beatSamples() * w) / state.view.length;
+    g.fillStyle = rollPicked.has(note) ? '#ffe0ad' : '#ff9d2e';
+    g.fillRect(x, row * rh + 1, Math.max(2, wide - 1), rh - 2);
+    if (rollPicked.has(note)) {
+      g.strokeStyle = '#fff';
+      g.lineWidth = 2 * ratio;
+      g.strokeRect(x, row * rh + 2, Math.max(2, wide - 1), rh - 4);
+    }
+    g.fillStyle = '#7a4a10';
+    g.fillRect(x + Math.max(2, wide - 1) - 3 * ratio, row * rh + 1, 3 * ratio, rh - 2);
+    if (note.follow) { g.fillStyle = '#4cc2ff'; g.beginPath(); g.arc(x + 5 * ratio, row * rh + rh / 2, 2.5 * ratio, 0, 2 * Math.PI); g.fill(); }
+    // A glide is drawn as the slide from where the note before was.
+    const gl = note.glide ? Midi.glideOf(track.notes, note) : null;
+    if (gl) {
+      const from = pitches.indexOf(Math.round(note.pitch + (note.fine || 0) + gl.semis));
+      const ms = (gl.ms / 1000) * state.sr, reach = Math.min((ms * w) / state.view.length, Math.max(2, wide));
+      g.strokeStyle = '#4cc2ff';
+      g.lineWidth = 2 * ratio;
+      g.beginPath();
+      g.moveTo(x, (from < 0 ? (gl.semis > 0 ? 0 : pitches.length) : from + 0.5) * rh);
+      g.lineTo(x + reach, (row + 0.5) * rh);
+      g.stroke();
+    }
+  }
+  updateRollTools(track);
+  g.fillStyle = '#98a0ab';
+  pitches.forEach((p, i) => {
+    if (drums) g.fillText(rowName(track, p), 4, (i + 0.5) * rh + 3 * ratio);
+    else if (p % 12 === 0) g.fillText(noteName2(p), 4, (i + 1) * rh - 3);
+  });
+  if (rollBox) {
+    const { x0, y0, x1, y1 } = rollBox, box = [Math.min(x0, x1) * w, Math.min(y0, y1) * h, Math.abs(x1 - x0) * w, Math.abs(y1 - y0) * h];
+    g.fillStyle = 'rgba(76, 194, 255, .18)';
+    g.fillRect(...box);
+    g.strokeStyle = '#4cc2ff';
+    g.lineWidth = ratio;
+    g.strokeRect(...box);
+  }
+  g.fillStyle = '#fff';
+  g.fillRect(xOf(position(), w), 0, 1, h);
+}
+
+// Plays a sound (one channel or two) straight to the speakers. Returns what lets it go early,
+// fading over `release` seconds.
+function playOnce(channels) {
+  audioContext = audioContext || new AudioContext();
+  audioContext.resume();
+  const buffer = audioContext.createBuffer(channels.length, channels[0].length, state.sr);
+  channels.forEach((data, c) => buffer.copyToChannel(data, c));
+  const node = audioContext.createBufferSource();
+  node.buffer = buffer;
+  const level = audioContext.createGain();
+  node.connect(level).connect(audioContext.destination);
+  node.start();
+  return (release) => {
+    const now = audioContext.currentTime, fade = Math.max(0.01, release);
+    level.gain.setValueAtTime(1, now);
+    level.gain.linearRampToValueAtTime(0, now + fade);
+    node.stop(now + fade);
+  };
+}
+
+// How long one note of a track's instrument is heard for, when it is played by itself: held `held`
+// beats (at 120 BPM) within `seconds`. A slow granular attack or long release needs longer than the
+// others to be heard properly.
+function noteTimes(track, held, seconds) {
+  const sound = soundOf(track);
+  if (track.instrument === 'Granular') {
+    held = Math.max(held, sound.attack * 2);
+    seconds = held / 2 + sound.release;
+  }
+  return { held, length: Math.round(state.sr * seconds) };
+}
+
+// That note as a recording.
+function oneNote(track, pitch, held, seconds) {
+  const times = noteTimes(track, held, seconds);
+  return Midi.channels([{ pitch, start: 0, length: times.held }], track.instrument, state.sr, 120, 0, times.length, soundOf(track));
+}
+
+// Plays one note now: in the audio thread if this instrument can be, else worked out here. What is
+// returned lets it go.
+function playNote(track, pitch, held, seconds) {
+  const times = noteTimes(track, held, seconds);
+  const let_go = Instruments.press(track, { pitch, start: 0, length: times.held }, times.length);
+  if (let_go) return let_go;
+  return playOnce(oneNote(track, pitch, held, seconds));
+}
+
+// A short taste of the note being placed.
+function audition(track, pitch, note) {
+  if (source) return;
+  // A note of a recording is heard as it will play: at its new pitch and length.
+  if (track.instrument === 'Note edit') {
+    if (!note || note.src === undefined) return;
+    const bpm = grid().bpm, seconds = Math.min(3, (note.length * 60) / bpm + 0.25);
+    playOnce(Midi.channels([{ ...note, start: 0 }], 'Note edit', state.sr, bpm, 0, Math.round(state.sr * seconds), { ...soundOf(track), keepResidual: false }));
+    return;
+  }
+  playNote(track, pitch, 0.5, 0.6);
+}
+
+// The computer keyboard plays every instrument track with its MIDI button on, laid out as in Ableton: the middle row are the
+// white keys from C, the row above the black ones, and Z and X go down and up an octave.
+const KEYS = ['KeyA', 'KeyW', 'KeyS', 'KeyE', 'KeyD', 'KeyF', 'KeyT', 'KeyG', 'KeyY', 'KeyH', 'KeyU', 'KeyJ', 'KeyK', 'KeyO', 'KeyL', 'KeyP', 'Semicolon'];
+let keyOctave = 4;
+
+function playKey(track, step) {
+  // Drums, slices and pads are rows rather than pitches: the keys run through them in order.
+  if (track.instrument === 'Drum kit') return Midi.DRUMS[step] && sound(track, Midi.DRUMS[step].pitch);
+  if (sliced(track)) {
+    const i = step + 12 * (keyOctave - 4), count = padded(track.sample) ? PADS : track.sample.slices.length - 1;
+    return i >= 0 && i < count && (!padded(track.sample) || track.sample.pads[i]) ? hitPad(track, i) : null;
+  }
+  return sound(track, 12 * (keyOctave + 1) + step);
+}
+
+const HOLD = 6; // seconds a key can be held before its note ends
+
+// One note, heard over whatever else is playing. A drum is hit; anything else sounds until the
+// function returned is called.
+function sound(track, pitch) {
+  if (track.instrument === 'Drum kit') { playNote(track, pitch, 0.8, 0.6); return null; }
+  const let_go = playNote(track, pitch, HOLD * 2, HOLD + 0.5);
+  return () => let_go(soundOf(track)?.release ?? 0.1);
+}
+
+const keysDown = new Map(); // key -> what lets its notes go
+function letGo(code) {
+  for (const stop of keysDown.get(code) || []) stop();
+  keysDown.delete(code);
+}
+document.addEventListener('keyup', (event) => letGo(event.code));
+addEventListener('blur', () => [...keysDown.keys()].forEach(letGo)); // the release would be missed
+
+document.addEventListener('keydown', (event) => {
+  const played = state.tracks.filter((t) => t.midi && t.keys !== false);
+  if (!played.length || event.ctrlKey || event.metaKey || event.altKey || typingIn(event.target)) return;
+  if (event.code === 'KeyZ' || event.code === 'KeyX') {
+    keyOctave = Math.max(0, Math.min(8, keyOctave + (event.code === 'KeyZ' ? -1 : 1)));
+    status(`Keyboard octave: C${keyOctave}`);
+  } else if (KEYS.includes(event.code)) {
+    if (!event.repeat) {
+      letGo(event.code);
+      keysDown.set(event.code, played.map((track) => playKey(track, KEYS.indexOf(event.code))).filter((stop) => typeof stop === 'function'));
+    }
+  } else return;
+  event.preventDefault(); // or a focused menu would jump to the letter
+});
+
+function rollPoint(event) {
+  const track = rollTrack(), canvas = $('rollCanvas'), box = canvas.getBoundingClientRect();
+  const pitches = rollPitches(track), x = event.clientX - box.left;
+  const row = Math.max(0, Math.min(pitches.length - 1, Math.floor(((event.clientY - box.top) / box.height) * pitches.length)));
+  const beats = sampleToBeats(state.view.start + (x / box.width) * state.view.length);
+  const perBeat = (beatSamples() * box.width) / state.view.length; // pixels
+  const pitch = pitches[row];
+  let hit = -1;
+  track.notes.forEach((n, i) => {
+    if (n.pitch === pitch && beats >= n.start && beats < n.start + Math.max(n.length, 4 / perBeat)) hit = i;
+  });
+  const edge = hit >= 0 && (track.notes[hit].start + track.notes[hit].length - beats) * perBeat < 7;
+  return { track, pitch, beats, hit, edge };
+}
+
+function removeNotes(track, which) {
+  track.notes = track.notes.filter((n) => !which.has(n));
+  rollPicked.clear();
+  notesChanged(track);
+}
+
+// Dragging an empty spot selects what the rectangle touches. A plain click there moves the
+// playback bar.
+let rollMove = 0; // the playback bar's move, held back for a moment
+function selectNotes(down, p) {
+  const { track } = p, canvas = $('rollCanvas');
+  const base = new Set(down.shiftKey || down.ctrlKey || down.metaKey ? rollPicked : []);
+  const at = (e) => {
+    const box = canvas.getBoundingClientRect();
+    return [Math.max(0, Math.min(1, (e.clientX - box.left) / box.width)), Math.max(0, Math.min(1, (e.clientY - box.top) / box.height))];
+  };
+  const [x0, y0] = at(down), pitches = rollPitches(track);
+  let dragged = false;
+  canvas.onpointermove = (e) => {
+    if (!dragged && Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 4) return;
+    dragged = true;
+    const [x1, y1] = at(e);
+    rollBox = { x0, y0, x1, y1 };
+    const beatsAt = (x) => sampleToBeats(state.view.start + x * state.view.length);
+    const from = beatsAt(Math.min(x0, x1)), to = beatsAt(Math.max(x0, x1));
+    const top = Math.floor(Math.min(y0, y1) * pitches.length), bottom = Math.floor(Math.max(y0, y1) * pitches.length);
+    rollPicked.clear();
+    for (const n of track.notes) {
+      const row = pitches.indexOf(n.pitch);
+      if (base.has(n) || (row >= top && row <= bottom && n.start < to && n.start + n.length > from)) rollPicked.add(n);
+    }
+    drawRoll();
+  };
+  canvas.onpointerup = canvas.onpointercancel = (e) => {
+    canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
+    rollBox = null;
+    if (!dragged && e.type === 'pointerup') {
+      rollPicked.clear();
+      // The playback bar moves once it is clear this is not the first half of a double-click
+      // (which adds a note and should leave playback where it is).
+      const to = Math.max(0, Math.round(state.view.start + x0 * state.view.length));
+      clearTimeout(rollMove);
+      rollMove = setTimeout(() => {
+        state.cursor = to;
+        if (source) play(state.cursor);
+        else draw();
+      }, 260);
+    }
+    drawRoll();
+  };
+}
+
+$('rollCanvas').onpointerdown = (down) => {
+  if (down.button === 1 || !rollTrack()) return;
+  const p = rollPoint(down), { track } = p, canvas = $('rollCanvas');
+  canvas.focus({ preventScroll: true }); // so Delete means these notes
+  let under = track.notes[p.hit];
+  if (down.button === 2) {
+    if (under) removeNotes(track, rollPicked.has(under) ? rollPicked : new Set([under]));
+    return;
+  }
+  canvas.setPointerCapture(down.pointerId);
+  if (!under) { selectNotes(down, p); return; }
+  if (down.shiftKey) {
+    rollPicked[rollPicked.has(under) ? 'delete' : 'add'](under);
+    drawRoll();
+    return;
+  }
+  if (!rollPicked.has(under)) { rollPicked.clear(); rollPicked.add(under); }
+  activateSound(track, under);
+  // Ctrl (or Cmd) and drag: what is taken hold of is copied, and the copies are what moves.
+  let copies = null;
+  if (down.ctrlKey || down.metaKey) {
+    const made = new Map([...rollPicked].map((n) => [n, { ...n }]));
+    copies = [...made.values()];
+    track.notes.push(...copies);
+    under = made.get(under);
+    rollPicked.clear();
+    copies.forEach((n) => rollPicked.add(n));
+  }
+  // Every selected note moves, or is lengthened, with the one that was taken hold of.
+  const step = rollStep(), snapped = (v) => (step ? Math.round(v / step) * step : v);
+  const pitches = rollPitches(track), resize = p.edge;
+  const group = track.notes.filter((n) => rollPicked.has(n)).map((note) => ({ note, start: note.start, length: note.length, row: pitches.indexOf(note.pitch) }));
+  const held = group.find((g) => g.note === under);
+  const earliest = Math.min(...group.map((g) => g.start));
+  const rows = group.map((g) => g.row), up = -Math.min(...rows), down2 = pitches.length - 1 - Math.max(...rows);
+  let changed = false;
+  audition(track, under.pitch, under);
+  drawRoll();
+  canvas.onpointermove = (e) => {
+    const now = rollPoint(e), moved = now.beats - p.beats;
+    if (resize) {
+      const by = snapped(held.start + held.length + moved) - (held.start + held.length);
+      for (const g of group) g.note.length = Math.max(step || 0.05, g.length + by);
+    } else {
+      const by = Math.max(-earliest, snapped(held.start + moved) - held.start);
+      const shift = Math.max(up, Math.min(down2, pitches.indexOf(now.pitch) - held.row));
+      const was = under.pitch;
+      for (const g of group) {
+        g.note.start = g.start + by;
+        if (g.row >= 0) g.note.pitch = pitches[g.row + shift];
+      }
+      if (under.pitch !== was) audition(track, under.pitch, under);
+    }
+    changed = group.some((g) => g.note.start !== g.start || g.note.length !== g.length || pitches.indexOf(g.note.pitch) !== g.row);
+    drawRoll();
+  };
+  canvas.onpointerup = canvas.onpointercancel = () => {
+    canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
+    // Copies that were not moved anywhere would only sit on top of the originals.
+    if (copies && !changed) { track.notes = track.notes.filter((n) => !copies.includes(n)); rollPicked.clear(); drawRoll(); return; }
+    if (changed || copies) notesChanged(track);
+  };
+};
+// Double-click: a new note on an empty spot, or takes the one there away.
+$('rollCanvas').ondblclick = (event) => {
+  if (!rollTrack()) return;
+  clearTimeout(rollMove); // a double-click doesn't move the playback bar
+  const p = rollPoint(event), { track } = p;
+  if (p.hit >= 0) { removeNotes(track, new Set([track.notes[p.hit]])); return; }
+  const step = rollStep();
+  const note = { pitch: p.pitch, start: Math.max(0, step ? Math.floor(p.beats / step) * step : p.beats), length: step || 0.25 };
+  track.notes.push(note);
+  rollPicked.clear();
+  rollPicked.add(note);
+  audition(track, note.pitch);
+  notesChanged(track);
+};
+$('rollCanvas').tabIndex = 0;
+
+// Copy, cut and paste of the selected notes. They are pasted at the playback bar (the same pitches,
+// the same spacing), into whichever MIDI track is open.
+let noteClipboard = [];
+function copyNotes(track, cut) {
+  const picked = track.notes.filter((n) => rollPicked.has(n));
+  if (!picked.length) return;
+  const first = Math.min(...picked.map((n) => n.start));
+  noteClipboard = picked.map((n) => ({ ...n, start: n.start - first }));
+  status(`${picked.length} note${picked.length === 1 ? '' : 's'} ${cut ? 'cut' : 'copied'}.`);
+  if (cut) removeNotes(track, rollPicked);
+}
+function pasteNotes(track) {
+  if (!noteClipboard.length) return;
+  const step = rollStep(), here = Math.max(0, sampleToBeats(source ? position() : state.cursor));
+  const at = step ? Math.round(here / step) * step : here;
+  const added = noteClipboard.map((n) => ({ ...n, start: n.start + at }));
+  track.notes.push(...added);
+  rollPicked.clear();
+  added.forEach((n) => rollPicked.add(n));
+  notesChanged(track);
+  status(`${added.length} note${added.length === 1 ? '' : 's'} pasted at the playback bar.`);
+}
+document.addEventListener('keydown', (event) => {
+  const track = rollTrack(), key = event.key.toLowerCase();
+  if (!track || !(event.ctrlKey || event.metaKey) || event.altKey || typingIn(event.target) || !['c', 'v', 'x'].includes(key)) return;
+  if (key === 'v') pasteNotes(track); else copyNotes(track, key === 'x');
+  event.preventDefault();
+});
+$('rollCanvas').addEventListener('keydown', (event) => {
+  const track = rollTrack(), key = event.key.toLowerCase();
+  if (!track) return;
+  if (key === 'delete' || key === 'backspace') removeNotes(track, rollPicked);
+  else if (key === 'escape') { rollPicked.clear(); drawRoll(); }
+  else if (key === 'a' && (event.ctrlKey || event.metaKey)) { for (const n of track.notes) rollPicked.add(n); drawRoll(); }
+  else return;
+  event.preventDefault();
+});
+$('rollCanvas').oncontextmenu = (event) => event.preventDefault();
+$('rollGrid').onchange = drawRoll;
+$('rollClear').onclick = () => {
+  const track = rollTrack();
+  if (track) { track.notes = []; notesChanged(track); }
+};
+
+// -------------------------------------------------------------------- controls
+
+$('addMidi').onclick = addMidiTrack;
+$('addTrack').onclick = addAudioTrack;
+$('addSampler').onclick = addSampler;
+// A sound dropped on the sampler loads into it.
+$('chain').addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); });
+$('chain').addEventListener('drop', (e) => {
+  const file = e.dataTransfer.files[0], track = rollTrack();
+  if (!file) return;
+  e.preventDefault();
+  if (track && track.instrument === 'Sampler') loadSample(track, file);
+  if (track && track.instrument === 'Spectral') loadSpectral(track, file);
+  if (track && track.instrument === 'Granular') loadGranular(track, file);
+});
+$('chainMaster').onclick = () => showMaster(false);
+$('chainDevices').onclick = () => showMaster(true);
+// The output lane stands for the whole mix.
+$('output').closest('.lane').querySelector('.head').addEventListener('pointerdown', () => select(null));
+window.addEventListener('resize', drawRoll);

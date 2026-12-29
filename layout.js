@@ -1,0 +1,151 @@
+// Panels: drag a bottom edge to resize, drag a title to move it up or down. Remembered in the browser.
+'use strict';
+
+const LAYOUT_KEY = 'panel-layout';
+const EDGE = 6; // pixels either side of a border that grab it
+let layout = { heights: {}, order: [], dock: 0 };
+try { layout = { ...layout, ...JSON.parse(localStorage.getItem(LAYOUT_KEY)) }; } catch (e) { /* start afresh */ }
+const keepLayout = () => { try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)); } catch (e) { /* not remembered */ } };
+
+// ---------------------------------------------------------------------- heights
+
+// Track lanes share one height; the note grid keeps one for named rows and one for keys.
+function sizeKey(canvas) {
+  if (canvas.id === 'rollCanvas') return `roll-${rollTrack() && named(rollTrack()) ? 'named' : 'keys'}`;
+  return canvas.id || 'track';
+}
+
+// The sizes are a style sheet, so lanes made later get them too.
+const sizes = document.head.appendChild(document.createElement('style'));
+function applySizes() {
+  const selector = (key) => (key === 'track' ? '#lanes canvas[data-index]' : key.startsWith('roll-') ? `#rollCanvas.${key}` : `#${key}`);
+  sizes.textContent = Object.entries(layout.heights).map(([key, h]) => `${selector(key)} { height: ${h}px !important; }`).join('\n')
+    + (layout.dock ? `\n#dock { height: ${layout.dock}px; }` : '');
+}
+
+// The graph whose bottom border is under the pointer.
+function edgeAt(event) {
+  return [...document.querySelectorAll('#main canvas')].find((c) => {
+    if (c.id === 'ruler' || c.dataset.auto) return false;
+    const box = (c.closest('.lane') || c).getBoundingClientRect();
+    // A track's lane ends above its modulation curves.
+    const below = c.closest('.lane') && c.closest('.lane').querySelector(':scope > .autoPanel');
+    const bottom = box.bottom - (below ? below.offsetHeight : 0);
+    return box.height && event.clientX >= box.left && event.clientX <= box.right && Math.abs(event.clientY - bottom) <= EDGE;
+  });
+}
+
+// Follow the pointer until it is let go.
+function dragging(move, done) {
+  const up = () => {
+    removeEventListener('pointermove', move, true);
+    removeEventListener('pointerup', up, true);
+    removeEventListener('pointercancel', up, true);
+    document.body.style.cursor = '';
+    done();
+  };
+  addEventListener('pointermove', move, true);
+  addEventListener('pointerup', up, true);
+  addEventListener('pointercancel', up, true);
+}
+
+function redraw() {
+  draw();
+  drawEq();
+}
+
+// The spectrogram also stretches upwards, from its top edge: it often sits at the foot of the screen.
+function gramTopAt(event) {
+  const box = $('gramLane').getBoundingClientRect();
+  return box.height && event.clientX >= box.left && event.clientX <= box.right && Math.abs(event.clientY - box.top) <= EDGE;
+}
+
+$('main').addEventListener('pointermove', (event) => {
+  if (!event.buttons) $('main').classList.toggle('onEdge', !!(gramTopAt(event) || edgeAt(event)));
+}, true);
+
+// Caught before the graph itself sees it, so resizing never also draws on it.
+$('main').addEventListener('pointerdown', (down) => {
+  if (down.button === 0 && gramTopAt(down)) {
+    down.preventDefault();
+    down.stopPropagation();
+    const from = $('gram').getBoundingClientRect().height;
+    document.body.style.cursor = 'row-resize';
+    dragging((e) => {
+      e.stopPropagation();
+      const was = $('gram').getBoundingClientRect().height;
+      layout.heights.gram = Math.round(Math.max(50, Math.min(2000, from - (e.clientY - down.clientY))));
+      applySizes();
+      // Scroll by as much as it grew, so the foot stays put and the top follows the pointer.
+      $('main').scrollTop += $('gram').getBoundingClientRect().height - was;
+      redraw();
+    }, keepLayout);
+    return;
+  }
+  const canvas = down.button === 0 && edgeAt(down);
+  if (!canvas) return;
+  down.preventDefault();
+  down.stopPropagation();
+  const key = sizeKey(canvas), from = canvas.getBoundingClientRect().height;
+  document.body.style.cursor = 'row-resize';
+  dragging((e) => {
+    e.stopPropagation();
+    layout.heights[key] = Math.round(Math.max(50, Math.min(2000, from + e.clientY - down.clientY)));
+    applySizes();
+    redraw();
+  }, keepLayout);
+}, true);
+
+// The dock along the bottom grows upwards, from the bar above it.
+$('dockTabs').addEventListener('pointerdown', (down) => {
+  if (down.button !== 0 || down.target.closest('button')) return;
+  down.preventDefault();
+  const from = $('dock').getBoundingClientRect().height;
+  document.body.style.cursor = 'row-resize';
+  dragging((e) => {
+    layout.dock = Math.round(Math.max(90, Math.min(window.innerHeight - 200, from - (e.clientY - down.clientY))));
+    applySizes();
+    redraw();
+  }, keepLayout);
+});
+
+// ------------------------------------------------------------------------ order
+
+// The panels that can change places, under the ruler and above the scroll bar.
+const PANELS = ['lanes', 'rollPanel', 'curvesPanel', 'outputLane', 'spectrumLane', 'gramLane'];
+
+function applyOrder() {
+  const order = [...layout.order.filter((id) => PANELS.includes(id)), ...PANELS.filter((id) => !layout.order.includes(id))];
+  for (const id of order) $('editor').insertBefore($(id), $('scroll'));
+}
+
+$('editor').addEventListener('pointerdown', (down) => {
+  const title = down.target.closest('.head .name');
+  if (down.button !== 0 || !title || edgeAt(down)) return;
+  const panel = PANELS.map($).find((p) => p.contains(title));
+  if (!panel) return;
+  down.preventDefault();
+  let moved = false;
+  dragging((e) => {
+    moved = moved || Math.abs(e.clientY - down.clientY) > 8;
+    if (!moved) return;
+    document.body.style.cursor = 'grabbing';
+    const others = [...$('editor').children].filter((el) => el !== panel && PANELS.includes(el.id) && el.offsetHeight);
+    // In front of the first panel whose middle is below the pointer.
+    const next = others.find((el) => {
+      const box = el.getBoundingClientRect();
+      return e.clientY < box.top + box.height / 2;
+    });
+    $('editor').insertBefore(panel, next || $('scroll'));
+  }, () => {
+    panel.classList.remove('moving');
+    if (!moved) return;
+    layout.order = [...$('editor').children].map((el) => el.id).filter((id) => PANELS.includes(id));
+    keepLayout();
+    redraw();
+  });
+  panel.classList.add('moving');
+}, true);
+
+applySizes();
+applyOrder();

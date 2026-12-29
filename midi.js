@@ -1,0 +1,530 @@
+// MIDI tracks: notes played by an instrument into ordinary audio. No page code here.
+// A note is { pitch, start, length }: a MIDI note number, and times in beats.
+(function midiModule(root) {
+  'use strict';
+
+  const Synth = () => root.Synth || require('./synth.js');
+  const Granular = () => root.Granular || require('./granular.js');
+  const DrumSynth = () => root.DrumSynth || require('./drumsynth.js');
+
+  const DRUMS = [ // bottom row first
+    { pitch: 36, name: 'Kick' }, { pitch: 38, name: 'Snare' }, { pitch: 39, name: 'Clap' },
+    { pitch: 42, name: 'Closed hat' }, { pitch: 46, name: 'Open hat' }, { pitch: 49, name: 'Cymbal' },
+  ];
+  const WAVES = ['Sine', 'Triangle', 'Saw', 'Square'];
+  const instruments = () => ['Drum kit', 'Drum synth', 'Sampler', 'Spectral', 'Granular', ...WAVES, ...Object.keys(Synth().PRESETS)];
+  const hzOf = (pitch) => 440 * 2 ** ((pitch - 69) / 12);
+
+  // The same "random" numbers every time, so a render never changes by itself.
+  function noiseSource(seed) {
+    let s = seed % 2147483646 || 1;
+    return () => ((s = (s * 48271) % 2147483647) / 2147483647) * 2 - 1;
+  }
+  // The seed that gives the numbers from the `count`th on: 48271 to that power, without the sums in
+  // between (in two halves, so that no product is too big to be exact).
+  function skipNoise(seed, count) {
+    const M = 2147483647, times = (a, b) => (((a * Math.floor(b / 65536)) % M) * 65536 + a * (b % 65536)) % M;
+    let s = seed % 2147483646 || 1;
+    for (let by = 48271, n = count; n > 0; n = Math.floor(n / 2), by = times(by, by)) if (n % 2) s = times(s, by);
+    return s;
+  }
+
+  const kit = new Map(); // the hits of the drum kit, made once: they are always the same
+  function kitHit(pitch, sr) {
+    const name = `${sr}|${pitch}`;
+    let hit = kit.get(name);
+    if (hit) return hit;
+    const noise = noiseSource(pitch * 977 + 1);
+    const length = { 36: 0.35, 38: 0.25, 39: 0.25, 42: 0.07, 46: 0.35, 49: 1.6 }[pitch] || 0.2;
+    let phase = 0, low = 0, band = 0;
+    hit = new Float32Array(Math.ceil(length * sr));
+    for (let i = 0; i < hit.length; i++) {
+      const t = i / sr, fade = 1 - i / (length * sr);
+      let v;
+      if (pitch === 36) {
+        phase += (2 * Math.PI * (48 + 110 * Math.exp(-t * 35))) / sr;
+        v = Math.sin(phase) * Math.exp(-t * 11);
+      } else if (pitch === 38) {
+        phase += (2 * Math.PI * 190) / sr;
+        v = 0.5 * Math.sin(phase) * Math.exp(-t * 25) + 0.6 * noise() * Math.exp(-t * 18);
+      } else if (pitch === 39) {
+        const n = noise();
+        low += 0.25 * (n - low);
+        band += 0.6 * (n - band);
+        const burst = t < 0.03 ? Math.exp(-(t % 0.01) * 400) : Math.exp(-(t - 0.03) * 22);
+        v = (band - low) * burst;
+      } else { // hats and cymbal: noise with the lows taken out
+        const n = noise();
+        low += 0.45 * (n - low);
+        v = (n - low) * 0.55 * Math.exp(-t * (pitch === 42 ? 60 : pitch === 46 ? 11 : 3));
+      }
+      hit[i] = 0.8 * v * Math.min(1, fade * 8);
+    }
+    kit.set(name, hit);
+    return hit;
+  }
+
+  // Portamento: a note with `glide` (ms) slides to its pitch from the note before it, over that time. The
+  // note before is, of those that ended just ahead of this one (within a beat), the one that ended last and,
+  // among those, the nearest in pitch: so with chords every note slides from the nearest note of the chord
+  // before, each one on its own. Gives { semis, ms } (how far below or above it starts), or null.
+  function glideOf(notes, n) {
+    if (!n.glide) return null;
+    let best = null;
+    for (const m of notes) {
+      if (m === n) continue;
+      const end = m.start + m.length;
+      if (end > n.start + 0.02 || n.start - end > 1) continue;
+      const pitch = m.pitch + (m.fine || 0), here = n.pitch + (n.fine || 0);
+      if (!best || end > best.end + 1e-6 || (Math.abs(end - best.end) < 1e-6 && Math.abs(pitch - here) < Math.abs(best.pitch - here))) best = { end, pitch };
+    }
+    return best ? { semis: best.pitch - (n.pitch + (n.fine || 0)), ms: n.glide } : null;
+  }
+  // How many semitones off the note is `i` samples in.
+  const glideAt = (gl, i, sr) => (gl ? gl.semis * Math.max(0, 1 - i / ((gl.ms / 1000) * sr)) : 0);
+
+  // A drum sound built from blocks (see drumsynth.js), played at the note's pitch (60 plays it as made).
+  // The whole hit is made at once: the page makes them and sends them to the audio thread.
+  const drumCache = new Map();
+  function drumHit(voice, semis, sr) {
+    const DS = DrumSynth();
+    voice = voice || DS.voiceOf('Kick');
+    const key = `${sr}|${semis}|${JSON.stringify(voice)}`;
+    let hit = drumCache.get(key);
+    if (!hit) {
+      hit = DS.render(DS.transposed(voice, semis), sr);
+      if (drumCache.size > 200) drumCache.delete(drumCache.keys().next().value);
+      drumCache.set(key, hit);
+    }
+    return hit;
+  }
+  const drumSemis = (n) => n.pitch - 60 + (n.fine || 0);
+
+  // A note of the spectral instrument: the sound rebuilt at this pitch, for as long as it is held.
+  // It is rebuilt as far as it has been played, and kept, so going round a loop costs nothing. Begun
+  // far into a note whose sound has just been changed (`c.changed`), it takes its phases from the
+  // recording there instead of rebuilding all that went before.
+  const CATCH_UP = 0.25; // seconds that are always rebuilt, so as to sound exactly as the export
+  function spectralVoice(c, at, held, pitch, sound) {
+    const Spectral = root.Spectral || require('./spectral.js');
+    const length = Math.min(c.length - at, held + Math.round((sound.release || 0.08) * c.sr));
+    const options = { ...sound, pitch, sr: c.sr, length, held };
+    const to = at + length;
+    let note = null;
+    return {
+      at, from: at, to,
+      run(out, R, origin, a, b) {
+        if (!note || a < note.from) note = Spectral.note(sound.model, options, !note && c.changed && a > CATCH_UP * c.sr ? a : 0);
+        note.upTo(b);
+        for (let i = a, j = at + a - origin; i < Math.min(b, note.sounding); i++, j++) out[j] += 0.8 * note.out[i];
+      },
+    };
+  }
+
+  // A hit played once through, at the level its velocity gives it.
+  function hitVoice(c, at, hit, gain) {
+    return {
+      at, from: at, to: Math.min(c.length, at + hit.length),
+      run(out, R, origin, a, b) {
+        for (let i = a, j = at + a - origin; i < b; i++, j++) out[j] += hit[i] * gain;
+      },
+    };
+  }
+
+  // A plain wave. A gliding one keeps the sum of where its pitch has been.
+  function waveVoice(c, at, held, pitch, wave, gl) {
+    const sr = c.sr, base = hzOf(pitch), attack = 0.004 * sr, release = Math.round(0.08 * sr);
+    const hzAt = (i) => (gl ? base * 2 ** (glideAt(gl, i, sr) / 12) : base);
+    let done = 0, phase = 0;
+    return {
+      at, from: at, to: Math.min(c.length, at + held + release),
+      run(out, R, origin, a, b) {
+        if (gl && a !== done) {
+          if (a < done) done = phase = 0;
+          for (; done < a; done++) phase += hzAt(done) / sr;
+        }
+        for (let i = a, j = at + a - origin; i < b; i++, j++) {
+          const hz = hzAt(i);
+          phase += hz / sr;
+          const p = gl ? phase % 1 : ((base * i) / sr) % 1;
+          let v;
+          if (wave === 'Sine') v = Math.sin(2 * Math.PI * p);
+          else if (wave === 'Triangle') v = 1 - 4 * Math.abs(p - 0.5);
+          else {
+            // Saw and square, with their jumps rounded off so high notes don't alias.
+            const d = hz / sr;
+            const step = (q) => (q < d ? (q / d) * 2 - (q / d) ** 2 - 1 : q > 1 - d ? ((q - 1) / d) ** 2 + 2 * ((q - 1) / d) + 1 : 0);
+            v = wave === 'Saw' ? 2 * p - 1 - step(p) : (p < 0.5 ? 1 : -1) + step(p) - step((p + 0.5) % 1);
+            v *= 0.6;
+          }
+          const env = Math.min(1, i / attack) * (i < held ? 1 : 1 - (i - held) / release);
+          out[j] += 0.3 * v * env;
+        }
+        done = b;
+      },
+    };
+  }
+
+  // One of the synth's sounds: its partials added up, with its envelope.
+  function synthVoice(c, at, held, pitch, sound, gl) {
+    const synth = Synth(), sr = c.sr, hz = hzOf(pitch), levels = synth.spectrum(sound, hz);
+    const shift = 2 ** (sound.transpose / 12);
+    const attack = Math.max(0.002, sound.attack) * sr, decay = (Math.max(0.01, sound.decay) / 3) * sr;
+    const release = Math.max(0.02, sound.release) * sr, total = Math.round(held + release * 1.2);
+    const on = (j) => (j < attack ? j / attack : sound.sustain + (1 - sound.sustain) * Math.exp(-(j - attack) / decay));
+    const level = (i) => (i < held ? on(i) : on(held) * Math.exp((-4 * (i - held)) / release));
+    // A rotating point is much cheaper than a sine for every sample.
+    const turn = (g, ratio) => (2 * Math.PI * hz * 2 ** (g / 12) * ratio * shift) / sr;
+    const partials = [];
+    synth.RATIOS.forEach((ratio, k) => { if (!(levels[k] < 0.002)) partials.push({ ratio, amp: 0.3 * levels[k], c: 0, s: 0, x: 1, y: 0 }); });
+    const hiss = levels[synth.NOISE_SLOT], noisy = !(hiss < 0.002);
+    const keep = Math.min(1, (2 * Math.PI * sound.cutoff) / sr), seed = pitch * 31 + 7;
+    let done = -1, noise = null, low = 0, env = new Float32Array(0);
+    // Stands the points and the noise where they are `a` samples into the note.
+    const seek = (a) => {
+      for (const p of partials) {
+        let angle = 0, w = turn(0, p.ratio);
+        if (gl) {
+          for (let k = 0; k < a; k += 32) {
+            w = turn(glideAt(gl, k, sr), p.ratio);
+            angle += w * Math.min(32, a - k);
+          }
+        } else angle = w * a;
+        p.c = Math.cos(w);
+        p.s = Math.sin(w);
+        p.x = a ? Math.cos(angle) : 1;
+        p.y = a ? Math.sin(angle) : 0;
+      }
+      if (!noisy) return;
+      // The filter forgets: only what came just before has to be gone through.
+      const back = Math.max(0, a - 16384);
+      noise = noiseSource(skipNoise(seed, back));
+      low = 0;
+      for (let i = back; i < a; i++) low += keep * (noise() - low);
+    };
+    return {
+      at, from: at, to: Math.min(c.length, at + total),
+      run(out, R, origin, a, b) {
+        if (a !== done) seek(a);
+        const n = b - a, to = at + a - origin;
+        if (env.length < n) env = new Float32Array(n);
+        for (let i = 0; i < n; i++) env[i] = level(a + i);
+        for (const p of partials) {
+          let { c: cos, s: sin, x, y } = p;
+          for (let i = 0; i < n; i++) {
+            if (gl && (a + i) % 32 === 0) { const w = turn(glideAt(gl, a + i, sr), p.ratio); cos = Math.cos(w); sin = Math.sin(w); }
+            out[to + i] += p.amp * y * env[i];
+            const nx = x * cos - y * sin;
+            y = x * sin + y * cos;
+            x = nx;
+          }
+          p.c = cos; p.s = sin; p.x = x; p.y = y;
+        }
+        if (noisy) {
+          for (let i = 0; i < n; i++) {
+            low += keep * (noise() - low);
+            out[to + i] += 0.3 * hiss * low * env[i];
+          }
+        }
+        done = b;
+      },
+    };
+  }
+
+  const SLICE_BASE = 36; // the note that plays the first slice
+  const MAX_SLICES = 64;
+
+  // Where to cut the trimmed part of a sample, as fractions of the whole, both ends included.
+  // how: 'hits' (at each drum hit or new note) or a number of equal parts.
+  function slicesFor({ data, sr, start = 0, end = 1 }, how) {
+    if (how !== 'hits') return Array.from({ length: Number(how) + 1 }, (_, i) => start + ((end - start) * i) / Number(how));
+    const DSP = root.DSP || require('./dsp.js');
+    const first = Math.floor(start * data.length), part = data.subarray(first, Math.floor(end * data.length));
+    const gap = 0.03 * data.length; // no slivers next to the two ends
+    const cuts = DSP.detectOnsets(part, sr, { sensitivity: arguments[0].sens ?? 0.6, minGapMs: 60 })
+      .map((o) => first + o)
+      .filter((o) => o - first > Math.min(gap, 0.03 * sr) && end * data.length - o > Math.min(gap, 0.03 * sr))
+      .slice(0, MAX_SLICES - 1);
+    return [start, ...cuts.map((o) => o / data.length), end];
+  }
+
+  // What each slice can be given of its own (sample.per[n]); anything left out is as the whole sampler has it.
+  const SLICE_DEFAULTS = { semis: 0, fine: 0, keepLength: 0, stretch: 1, fitBeats: 0, reverse: 0, attack: null, hold: 0, decay: 0, sustain: 1, release: null, lowpass: 20000, highpass: 20, volDb: 0, pan: 0, loop: 0, loopStart: 0, loopEnd: 1, xfadeMs: 15 };
+  const sliceSettings = (sample, n) => ({ ...SLICE_DEFAULTS, ...((sample.per || [])[n] || {}) });
+  const hasPan = (sample) => !!(sample.slices && (sample.per || []).some((s) => s && s.pan));
+
+  // A piece lengthened or shortened by `ratio` without changing its pitch: overlapping windows of the
+  // sound, each taken from where the match to what came before is best (WSOLA).
+  function stretched(data, sr, ratio) {
+    if (Math.abs(ratio - 1) < 0.002 || data.length < 64) return data;
+    const grain = Math.min(data.length >> 1, Math.max(64, Math.round(0.05 * sr))), hop = grain >> 1, look = grain >> 2;
+    const out = new Float32Array(Math.round(data.length * ratio)), weight = new Float32Array(out.length);
+    const win = Float32Array.from({ length: grain }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * (i + 0.5)) / grain));
+    let prev = 0; // where the last grain was taken from, so this one can follow on from it
+    for (let o = 0, g = 0; o < out.length; o += hop, g++) {
+      let from = Math.round((o / ratio));
+      if (g) {
+        const target = prev + hop; // what would naturally come next
+        let best = from, top = -Infinity;
+        for (let d = -look; d <= look; d += 2) {
+          const c = from + d;
+          if (c < 0 || c + grain > data.length) continue;
+          let s = 0;
+          for (let i = 0; i < grain; i += 4) s += data[c + i] * (target + i < data.length ? data[target + i] : 0);
+          if (s > top) { top = s; best = c; }
+        }
+        from = best;
+      }
+      from = Math.max(0, Math.min(data.length - grain, from));
+      prev = from;
+      for (let i = 0; i < grain && o + i < out.length; i++) { out[o + i] += data[from + i] * win[i]; weight[o + i] += win[i]; }
+    }
+    for (let i = 0; i < out.length; i++) if (weight[i] > 1e-3) out[i] /= weight[i];
+    return out;
+  }
+
+  // Two poles of low-pass or high-pass, run over the piece in place.
+  function filtered(data, sr, kind, hz) {
+    const w = 2 * Math.PI * Math.min(hz, sr * 0.45) / sr, cs = Math.cos(w), al = Math.sin(w) / (2 * Math.SQRT1_2), a0 = 1 + al;
+    const b = kind === 'low' ? [(1 - cs) / 2, 1 - cs, (1 - cs) / 2] : [(1 + cs) / 2, -(1 + cs), (1 + cs) / 2];
+    const [b0, b1, b2, a1, a2] = [b[0] / a0, b[1] / a0, b[2] / a0, (-2 * cs) / a0, (1 - al) / a0];
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    for (let i = 0; i < data.length; i++) {
+      const x = data[i], y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+      x2 = x1; x1 = x; y2 = y1; y1 = y;
+      data[i] = y;
+    }
+  }
+
+  // A voice is one note being played: { at, from, to, run(L, R, base, a, b) }. It sounds from sample
+  // `from` of the song up to `to`; run() adds its samples `a` to `b` (counted from `at`) into L, whose
+  // first element is sample `base` of the song, and into R when there are two sides. The export runs
+  // each voice from end to end; the live player runs it a block at a time, and may begin part way in.
+  // Both are the same sums, so both give the same sound.
+
+  // The piece of a slice with settings of its own: reversed, stretched and filtered, ready to be
+  // read at the note's speed.
+  function slicePiece(sample, n, bpm) {
+    const s = sliceSettings(sample, n), from = sample.slices[n], to = sample.slices[n + 1];
+    const first = Math.floor(from * sample.data.length), span = Math.max(2, Math.floor(to * sample.data.length) - first);
+    const ratio = 2 ** ((s.semis + s.fine / 100) / 12);
+    let piece = sample.data.slice(first, first + span);
+    if (s.reverse) piece.reverse();
+    const beat = (60 / bpm) * sample.sr;
+    let longer = s.fitBeats ? (s.fitBeats * beat) / span : s.stretch;
+    if (s.keepLength) longer *= ratio;
+    piece = stretched(piece, sample.sr, longer);
+    if (s.highpass > 25) filtered(piece, sample.sr, 'high', s.highpass);
+    if (s.lowpass < 19000) filtered(piece, sample.sr, 'low', s.lowpass);
+    return piece;
+  }
+
+  // One note of a slice with settings of its own: pitched, shaped by an attack-hold-decay-sustain-
+  // release envelope, then given its level and place between the speakers.
+  function slicedVoice(c, at, held, n) {
+    const { sample, sr } = c;
+    const s = sliceSettings(sample, n);
+    const ratio = 2 ** ((s.semis + s.fine / 100) / 12);
+    let piece = (sample.pieces && sample.pieces[n]) || c.made.get(n);
+    if (!piece) c.made.set(n, (piece = slicePiece(sample, n, c.bpm)));
+    const step = (sample.sr / sr) * ratio, once = Math.floor((piece.length - 1) / step);
+    const rise = Math.max(1, Math.round((s.attack ?? sample.attack ?? 0.002) * sr)), keep = Math.round(s.hold * sr), sink = Math.max(1, Math.round(s.decay * sr));
+    const fall = Math.max(1, Math.round((s.release ?? sample.release ?? 0.05) * sr));
+    // A looping slice goes on for as long as the note is held, whatever the mode.
+    const mode = s.loop ? 'loop' : sample.mode || 'once', total = s.loop ? held + fall : mode === 'once' ? once : Math.min(once, held + fall);
+    const stop = mode === 'once' ? total : Math.min(held, Math.max(0, total - fall));
+    // The loop: from loopStart to loopEnd of the piece. Each time round, its first `xf` samples are
+    // faded in over the material just before the loop's end, which is what would have come next, so
+    // there is no click at the join.
+    const ls = Math.min(piece.length - 10, Math.floor(s.loopStart * piece.length)), le = Math.max(ls + 8, Math.min(piece.length - 1, Math.floor(s.loopEnd * piece.length)));
+    const L = le - ls, xf = Math.max(0, Math.min(Math.round((s.xfadeMs / 1000) * sample.sr), L >> 1)), P = L - xf;
+    const lin = (q) => { const k = Math.max(0, Math.min(piece.length - 2, Math.floor(q))), f = Math.max(0, Math.min(1, q - k)); return piece[k] * (1 - f) + piece[k + 1] * f; };
+    const read = (q) => {
+      if (!s.loop || q < ls) return lin(q);
+      const k = Math.floor((q - ls) / P), m = q - ls - k * P;
+      if (k === 0 || m >= xf) return lin(ls + m);
+      const a = m / xf;
+      return lin(ls + m) * Math.sin((a * Math.PI) / 2) + lin(le - xf + m) * Math.cos((a * Math.PI) / 2);
+    };
+    const gain = 10 ** (((sample.gainDb || 0) + s.volDb) / 20);
+    const angle = ((s.pan + 1) * Math.PI) / 4, left = gain * Math.SQRT2 * Math.cos(angle), right = gain * Math.SQRT2 * Math.sin(angle);
+    return {
+      at, from: at, to: Math.min(c.length, at + total),
+      run(outL, outR, base, a, b) {
+        for (let i = a, j = at + a - base; i < b; i++, j++) {
+          const v = s.loop ? read(i * step) : (() => { const p = i * step, k = Math.floor(p), f = p - k; return piece[k] * (1 - f) + piece[k + 1] * f; })();
+          let env = Math.min(1, i / rise, (total - i) / Math.min(fall, 0.005 * sr));
+          if (i >= keep + rise) env *= s.sustain + (1 - s.sustain) * Math.max(0, 1 - (i - keep - rise) / sink);
+          if (i >= stop) env *= Math.max(0, 1 - (i - stop) / fall);
+          if (outR) { outL[j] += left * v * env; outR[j] += right * v * env; }
+          else outL[j] += gain * v * env;
+        }
+      },
+    };
+  }
+
+  // A recording played back faster or slower to reach the note.
+  // sample: { data, sr, root (the note it sounds at), start and end (0 to 1), attack and release (s),
+  //           gainDb, mode: 'held' (stops with the note) | 'once' (plays through) | 'loop' }
+  function samplerVoice(c, at, held, pitch, sample, gl) {
+    const sr = c.sr;
+    let { data, root = 60, start = 0, end = 1, attack = 0.002, release = 0.05, gainDb = 0, mode = 'held' } = sample;
+    if (sample.slicing === 'pads') { // each note has a sound of its own, at its own speed
+      const pad = sample.pads[pitch - SLICE_BASE];
+      return pad ? samplerVoice(c, at, held, pitch, { ...sample, slicing: 'off', slices: null, data: pad.data, sr: pad.sr, root: pitch, start: 0, end: 1 }) : null;
+    }
+    if (sample.slices) { // each note has its own piece, at its own speed
+      const n = pitch - SLICE_BASE;
+      if (n < 0 || n >= sample.slices.length - 1) return null;
+      if ((sample.per || [])[n]) return slicedVoice(c, at, held, n);
+      [start, end] = [sample.slices[n], sample.slices[n + 1]];
+      root = pitch;
+    }
+    const first = Math.floor(start * data.length), span = Math.max(2, Math.floor(end * data.length) - first);
+    const step = (sample.sr / sr) * 2 ** ((pitch - root) / 12);
+    const once = Math.floor((span - 1) / step); // how long one pass lasts
+    const rise = Math.max(1, attack * sr), fall = Math.max(1, Math.round(release * sr)), gain = 10 ** (gainDb / 20);
+    const total = mode === 'once' ? once : mode === 'loop' ? held + fall : Math.min(once, held + fall);
+    // Where the note is cut short, the release starts there; a pass that runs out fades at its end.
+    const stop = mode === 'once' ? total : Math.min(held, Math.max(0, total - fall));
+    let done = 0, travelled = 0; // how far into the recording a gliding note has got, at sample `done`
+    return {
+      at, from: at, to: Math.min(c.length, at + total),
+      run(outL, outR, base, a, b) {
+        if (gl && a !== done) {
+          if (a < done) done = travelled = 0;
+          for (; done < a; done++) travelled += step * 2 ** (glideAt(gl, done, sr) / 12);
+        }
+        for (let i = a, j = at + a - base; i < b; i++, j++) {
+          let p = gl ? travelled : i * step;
+          if (gl) travelled += step * 2 ** (glideAt(gl, i, sr) / 12);
+          if (p >= span - 1 && mode !== 'loop') continue;
+          if (mode === 'loop') p %= span - 1;
+          const k = Math.floor(p), f = p - k;
+          const v = data[first + k] * (1 - f) + data[first + k + 1] * f;
+          const env = Math.min(1, i / rise, (total - i) / Math.min(fall, 0.005 * sr)) * (i < stop ? 1 : Math.max(0, 1 - (i - stop) / fall));
+          outL[j] += gain * v * env;
+        }
+        done = b;
+      },
+    };
+  }
+
+  // A note of a recording broken into notes (see notes.js): played as it was if it has not been touched,
+  // or rebuilt at its new pitch and length if it has. `n.src` says which of the recording's notes it is,
+  // and `n.fine` is the part of a semitone the note was off by, which stays when it is moved.
+  const rebuilt2 = new WeakMap(); // a recording's note -> the versions already made
+  function fromRecording(out, sr, at, held, n, sample, gl) {
+    const Notes = root.Notes || require('./notes.js');
+    const src = (sample.notes || []).find((s) => s.id === n.src);
+    if (!src || sample.sr !== sr) return;
+    const shift = n.pitch + (n.fine || 0) - src.pitch, ratio = held / ((src.u1 - src.u0 + 1) * Notes.HOP);
+    const gain = 10 ** ((sample.gainDb || 0) / 20);
+    let data, from;
+    if (!gl && Math.abs(shift) < 0.004 && Math.abs(ratio - 1) < 0.02) { data = src.buf; from = at - (Notes.N / 2 - Notes.HOP / 2); }
+    else {
+      const key = `${shift.toFixed(3)}|${ratio.toFixed(3)}|${sample.formant === true}|${gl ? `${gl.semis.toFixed(3)}/${gl.ms}` : ''}`, made = rebuilt2.get(src) || rebuilt2.set(src, new Map()).get(src);
+      if (!made.has(key)) { if (made.size > 40) made.clear(); made.set(key, Notes.synth(src, sr, shift, ratio, sample.formant === true, gl)); }
+      data = made.get(key);
+      from = at - Math.round((Notes.HOP / 2) * Math.max(0.05, ratio));
+    }
+    for (let i = 0; i < data.length; i++) { const j = from + i; if (j >= 0 && j < out.length) out[j] += gain * data[i]; }
+  }
+
+  // The notes as the channels of a recording: the granular instrument can be stereo, the rest are mono.
+  function channels(notes, instrument, sr, bpm, offsetS, length, sample) {
+    if (instrument !== 'Granular') {
+      const out = render(notes, instrument, sr, bpm, offsetS, length, sample);
+      return out.right ? [out, out.right] : [out];
+    }
+    return Granular().render(notes, sample || Granular().fresh(), sr, bpm, offsetS, length);
+  }
+
+  // channels() in slices, for any instrument but the granular one.
+  function* work(notes, instrument, sr, bpm, offsetS, length, sample) {
+    const out = yield* rendering(notes, instrument, sr, bpm, offsetS, length, sample);
+    return out.right ? [out, out.right] : [out];
+  }
+
+  // Which instruments can be played a note at a time, as live voices.
+  const playable = (instrument) => ['Sampler', 'Spectral', 'Granular', 'Drum kit', 'Drum synth'].includes(instrument) || WAVES.includes(instrument) || !!Synth().PRESETS[instrument];
+
+  // The voice of one note, or null when it makes no sound. `c` is what all the notes share.
+  function voiceOfNote(c, n) {
+    const at = Math.max(0, Math.round(c.offsetS * c.sr + n.start * (60 / c.bpm) * c.sr));
+    const held = Math.round(n.length * (60 / c.bpm) * c.sr);
+    if (at >= c.length) return null;
+    const { instrument, sample } = c;
+    if (instrument === 'Sampler') return sample ? samplerVoice(c, at, held, n.pitch, sample, glideOf(c.notes, n)) : null;
+    if (instrument === 'Spectral') return sample && sample.model ? spectralVoice(c, at, held, n.pitch, sample) : null;
+    if (instrument === 'Drum kit') return hitVoice(c, at, kitHit(n.pitch, c.sr), 1);
+    if (instrument === 'Drum synth') {
+      const semis = drumSemis(n), hit = (sample && sample.hits && sample.hits[semis]) || drumHit(sample && sample.voice, semis, c.sr);
+      return hitVoice(c, at, hit, 0.5 + 0.5 * (n.velocity === undefined ? 1 : n.velocity));
+    }
+    if (WAVES.includes(instrument)) return waveVoice(c, at, held, n.pitch, instrument, glideOf(c.notes, n));
+    return synthVoice(c, at, held, n.pitch, c.preset || Synth().PRESETS[instrument] || Synth().PRESETS.Pluck, glideOf(c.notes, n));
+  }
+
+  // An instrument ready to play its notes a stretch at a time: spec is { notes, instrument, bpm,
+  // offset (s), length (samples), sample, preset (a synth sound the audio thread may not have) }. mix() adds what sounds in samples `from` to from + n
+  // into L and R (cleared by the caller); only L is written unless it is `stereo`.
+  function player(spec, sr, changed = false) {
+    const { notes, instrument, bpm, offset, length, sample, preset } = spec;
+    const c = { notes, instrument, bpm, offsetS: offset, length, sample, preset, sr, changed, made: new Map() };
+    // The granular instrument's voices are with the rest of it, in granular.js.
+    const grains = instrument === 'Granular';
+    const sound = grains && { ...Granular().DEFAULTS, ...sample };
+    const voices = grains ? Granular().voices(notes, sound, sr, bpm, offset, length)
+      : notes.map((n) => voiceOfNote(c, n)).filter((v) => v && v.from < v.to);
+    return {
+      stereo: grains ? sound.stereo > 0 : instrument === 'Sampler' && !!sample && hasPan(sample),
+      mix(L, R, from, n) {
+        for (const v of voices) {
+          const a = Math.max(from, v.from), b = Math.min(from + n, v.to);
+          if (a < b) v.run(L, this.stereo ? R : null, from, a - v.at, b - v.at);
+        }
+      },
+    };
+  }
+
+  // The notes as a mono recording of `length` samples (any instrument but the granular one).
+  function render(notes, instrument, sr, bpm, offsetS, length, sample) {
+    const steps = rendering(notes, instrument, sr, bpm, offsetS, length, sample);
+    let step;
+    do step = steps.next(); while (!step.done);
+    return step.value;
+  }
+
+  // The same a note at a time, for the page to do in slices: yields between notes.
+  function* rendering(notes, instrument, sr, bpm, offsetS, length, sample) {
+    const out = new Float32Array(length), beat = (60 / bpm) * sr;
+    if (instrument === 'Sampler' && sample && hasPan(sample)) out.right = new Float32Array(length);
+    // What the recording held that is not a note (breath, noise, the hits) stays where it was.
+    if (instrument === 'Note edit' && sample && sample.residual && sample.keepResidual !== false) {
+      const from = Math.round(offsetS * sr + (sample.residualAt || 0) * beat), g = 10 ** ((sample.residualDb || 0) / 20);
+      for (let i = 0; i < sample.residual.length; i++) { const j = from + i; if (j >= 0 && j < length) out[j] += g * sample.residual[i]; }
+    }
+    if (instrument !== 'Note edit') {
+      const c = { notes, instrument, bpm, offsetS, length, sample, sr, made: new Map() };
+      for (const n of notes) {
+        const v = voiceOfNote(c, n);
+        if (v && v.from < v.to) v.run(out, out.right || null, 0, v.from - v.at, v.to - v.at);
+        yield;
+      }
+      return out;
+    }
+    for (const n of notes) {
+      const at = Math.max(0, Math.round(offsetS * sr + n.start * beat));
+      const held = Math.round(n.length * beat);
+      if (at < length && sample) fromRecording(out, sr, at, held, n, sample, glideOf(notes, n));
+      yield;
+    }
+    return out;
+  }
+
+  const api = { drumHit, drumSemis, player, playable, slicePiece, hasPan, glideOf, DRUMS, SLICE_BASE, instruments, slicesFor, render, channels, work, SLICE_DEFAULTS, sliceSettings };
+  api.source = String(midiModule); // for the audio thread
+  if (typeof module !== 'undefined') module.exports = api;
+  else root.Midi = api;
+})(this);

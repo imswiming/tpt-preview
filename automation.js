@@ -1,0 +1,191 @@
+// Modulation curves. Under each track is a fold-out lane with one curve for each setting you have
+// chosen to move over time (Gain, Clipper, Trash, Delay and Reverb settings, which can be worked
+// through a block at a time). Click a curve to add a point, drag a point to move it, double-click a
+// point (or right-click) to take it away. The curves belong to the effect, so they travel with it.
+//
+// Record: press ● Rec, play, and move a control on one of those effects. What you do is written into
+// its curve at the playback bar, replacing the curve over the stretch you move it through.
+'use strict';
+
+const streamable = (fx) => !!(Engine.FX[fx.type] && Engine.FX[fx.type].stream);
+const curvesOf = (track) => track.fx.flatMap((fx) => (fx.auto || []).map((entry) => ({ fx, entry })));
+const normal = (entry, value) => (entry.max === entry.min ? 0 : Math.min(1, Math.max(0, (value - entry.min) / (entry.max - entry.min))));
+const autoCanvases = new Map(); // canvas -> what it draws
+const PAD = 6;
+
+// The curve for one setting of an effect, made when there is none yet.
+function curveFor(fx, key) {
+  fx.auto = fx.auto || [];
+  let entry = fx.auto.find((a) => a.key === key);
+  if (!entry) {
+    const [, label, min, max, step, , unit] = Engine.FX[fx.type].controls.find((c) => c[0] === key);
+    entry = { key, label, min, max, step, unit, points: [] };
+    fx.auto.push(entry);
+  }
+  return entry;
+}
+
+function autoPanel(track) {
+  const open = !!track.autoOpen, curves = curvesOf(track);
+  const panel = make('div', { className: 'autoPanel' });
+  const fold = make('button', { textContent: `${open ? '▾' : '▸'} Modulation${curves.length ? ` (${curves.length})` : ''}`, title: 'Fold the modulation curves open or shut' });
+  fold.onclick = () => { track.autoOpen = !track.autoOpen; lanes(); };
+  const bar = make('div', { className: 'autoBar' }, fold);
+  panel.append(bar);
+  if (!open) return panel;
+  const usable = track.fx.filter(streamable);
+  if (!usable.length) bar.append(make('small', { textContent: 'Add a Gain, Clipper, Trash, Delay or Reverb to this track’s chain to modulate it.' }));
+  else {
+    const add = make('select', { title: 'Choose a setting to move over time' });
+    add.add(new Option('＋ Add a curve for…', ''));
+    for (const fx of usable) {
+      for (const [key, label] of Engine.FX[fx.type].controls) {
+        if (!(fx.auto || []).some((a) => a.key === key)) add.add(new Option(`${Engine.FX[fx.type].name} · ${label}`, `${track.fx.indexOf(fx)}:${key}`));
+      }
+    }
+    add.onchange = () => {
+      if (!add.value) return;
+      const [index, key] = add.value.split(':');
+      curveFor(track.fx[Number(index)], key);
+      lanes();
+    };
+    bar.append(add, make('small', { textContent: 'Click to add a point, drag to move, double-click a point to remove.' }));
+  }
+  for (const { fx, entry } of curves) {
+    const readout = make('span', { className: 'readout' });
+    const remove = make('button', { textContent: '✕', title: 'Remove this curve', onclick: () => {
+      fx.auto.splice(fx.auto.indexOf(entry), 1);
+      lanes();
+      audioChanged();
+    } });
+    const what = make('div', { className: 'what' }, make('b', { textContent: `${Engine.FX[fx.type].name} · ${entry.label}` }), readout, remove);
+    const canvas = make('canvas', { title: 'Time runs along the same scale as the track above' });
+    canvas.dataset.auto = '1';
+    autoCanvases.set(canvas, { track, fx, entry, readout });
+    editCurve(canvas, entry);
+    panel.append(make('div', { className: 'autoRow' }, what, canvas));
+  }
+  return panel;
+}
+
+function editCurve(canvas, entry) {
+  const place = (event) => {
+    const box = canvas.getBoundingClientRect();
+    return { box, at: Math.max(0, Math.min(length(), sampleAt(canvas, event))), v: Math.min(1, Math.max(0, 1 - (event.clientY - box.top - PAD) / (box.height - 2 * PAD))) };
+  };
+  const hitAt = (event) => {
+    const { box } = place(event);
+    let best = null, near = 10;
+    for (const p of entry.points) {
+      const x = ((p[0] - state.view.start) / state.view.length) * box.width, y = box.height - PAD - p[1] * (box.height - 2 * PAD);
+      const d = Math.hypot(x - (event.clientX - box.left), y - (event.clientY - box.top));
+      if (d < near) { near = d; best = p; }
+    }
+    return best;
+  };
+  canvas.onpointerdown = (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    let point = hitAt(event);
+    if (!point) {
+      const { at, v } = place(event);
+      point = [at, v];
+      entry.points.push(point);
+      entry.points.sort((a, b) => a[0] - b[0]);
+    }
+    canvas.setPointerCapture(event.pointerId);
+    const move = (e) => {
+      const { at, v } = place(e);
+      point[0] = at;
+      point[1] = v;
+      entry.points.sort((a, b) => a[0] - b[0]);
+      audioChanged();
+      draw();
+    };
+    canvas.onpointermove = move;
+    canvas.onpointerup = () => { canvas.onpointermove = canvas.onpointerup = null; audioChanged(); draw(); };
+    audioChanged();
+    draw();
+  };
+  canvas.ondblclick = (event) => {
+    const point = hitAt(event);
+    if (!point) return;
+    entry.points.splice(entry.points.indexOf(point), 1);
+    audioChanged();
+    draw();
+  };
+  canvas.oncontextmenu = (event) => { event.preventDefault(); canvas.ondblclick(event); };
+}
+
+function drawAuto() {
+  for (const [canvas, { fx, entry, readout }] of autoCanvases) {
+    if (!canvas.isConnected) { autoCanvases.delete(canvas); continue; }
+    const { g, w, h, ratio } = fit(canvas), pad = PAD * ratio;
+    const yOf = (v) => h - pad - v * (h - 2 * pad), xs = (at) => xOf(at, w);
+    g.fillStyle = '#262b33';
+    for (const v of [0, 0.5, 1]) g.fillRect(0, yOf(v), w, 1);
+    if (!entry.points.length) {
+      // No curve yet: the setting as it stands, until a point is added.
+      g.strokeStyle = '#6b7380';
+      g.setLineDash([6, 4]);
+      g.beginPath();
+      g.moveTo(0, yOf(normal(entry, fx.params[entry.key])));
+      g.lineTo(w, yOf(normal(entry, fx.params[entry.key])));
+      g.stroke();
+      g.setLineDash([]);
+      g.fillStyle = '#6b7380';
+      g.font = `${11 * ratio}px system-ui`;
+      g.fillText('Click to add a point', 8 * ratio, 14 * ratio);
+    } else {
+      g.strokeStyle = '#ff9d2e';
+      g.lineWidth = 2 * ratio;
+      g.beginPath();
+      g.moveTo(0, yOf(entry.points[0][1]));
+      for (const [at, v] of entry.points) g.lineTo(xs(at), yOf(v));
+      g.lineTo(w, yOf(entry.points[entry.points.length - 1][1]));
+      g.stroke();
+      g.lineWidth = 1;
+      g.fillStyle = '#ffd08a';
+      for (const [at, v] of entry.points) {
+        g.beginPath();
+        g.arc(xs(at), yOf(v), 4 * ratio, 0, 2 * Math.PI);
+        g.fill();
+      }
+    }
+    g.fillStyle = '#fff';
+    g.fillRect(xs(source ? position() : state.cursor), 0, 1, h);
+    // What the setting is at the playback bar.
+    const value = DSP.autoValues([entry], source ? position() : state.cursor)[entry.key];
+    readout.textContent = `${Number(Number(value === undefined ? fx.params[entry.key] : value).toFixed(2))}${entry.unit || ''}`;
+  }
+}
+
+// ---------------------------------------------------------------------- record
+state.recording = false;
+let recording = null; // the stretch of one curve being written
+$('recAuto').onclick = () => {
+  state.recording = !state.recording;
+  $('recAuto').className = state.recording ? 'on' : '';
+  recording = null;
+  status(state.recording ? 'Recording: play, then move a Gain, Clipper, Trash, Delay or Reverb control.' : 'Recording off.');
+};
+
+function recordAuto(track, fx, key, value) {
+  if (!state.recording || !source || !streamable(fx)) return;
+  const known = (fx.auto || []).some((a) => a.key === key), entry = curveFor(fx, key), now = Math.round(position());
+  // A new stretch starts with a new setting, or when the loop has gone round.
+  if (!recording || recording.entry !== entry || now < recording.last - state.sr / 2) recording = { entry, start: now, last: now, v: null, own: [] };
+  const v = normal(entry, value);
+  if (recording.v === null || now - recording.last > state.sr * 0.02 || Math.abs(v - recording.v) > 0.005) {
+    // What was on the curve where this take has passed is replaced; the take's own points stay.
+    entry.points = entry.points.filter((p) => p[0] < recording.start || p[0] > now || recording.own.includes(p));
+    const point = [now, v];
+    recording.own.push(point);
+    entry.points.push(point);
+    entry.points.sort((a, b) => a[0] - b[0]);
+    recording.last = now;
+    recording.v = v;
+  }
+  if (!known || !track.autoOpen) { track.autoOpen = true; lanes(); }
+}
+function endRecording() { recording = null; }

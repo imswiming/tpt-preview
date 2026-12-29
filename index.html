@@ -1,0 +1,665 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transient Phase Tool</title>
+<style>
+  :root { color-scheme: dark; --bg: #14161a; --panel: #1d2026; --line: #30353e; --text: #e6e8eb; --dim: #98a0ab; --accent: #ff9d2e; --wave: #4cc2ff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+  header, .bar, .strip { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  header { background: var(--panel); }
+  h1 { font-size: 16px; margin: 0 8px 0 0; }
+  button, select, .filebtn { font: inherit; color: var(--text); background: #2a2f37; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  button.on { background: var(--accent); border-color: var(--accent); color: #08121a; }
+  button:disabled { opacity: .4; cursor: default; }
+  label { display: inline-flex; gap: 6px; align-items: center; color: var(--dim); }
+  label output { color: var(--text); min-width: 58px; }
+  input[type=range] { width: 110px; }
+  #status { color: var(--dim); margin-left: auto; }
+  #cpu { color: var(--dim); min-width: 72px; text-align: right; font-variant-numeric: tabular-nums; }
+  #cpu.high { color: #ff5c5c; }
+  #cores { color: var(--dim); }
+  .lane { display: grid; grid-template-columns: 210px 1fr; border-bottom: 1px solid var(--line); }
+  .head { position: relative; padding-right: 22px !important; }
+  .head .meter { position: absolute; top: 4px; right: 4px; bottom: 4px; display: flex; gap: 2px; }
+  .head .meter i { width: 5px; border-radius: 1px; background: linear-gradient(to top, #3fce6b 0, #3fce6b 68%, #ffcd28 82%, #ff8a2a 93%, #ff4d4d); clip-path: inset(100% 0 0 0); }
+  .head .meter i.over { background: #ff4d4d; }
+  .head .meter::before { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(to right, #0e1013 5px, transparent 5px 7px, #0e1013 7px); }
+  .head .meter { z-index: 0; }
+  .head { padding: 6px 10px; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .head .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .head .row { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+  .head button { padding: 1px 7px; font-size: 12px; }
+  .head input[type=range] { width: 90px; }
+  .head small { color: var(--dim); }
+  .head .tapeState.replaying { color: #3fce6b; }
+  .head .tapeState:empty { display: none; }
+  canvas { display: block; width: 100%; height: 120px; }
+  #ruler { height: 24px; }
+  #output { height: 180px; }
+  #spectrum { height: 380px; }
+  #gram { height: 260px; }
+  .miniEq { display: block; width: 100%; min-width: 360px; height: 150px; background: #15171b; border-radius: 3px; touch-action: none; cursor: pointer; }
+  #masterMini { display: grid; gap: 6px; }
+  .miniRow { display: flex; gap: 8px; align-items: flex-start; grid-column: 1 / -1; }
+  .miniRow > .miniColumn { display: grid; gap: 6px; width: 360px; flex: none; }
+  .bandSlot { width: 430px; flex: none; }
+  .bandSlot:empty::after { content: 'Click a node to see its settings here.'; color: #98a0ab; font-size: 12px; }
+  .bandSlot #bandControls { display: grid; grid-template-columns: 1fr 1fr; align-content: start; align-items: center; gap: 3px 12px; padding: 0; border: 0; background: none; }
+  .device .bandSlot label { display: flex; gap: 5px; min-width: 0; white-space: nowrap; }
+  .device .bandSlot label[hidden] { display: none; }
+  .device .bandSlot select { width: auto; flex: 1; min-width: 0; }
+  .bandSlot .knob svg { width: 22px; height: 22px; }
+  .bandSlot #bandRemove { justify-self: start; }
+  #compView { width: 320px; height: 190px; flex: none; touch-action: none; cursor: ns-resize; }
+  #compView[hidden] { display: none; }
+  .device.graphDevice { max-width: none; }
+  .fxView { display: block; order: -1; grid-column: 1 / -1; width: 100%; min-width: 230px; height: 104px; flex: none; background: #15171b; border-radius: 3px; }
+  .device > .body:has(> .miniEq) { grid-template-columns: 1fr !important; }
+  #curves { height: 940px; touch-action: none; border-bottom: 1px solid var(--line); }
+  #output { touch-action: none; }
+  .bandEdit[hidden], #curvesPanel[hidden] { display: none; }
+  #eqTabs button { border-width: 2px; margin-right: 4px; }
+  #eq { height: 300px; touch-action: none; border-bottom: 1px solid var(--line); }
+  input[type=number] { width: 72px; font: inherit; color: var(--text); background: #2a2f37; border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
+  #positions[hidden], .spectralOnly[hidden], .distortOnly[hidden], .transientOnly[hidden], .compressOnly[hidden], .addOnly[hidden], #gramLane[hidden], #bandControls[hidden] { display: none; }
+  #scroll { width: 100%; margin: 0; }
+  #empty { padding: 40px 12px; text-align: center; color: var(--dim); }
+  .only-multi { display: none; }
+  body.multi .only-multi { display: inline-flex; }
+  body.multi .only-single { display: none; }
+  #findings { padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel); overflow-x: auto; }
+  #findings table { border-collapse: collapse; }
+  #findings th, #findings td { padding: 2px 10px; text-align: right; font-weight: normal; }
+  #findings th { color: var(--dim); }
+  #findings td.bad { color: #ff6b6b; font-weight: 700; }
+  #findings td:first-child, #findings th:first-child { text-align: left; }
+  #findHelp { color: var(--dim); }
+  p.help { color: var(--dim); padding: 0 12px; }
+
+  /* Ableton-style: transport on top, tracks in the middle, a dock of device panels below. */
+  header { flex: none; padding: 6px 10px; gap: 6px 14px; }
+  header h1 { font-size: 14px; }
+  #main { flex: 1; min-height: 0; overflow: auto; }
+  #dock { flex: none; height: 262px; display: flex; gap: 3px; padding: 4px; overflow-x: auto; overflow-y: hidden; background: #0e1013; border-top: 2px solid #000; }
+  .device { flex: none; display: flex; flex-direction: column; background: #262a31; border: 1px solid #000; border-radius: 3px; min-width: 250px; max-width: 640px; overflow: hidden; }
+  .device.wide { width: 560px; }
+  .device > .title { display: flex; align-items: center; gap: 7px; background: #31363f; padding: 3px 8px; font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--text); }
+  .device > .title label { display: flex; grid-template-columns: none; color: var(--text); gap: 7px; font-weight: 600; }
+  .device > .title input[type=checkbox] { appearance: none; width: 12px; height: 12px; margin: 0; border-radius: 2px; background: #555b65; border: 1px solid #000; cursor: pointer; }
+  .device > .title input[type=checkbox]:checked { background: var(--accent); box-shadow: 0 0 6px rgba(255, 157, 46, .6); }
+  .device > .body { padding: 8px 10px; display: grid; grid-template-columns: 1fr; gap: 6px 18px; align-content: start; overflow-y: auto; }
+  .device.wide > .body { grid-template-columns: 1fr 1fr; }
+  .device label { display: grid; grid-template-columns: 82px 1fr 54px; gap: 6px; align-items: center; font-size: 12px; }
+  .device label output { min-width: 0; text-align: right; color: var(--accent); }
+  .device label.check { display: flex; grid-column: 1 / -1; }
+  .device label.filebtn { display: inline-flex; }
+  .device input[type=range] { width: 100%; min-width: 0; accent-color: var(--accent); }
+  .device select { width: 100%; font-size: 12px; padding: 2px 6px; }
+  .device .full { grid-column: 1 / -1; }
+  .device.synth { width: 660px; }
+  .synthBody { display: flex !important; gap: 12px; }
+  #synthPad { width: 176px; height: 176px; flex: none; touch-action: none; border: 1px solid #000; border-radius: 4px; cursor: crosshair; }
+  .synthSide { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; align-content: start; }
+  .synthSide > canvas, .synthSide > small, .synthSide > .actions { grid-column: 1 / -1; }
+  #synthSpec { height: 60px; width: 100%; border: 1px solid #000; border-radius: 3px; }
+  .device .synthSide label { grid-template-columns: 62px 1fr; }
+  .device .actions { display: flex; gap: 6px; flex-wrap: wrap; grid-column: 1 / -1; }
+  .device small { color: var(--dim); font-size: 11px; line-height: 1.3; }
+  .device label.only-multi { display: none; }
+  body.multi .device label.only-multi { display: grid; }
+  body.multi .device label.check.only-multi { display: flex; }
+  body.multi .device .only-single { display: none; }
+  input[type=range] { accent-color: var(--accent); }
+  .lane.selected > .head { box-shadow: inset 3px 0 0 var(--accent); background: #2a2f38; }
+  #dockTabs { flex: none; display: flex; gap: 6px; align-items: center; padding: 3px 8px; background: var(--panel); border-top: 2px solid #000; }
+  #dockTabs button { font-size: 12px; padding: 1px 10px; }
+  #dockTabs small { color: var(--dim); font-size: 11px; }
+  #dock { border-top: 0; }
+  #chain { display: flex; gap: 3px; }
+  .bandSoloBar { grid-column: 1 / -1; display: flex; gap: 6px; }
+  .bandSolo { flex: 1; padding: 4px 6px; }
+  .bandSolo.on { background: #3a4150; font-weight: 600; }
+  #bandMods { flex: 1 1 100%; }
+  .modPreview { width: 100%; height: 38px; display: block; border-radius: 3px; }
+  .modMenu { position: fixed; z-index: 50; background: #22262d; border: 1px solid #3a404a; border-radius: 6px; padding: 4px; display: flex; flex-direction: column; box-shadow: 0 6px 18px #0008; }
+  .modMenu button { text-align: left; background: none; border: 0; color: inherit; padding: 6px 10px; cursor: pointer; border-radius: 4px; }
+  .modMenu button:hover { background: #343a45; }
+  .modHead { grid-column: 1 / -1; background: none; border: 0; color: #98a0ab; text-align: left; padding: 4px 0; cursor: pointer; }
+  .modPanel { grid-column: 1 / -1; }
+  .mod { border-top: 1px solid #2f343d; padding: 6px 0; display: grid; gap: 4px; }
+  .modTitle { display: flex; gap: 10px; align-items: center; justify-content: space-between; font-weight: 600; }
+  label.modulated { color: #ffd23c; }
+  .pad.picked { outline: 2px solid #ffd23c; outline-offset: -2px; }
+  .randomAll { font-weight: 600; }
+  .pitchTop { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 3px; }
+  .pitchEnv { width: 100% !important; height: 96px !important; border-radius: 3px; cursor: crosshair; touch-action: none; }
+  .subList { display: flex; flex-direction: column; gap: 2px; max-height: 190px; overflow-y: auto; min-width: 150px; }
+  .subRow { display: flex; justify-content: space-between; gap: 8px; text-align: left; padding: 3px 7px; }
+  .subRow.picked { outline: 2px solid #ffd23c; }
+  .subRow.used b { color: #4cc2ff; font-weight: 600; }
+  .subFx { border-top: 2px solid #ffd23c; }
+  .flangeFollow { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .trashTop { grid-column: 1 / -1; display: flex; gap: 10px; align-items: flex-start; }
+  .trashShape { width: 150px !important; height: 130px !important; flex: none; border-radius: 3px; cursor: crosshair; touch-action: none; }
+  .trashTools { display: flex; flex-direction: column; gap: 4px; }
+  .flangeTop { grid-column: 1 / -1; display: flex; gap: 10px; align-items: flex-start; }
+  .flangePad { width: 150px !important; height: 110px !important; flex: none; border-radius: 3px; cursor: crosshair; touch-action: none; }
+  .flangeLabels { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: #98a0ab; }
+  .flangeSign { width: 34px; font-size: 16px; line-height: 1; padding: 2px 0; }
+  #recAuto.on { background: #c0392b; color: #fff; }
+  .autoPanel { grid-column: 1 / -1; background: #15181d; border-top: 1px solid #000; }
+  .autoBar { display: flex; align-items: center; gap: 8px; padding: 1px 6px; font-size: 11px; }
+  .autoBar button { padding: 0 6px; font-size: 11px; }
+  .autoBar select { width: auto; max-width: 260px; font-size: 11px; }
+  .autoRow { display: grid; grid-template-columns: 210px 1fr; border-top: 1px solid #0b0d10; }
+  .autoRow .what { padding: 4px 8px; font-size: 11px; display: flex; flex-direction: column; gap: 3px; background: #1b1e24; }
+  .autoRow .what b { font-weight: 600; }
+  .autoRow .what .readout { color: var(--accent); font-variant-numeric: tabular-nums; }
+  .autoRow canvas { height: 70px; background: #101317; cursor: crosshair; touch-action: none; }
+  #dock:not(.devices) > .device { display: none; }
+  /* The master equalizer is shown with the Master's chain as well as among the mix devices. */
+  #dock:not(.devices):not(.onTrack) > .device.eqDevice { display: flex; }
+  .pick { border: 1px solid #000; border-radius: 3px; background: #15181d; }
+  .pick summary { cursor: pointer; padding: 3px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pick .list { max-height: 150px; overflow: auto; padding: 2px 6px; border-top: 1px solid #000; }
+  #dock.devices > #chain { display: none; }
+  #dock.onTrack > .device { display: none; }
+  .device.fx.off > .body { opacity: .45; }
+  .device .order { margin-left: auto; display: flex; gap: 2px; }
+  .device .order button { font-size: 10px; padding: 0 5px; }
+  .device.add { border-style: dashed; }
+  .device.sampler { width: 560px; }
+  .device.sampler > .body { grid-template-columns: 1fr 1fr; }
+  .device.sampler small, .device.sampler .sampleWave { grid-column: 1 / -1; }
+  .device .pads { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
+  .device .pads.many { grid-template-columns: repeat(16, 1fr); }
+  .device .pads .pad { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; height: 40px; min-width: 0; padding: 1px; overflow: hidden; touch-action: none; }
+  .device .pads.many .pad { height: 24px; font-size: 10px; }
+  .device .pads .pad span { font-size: 9px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .device .pads .pad.empty { opacity: .45; border-style: dashed; }
+  .device .pads .pad.hit { background: var(--accent); color: #000; }
+  .sampleWave.stages { height: 90px; cursor: crosshair; }
+  .device.sampler.granular { width: 760px; max-width: none; }
+  .device.granular > .body { grid-template-columns: 1fr 1fr 1fr; }
+  .device .sampleWave.grains { cursor: crosshair; }
+  .device.granular label.check { grid-column: auto; }
+  .sampleWave { height: 56px; touch-action: none; cursor: ew-resize; border-radius: 3px; }
+  #rollPanel[hidden] { display: none; }
+  /* Panels: borders resize, titles move. */
+  #main.onEdge, #main.onEdge * { cursor: row-resize !important; }
+  #editor .head .name { cursor: grab; }
+  #editor .moving { opacity: .6; }
+  #dockTabs { cursor: row-resize; user-select: none; }
+  #mapToggle.on { background: var(--accent); color: #000; }
+  #dock.mapping { min-height: 360px; }
+  .device.map { flex: 1 0 560px; max-width: none; outline: none; }
+  .mapBar { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 5px 10px; font-size: 12px; border-bottom: 1px solid #000; }
+  .device.map .mapBar label { display: flex; grid-template-columns: none; gap: 5px; }
+  .device.map .mapBar input[type=range] { width: 110px; }
+  .device.map .mapBar select { width: auto; }
+  .device.map .mapBar output { min-width: 52px; }
+  .mapBar button { font-size: 12px; padding: 1px 9px; }
+  .mapBar button.on { background: var(--accent); color: #000; }
+  .mapMenu { position: absolute; z-index: 5; display: grid; grid-template-columns: 1fr 1fr; gap: 3px; width: 330px; max-height: 100%; overflow: auto; padding: 5px; background: #31363f; border: 1px solid var(--accent); border-radius: 6px; box-shadow: 0 6px 18px rgba(0, 0, 0, .5); }
+  .mapMenu button { font-size: 11px; padding: 2px 6px; text-align: left; white-space: nowrap; overflow: hidden; }
+  .mapBoard .onCable { cursor: pointer; }
+  .mapBoard .onCable circle { fill: #31363f; stroke: var(--cable); stroke-width: 1.5; }
+  .mapBoard .wire .onCable text { fill: var(--text); stroke: none; font-size: 13px; }
+  .mapBoard .onCable:hover circle { fill: var(--cable); }
+  .mapScroll { position: relative; flex: 1; overflow: auto; background: radial-gradient(circle, #2c313a 1px, transparent 1.4px) 0 0 / 18px 18px, #15181d; }
+  .mapBoard { display: block; min-width: 100%; min-height: 100%; touch-action: none; user-select: none; }
+  .mapBoard text { font: 11px system-ui, sans-serif; fill: var(--text); text-anchor: middle; }
+  .mapBoard path { fill: none; }
+  .mapBoard .wire { --cable: var(--accent); cursor: pointer; }
+  .mapBoard .wire.back { --cable: var(--wave); }
+  .mapBoard .wire.mute { opacity: .35; }
+  .mapBoard .hit { stroke: transparent; stroke-width: 14; }
+  .mapBoard .glow { stroke: var(--cable); stroke-width: 8; opacity: .16; }
+  .mapBoard .wire.picked .glow { opacity: .5; }
+  .mapBoard .cable { stroke: var(--cable); stroke-width: 2.4; stroke-linecap: round; }
+  .mapBoard .back .cable { stroke-dasharray: 9 5; }
+  .mapBoard .loose { stroke: var(--accent); stroke-dasharray: 5 5; pointer-events: none; }
+  .mapBoard .arrow { fill: var(--cable); }
+  .mapBoard .wire text { fill: var(--cable); paint-order: stroke; stroke: #15181d; stroke-width: 3; }
+  .mapBoard .flow { stroke: #fff; stroke-width: 2.4; stroke-linecap: round; stroke-dasharray: 2 22; opacity: 0; }
+  .device.map.playing .mapBoard .flow { opacity: .8; animation: flow .6s linear infinite; }
+  @keyframes flow { to { stroke-dashoffset: -24; } }
+  @media (prefers-reduced-motion: reduce) { .device.map.playing .mapBoard .flow { animation: none; } }
+  .mapBoard .node { cursor: grab; }
+  .mapBoard .node .body { fill: #262a31; stroke: #000; }
+  .mapBoard .node .head { fill: #31363f; }
+  .mapBoard .node.picked .body { stroke: var(--accent); stroke-width: 2; }
+  .mapBoard .node .name { font-weight: 600; text-anchor: start; }
+  .mapBoard .node .glyph { stroke: var(--wave); stroke-width: 1.3; stroke-linejoin: round; stroke-linecap: round; }
+  .mapBoard .node .power { fill: var(--accent); stroke: #000; cursor: pointer; }
+  .mapBoard .node.off .power { fill: #555b65; }
+  .mapBoard .node.off .glyph { stroke: #555b65; }
+  .mapBoard .node.off .name { fill: var(--dim); }
+  .mapBoard .port { fill: #15181d; stroke: var(--accent); stroke-width: 2; }
+  .mapBoard .port.from { cursor: crosshair; fill: var(--accent); }
+  .mapBoard .end { cursor: grab; }
+  .mapBoard .end rect { fill: #262a31; stroke: var(--wave); stroke-width: 2; }
+  .mapBoard .end path { stroke: var(--wave); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+  .lane > canvas { align-self: start; }
+  #rollCanvas { touch-action: none; cursor: crosshair; }
+  #empty { padding: 60px 12px; }
+  p.help { margin: 0; padding: 8px 12px; font-size: 12px; }
+</style>
+<script src="coi.js"></script>
+</head>
+<body>
+<header>
+  <h1>Transient Phase Tool</h1>
+  <span>
+    <button id="modeSingle" class="on">Single track</button>
+    <button id="modeMulti">Multi-track</button>
+  </span>
+  <button id="play">Play</button>
+  <button id="recAuto" title="Record: while playing, moving a Gain, Clipper, Trash, Delay or Reverb control writes its movements into that control's modulation curve">● Rec</button>
+  <span>
+    <label>BPM <input id="bpmTop" type="number" min="30" max="300" step="0.1" value="120"></label>
+    <button id="metro" title="Clicks on the beats while playing, higher on the first beat of a bar">Metronome</button>
+  </span>
+  <span>
+    <button data-hear="original">Original</button>
+    <button data-hear="processed" class="on">Processed</button>
+    <button data-hear="difference">Difference</button>
+  </span>
+  <label><input id="loop" type="checkbox" checked> Loop</label>
+  <label title="A track that has been played and not changed since plays from its recording, with its effects switched off. The green strip along a track shows what is recorded."><input id="replay" type="checkbox"> Replay unchanged tracks from recordings</label>
+  <select id="replayLimit" title="Most space the recordings may take; the oldest are dropped first" hidden><option value="256">up to 256 MB</option><option value="1024" selected>up to 1 GB</option><option value="4096">up to 4 GB</option></select>
+  <small id="replayUse" hidden></small>
+  <span>
+    <button id="zoomIn">Zoom in</button>
+    <button id="zoomOut">Zoom out</button>
+    <button id="zoomAll">Show all</button>
+  </span>
+  <label><input id="gramOn" type="checkbox"> Spectrogram</label>
+  <label class="filebtn">Add audio<input id="files" type="file" accept="audio/*,.wav" multiple hidden></label>
+  <button id="splitHits" title="Cuts the selected track's clips at every hit, so each can be moved">Split at hits</button>
+  <button id="detectBpm" title="Works out the tempo of the selected clip or track and sets the BPM to it">Detect BPM</button>
+  <button id="warp" title="Stretches the selected clips (or the whole track) to the BPM without changing pitch. Press again to undo">Warp</button>
+  <select id="demoList" title="Open an example: nothing is downloaded, each is made in the page"><option value="">Demos…</option></select>
+  <button id="addTrack" title="An empty audio track: drag clips to it, or select it and use Add audio">Add audio track</button>
+  <button id="addMidi">Add MIDI track</button>
+  <button id="addSampler">Add sampler</button>
+  <button id="addSpectral" title="An instrument that rebuilds a recording from its spectrum, so you can move through it">Add spectral</button>
+  <button id="addGranular" title="An instrument that plays short overlapping pieces of a recording">Add granular</button>
+  <button id="exportMix">Export mix</button>
+  <button id="exportTracks" class="only-multi">Export each track</button>
+  <button id="forget" title="Forget the saved session and start empty">Start fresh</button>
+  <span id="status">Add audio or load the demo.</span>
+  <span id="cpu" title="How much of the time available the audio thread spends making the sound, averaged over a second. Near 100% it starts to crackle. Rendering in the background and drawing are not counted.">CPU –</span>
+  <span id="cores"></span>
+</header>
+
+<div id="main">
+<div id="findings" hidden></div>
+<div id="positions" class="strip" hidden></div>
+<div id="eqPanel" hidden>
+  <canvas id="eq"></canvas>
+  <div class="strip">
+    <label title="Show every equalizer in the scene at once and edit any of them here"><input id="eqAll" type="checkbox"> All tracks</label>
+    <span id="eqTabs"></span>
+    <b id="eqWho">Master equalizer</b>
+    <label title="Boosts and cuts without shifting timing. Can add a faint swell just before sharp hits."><input id="eqLinear" type="checkbox"> Linear phase</label>
+    <button id="eqAddNoise" title="A spectral band across the whole range that learns each frequency's noise floor and turns down what sits on it">Add a noise filter</button>
+    <small>Double-click to add or remove a band. Drag to move it. Wheel over its dot changes Q. Steepness 24 and up gives a bell a flat top; 192 is nearly vertical.</small>
+  </div>
+  <div id="bandControls" class="strip" hidden>
+    <label><input id="bandOn" type="checkbox"> On</label>
+    <label>Shape
+      <select id="bandType">
+        <option value="bell">Bell</option>
+        <option value="lowshelf">Low shelf</option>
+        <option value="highshelf">High shelf</option>
+        <option value="lowcut">Low cut</option>
+        <option value="highcut">High cut</option>
+        <option value="notch">Notch</option>
+        <option value="bandpass">Band pass</option>
+        <option value="tilt">Tilt</option>
+        <option value="allpass">All pass (timing only)</option>
+        <option value="full">Whole range (spectral)</option>
+      </select>
+    </label>
+    <label>Steepness
+      <select id="bandSlope">
+        <option value="6">6 dB/oct</option>
+        <option value="12">12 dB/oct</option>
+        <option value="24">24 dB/oct</option>
+        <option value="48">48 dB/oct</option>
+        <option value="96">96 dB/oct</option>
+        <option value="192">192 dB/oct (near vertical)</option>
+      </select>
+    </label>
+    <label>Frequency <input id="bandFreq" type="number" min="20" max="20000"> Hz</label>
+    <label>Gain <input id="bandGain" type="number" min="-48" max="48" step="0.5"> dB</label>
+    <label>Q <input id="bandQ" type="number" min="0.1" max="30" step="0.1"></label>
+    <div id="bandMods" class="modPanel" title="Right-click Frequency, Gain or Q to add an LFO or an envelope follower"></div>
+    <label><input id="bandSpectral" type="checkbox"> Spectral</label>
+    <label title="Turns the band down when the sound in its range gets louder than the threshold"><input id="bandComp" type="checkbox"> Compressor</label>
+    <label class="spectralOnly">Reacts to
+      <select id="bandMode">
+        <option value="peaks">Peaks standing out</option>
+        <option value="noise">Steady noise</option>
+        <option value="transient">Transients (hits only)</option>
+        <option value="compress">Compressor</option>
+        <option value="distort">Distortion (tones only)</option>
+      </select>
+    </label>
+    <label class="distortOnly">Type
+      <select id="bandShaper">
+        <option value="tube">Tube (even and odd)</option>
+        <option value="soft">Soft clip (odd)</option>
+        <option value="hard">Hard clip</option>
+        <option value="fold">Wavefold</option>
+        <option value="octave">Octave up (even)</option>
+      </select>
+    </label>
+    <label class="distortOnly" title="How hard the tones are pushed into the distortion">Drive <input id="bandDrive" type="number" min="0" max="36" step="1"> dB</label>
+    <label class="compressOnly">Threshold <input id="bandLevel" type="number" min="-80" max="0" step="1"> dB</label>
+    <label class="compressOnly">Ratio <input id="bandRatio" type="number" min="1" max="100" step="0.5" data-inf title="Turn all the way up for ∞ : 1, a hard ceiling at the threshold. Drag or wheel."> : 1</label>
+    <label class="spectralOnly"><input id="bandGate" type="checkbox" checked> <span id="gateName">Threshold</span></label>
+    <label class="spectralOnly"><input id="bandThreshold" type="number" min="0" max="36" step="1"> dB</label>
+    <label class="spectralOnly timing"><input id="bandTimingOn" type="checkbox" checked> Attack / release</label>
+    <label class="spectralOnly timing">Attack <input id="bandAttack" type="number" min="0" max="500" step="1"> ms</label>
+    <label class="spectralOnly timing"><span id="releaseName">Release</span> <input id="bandRelease" type="number" min="0" max="2000" step="10"> ms</label>
+    <label class="transientOnly" title="How narrow a stretch of frequencies each hit is picked out in: low is broad and smooth, high is precise">Sharpness <input id="bandSharpness" type="number" min="0" max="10" step="0.5"></label>
+    <label class="transientOnly" title="Hear only the transients this node is picking out. Exports are not affected."><input id="bandSolo" type="checkbox"> Solo transients</label>
+    <button id="bandRemove">Delete band</button>
+  </div>
+</div>
+
+<div id="editor" hidden>
+  <div class="lane"><div class="head"><small>Drag: set or resize the loop (right-click clears). Click: move the playback bar. Alt+click: add or remove a hit.</small></div><canvas id="ruler"></canvas></div>
+  <div id="lanes"></div>
+<div id="rollPanel" hidden>
+  <div class="strip">
+    <strong id="rollTitle"></strong>
+    <label>Grid <select id="rollGrid"><option value="1">1 beat</option><option value="0.5">1/8</option><option value="0.25" selected>1/16</option><option value="0.125">1/32</option><option value="0">off</option></select></label>
+    <label title="The selected notes slide to their pitch from the note before them, over this long (0 is off)">Glide <input id="rollGlide" type="number" min="0" max="3000" step="10" value="0" style="width:64px"> ms</label>
+    <button id="rollFollow" title="Marks the selected notes as the ones a flanger set to 'only marked notes' follows">Flanger: mark / unmark</button>
+    <button id="rollClear">Clear notes</button>
+    <small>Double-click to add a note. Drag an empty spot to select, click it to move the playback bar. Drag notes to move them, or a right end to lengthen. Double-click, right-click or Delete removes.</small>
+  </div>
+  <div class="lane"><div class="head"><div class="name">Notes</div></div><canvas id="rollCanvas"></canvas></div>
+</div>
+<div id="curvesPanel" hidden>
+  <div class="strip">
+    <strong id="curvesTitle"></strong>
+    <span>
+      <button data-curve="move" class="on">Move</button>
+      <button data-curve="stretch">Stretch</button>
+      <button data-curve="volume">Volume</button>
+      <button data-curve="draw">Draw</button>
+    </span>
+    <label>Range <select id="curveBand"></select></label>
+    <label class="bandEdit" hidden>Move <input id="curveShift" type="number" step="5"> ms</label>
+    <label class="bandEdit" hidden>Shift <input id="curveShiftKnob" type="range" min="-200" max="200" step="1" value="0" title="Double-click to reset"><output></output></label>
+    <button id="curveShiftZero" class="bandEdit" hidden title="Set this range's shift back to 0">Shift 0</button>
+    <label class="bandEdit" hidden>Length <input id="curveStretch" type="number" min="25" max="400" step="5"> %</label>
+    <label class="bandEdit" hidden>Volume <input id="curveGain" type="number" min="-60" max="24" step="1"> dB</label>
+    <label>Smooth all <input id="curveSmooth" type="range" min="0" max="1" step="0.01" value="0"><output>0%</output></label>
+    <button id="curveReset" class="bandEdit" hidden>Reset range</button>
+    <button id="curveResetAll">Reset all</button>
+    <button id="curveClose">Close</button>
+  </div>
+  <div class="lane">
+    <div class="head"><div class="name">Band curves</div><small>Lows at the bottom, highs at the top. The waveform is faint behind, on the same timeline. Ctrl+wheel zooms.</small></div>
+    <canvas id="curves"></canvas>
+  </div>
+</div>
+  <div class="lane" id="outputLane">
+    <div class="head"><div class="name">Master</div><small>What you hear. Dashed lines are the limiter's ceiling.</small></div>
+    <canvas id="output"></canvas>
+  </div>
+  <div class="lane" id="spectrumLane">
+    <div class="head"><div class="name">Spectrum</div>
+      <label>Block <select id="specBlock">
+        <option value="2048">2048 (fast)</option>
+        <option value="4096">4096</option>
+        <option value="8192" selected>8192</option>
+        <option value="16384">16384 (finest)</option>
+        <option value="32768">32768</option>
+      </select></label>
+      <label><input id="specPeak" type="checkbox"> Peak hold</label>
+      <small>At the playhead, 20 Hz to 20 kHz. Grey is before the frequency limiter, red its ceiling. Point to read a frequency.</small>
+    </div>
+    <canvas id="spectrum"></canvas>
+  </div>
+  <div class="lane" id="gramLane" hidden>
+    <div class="head"><div class="name">Spectrogram</div><small>What you hear: time across, 20 Hz to 20 kHz upwards, brighter is louder.</small></div>
+    <canvas id="gram"></canvas>
+  </div>
+  <input id="scroll" type="range" min="0" max="1" step="0.0001" value="0">
+</div>
+<div id="empty">No audio yet. In multi-track mode, add all the recordings of the same performance together.</div>
+
+<p class="help">
+  Mouse wheel scrolls, Ctrl+wheel zooms. Click a waveform to set where playback starts. In multi-track mode, hold Shift and drag a track to
+  move it by hand. Space plays and stops.
+</p>
+</div>
+
+<div id="dockTabs">
+  <button id="chainMaster" class="on" title="The master's own effect chain, on the whole mix">Master</button>
+  <button id="chainDevices" title="The devices that work on the whole mix: beat grid, de-flange, equalizer, limiters, widener and the rest">Mix devices</button>
+  <button id="chainTrack" hidden></button>
+  <button id="mapToggle" hidden title="The selected track's effects as boxes and cables: split the sound into paths, or feed it back">Chain map</button>
+  <small>Click a track to see its chain.</small>
+</div>
+<div id="dock">
+  <div id="chain"></div>
+  <section class="device">
+    <div class="title"><label><input id="quantize" type="checkbox"> Beat grid &amp; align</label></div>
+    <div class="body">
+      <label>Tempo <input id="bpm" type="number" min="30" max="300" step="0.1" value="120"><output>BPM</output></label>
+      <label>First beat <input id="beatOffset" type="number" min="0" max="10" step="0.001" value="0"><output>s</output></label>
+      <label>Align amount <input id="qStrength" type="range" min="0" max="1" step="0.05" value="1"><output></output></label>
+      <label class="check"><input id="snapBeats" type="checkbox" checked> Snap clicks and selections to the markers</label>
+      <div class="actions"><button id="findTempo">Find tempo from the hits</button></div>
+      <small>The ruler counts bars and beats (2.3 is bar 2, beat 3). Switch the device on to move every hit onto its nearest beat, by the amount set: the hit itself is moved whole and the sound between hits is stretched to suit, keeping its pitch.</small>
+    </div>
+  </section>
+
+  <section class="device wide detect">
+    <div class="title">Detect &amp; align</div>
+    <div class="body">
+      <label>Hit sensitivity <input id="sensitivity" type="range" min="0" max="1" step="0.05" value="0.5"><output></output></label>
+      <label>Closest hits <input id="minGapMs" type="range" min="20" max="300" step="10" value="60" data-unit=" ms"><output></output></label>
+      <label>Phase strength <input id="strength" type="range" min="0" max="1" step="0.05" value="1"><output></output></label>
+      <label>From <input id="lowHz" type="range" min="20" max="2000" step="10" value="30" data-unit=" Hz"><output></output></label>
+      <label>To <input id="highHz" type="range" min="200" max="20000" step="100" value="12000" data-unit=" Hz"><output></output></label>
+      <label class="only-single">Window after hit <input id="windowMs" type="range" min="10" max="200" step="5" value="60" data-unit=" ms"><output></output></label>
+      <label class="only-single">Peak lands after <input id="targetMs" type="range" min="0" max="15" step="0.5" value="2" data-unit=" ms"><output></output></label>
+      <label class="only-single">Allowed before hit <input id="preMs" type="range" min="0.5" max="20" step="0.5" value="3" data-unit=" ms"><output></output></label>
+      <label class="check only-multi"><input id="auto" type="checkbox" checked> Fix timing and polarity automatically</label>
+      <label class="check only-multi"><input id="perHit" type="checkbox" checked> Fine-tune timing at each hit</label>
+      <label class="only-multi">Largest delay <input id="maxMs" type="range" min="1" max="50" step="1" value="10" data-unit=" ms"><output></output></label>
+      <div class="actions">
+        <button id="find">Find phase cancellation</button>
+        <button id="fix">Auto-fix cancellation</button>
+        <span id="findHelp"></span>
+      </div>
+    </div>
+  </section>
+  <section class="device">
+    <div class="title"><label><input id="deflange" type="checkbox"> De-flange</label></div>
+    <div class="body">
+      <label>Amount <input id="deAmount" type="range" min="0" max="1" step="0.05" value="1"><output></output></label>
+      <label>Max lift <input id="deBoost" type="range" min="0" max="18" step="0.5" value="9" data-unit=" dB"><output></output></label>
+      <label>From <input id="deLow" type="range" min="20" max="2000" step="10" value="60" data-unit=" Hz"><output></output></label>
+      <label>To <input id="deHigh" type="range" min="1000" max="20000" step="100" value="16000" data-unit=" Hz"><output></output></label>
+      <small>Fills the notches that tracks a fraction of a millisecond apart cut into each other (the whooshing, hollow flange sound). Needs two or more tracks. Raise Amount until it's gone, and keep Max lift low so it doesn't add hiss.</small>
+    </div>
+  </section>
+
+  <section class="device wide">
+    <div class="title"><label><input id="lab" type="checkbox"> Transient lab</label></div>
+    <div class="body">
+      <label>New sound
+        <select id="labSource">
+          <option value="hit">The hit itself, bent</option>
+          <option value="tone">Tone sweep</option>
+          <option value="noise">Noise burst</option>
+          <option value="metal">Metal</option>
+          <option value="sample">My own sample</option>
+        </select>
+      </label>
+      <div class="actions">
+        <label class="filebtn">Choose sample<input id="labFile" type="file" accept="audio/*,.wav" hidden></label>
+        <button id="labRandom">Surprise me</button>
+      </div>
+      <label>Replace <input id="labAmount" type="range" min="0" max="1" step="0.05" value="1"><output></output></label>
+      <label>Length <input id="labLength" type="range" min="5" max="300" step="5" value="60" data-unit=" ms"><output></output></label>
+      <label>Pitch <input id="labPitch" type="range" min="-24" max="24" step="1" value="0" data-unit=" st"><output></output></label>
+      <label>Sweep from <input id="labFrom" type="range" min="30" max="8000" step="10" value="300" data-unit=" Hz"><output></output></label>
+      <label>to <input id="labTo" type="range" min="30" max="8000" step="10" value="60" data-unit=" Hz"><output></output></label>
+      <label>Ring mod <input id="labRing" type="range" min="0" max="3000" step="10" value="0" data-unit=" Hz"><output></output></label>
+      <label>Fold <input id="labFold" type="range" min="0" max="1" step="0.05" value="0"><output></output></label>
+      <label>Crush <input id="labBits" type="range" min="2" max="16" step="1" value="16" data-unit=" bit"><output></output></label>
+      <label>Level <input id="labLevel" type="range" min="-18" max="12" step="0.5" value="0" data-unit=" dB"><output></output></label>
+      <label class="check"><input id="labReverse" type="checkbox"> Reverse</label>
+    </div>
+  </section>
+  <section class="device">
+    <div class="title"><label><input id="shifter" type="checkbox"> Transient shifter</label></div>
+    <div class="body">
+      <label>Lows <input id="lowMs" type="range" min="-10" max="10" step="0.1" value="0"><output></output></label>
+      <label>Mids <input id="midMs" type="range" min="-10" max="10" step="0.1" value="0"><output></output></label>
+      <label>Highs <input id="highMs" type="range" min="-10" max="10" step="0.1" value="0"><output></output></label>
+      <small class="only-multi-note">In multi-track mode, use ⇆ on a track to find positions that change the tone without cancelling.</small>
+    </div>
+  </section>
+  <section class="device">
+    <div class="title">Band curves</div>
+    <div class="body">
+      <div class="actions"><button id="curvesOpen">Band curves for what's on screen</button></div>
+      <small>Or drag across the Master waveform to choose a window (up to 10 s). Shift, stretch, redraw and smooth the volume of every frequency range.</small>
+    </div>
+  </section>
+  <section class="device eqDevice">
+    <div class="title"><label><input id="eqOn" type="checkbox"> Equalizer</label></div>
+    <div class="body">
+      <div id="masterMini"></div>
+      <small>Double-click to add a band, drag to move it, wheel over its dot for Q.</small>
+    </div>
+  </section>
+  <section class="device">
+    <div class="title"><label><input id="spectral" type="checkbox"> Frequency limiter</label></div>
+    <div class="body">
+      <label>Drive <input id="sDriveDb" type="range" min="0" max="36" step="0.5" value="0" data-unit=" dB"><output></output></label>
+      <label>Ceiling <input id="sCeilingDb" type="range" min="-60" max="0" step="1" value="-24" data-unit=" dB"><output></output></label>
+      <label>Slope <input id="slope" type="range" min="0" max="6" step="0.5" value="3" data-unit=" dB/oct"><output></output></label>
+      <label>Smoothing <input id="smoothing" type="range" min="0" max="1" step="0.05" value="0.5"><output></output></label>
+    </div>
+  </section>
+  <section class="device">
+    <div class="title"><label><input id="limiter" type="checkbox"> Waveform limiter</label></div>
+    <div class="body">
+      <label>Drive <input id="driveDb" type="range" min="0" max="36" step="0.5" value="0"><output></output></label>
+      <label>Ceiling <input id="ceilingDb" type="range" min="-24" max="0" step="0.1" value="-0.3"><output></output></label>
+    </div>
+  </section>
+  <section class="device">
+    <div class="title"><label><input id="harm" type="checkbox"> Harmonic distortion</label></div>
+    <div class="body">
+      <label>Make from <input id="hLow" type="range" min="20" max="8000" step="10" value="100" data-unit=" Hz"><output></output></label>
+      <label>to <input id="hHigh" type="range" min="40" max="12000" step="10" value="2000" data-unit=" Hz"><output></output></label>
+      <label>Level <input id="hLevel" type="range" min="-48" max="0" step="1" value="-12" data-unit=" dB"><output></output></label>
+      <label>2nd <input class="hl" id="h2" type="range" min="0" max="1" step="0.05" value="1"><output></output></label>
+      <label>3rd <input class="hl" id="h3" type="range" min="0" max="1" step="0.05" value="0.5"><output></output></label>
+      <label>4th <input class="hl" id="h4" type="range" min="0" max="1" step="0.05" value="0"><output></output></label>
+      <label>5th <input class="hl" id="h5" type="range" min="0" max="1" step="0.05" value="0"><output></output></label>
+      <label>6th <input class="hl" id="h6" type="range" min="0" max="1" step="0.05" value="0"><output></output></label>
+      <label>7th <input class="hl" id="h7" type="range" min="0" max="1" step="0.05" value="0"><output></output></label>
+      <label>8th <input class="hl" id="h8" type="range" min="0" max="1" step="0.05" value="0"><output></output></label>
+      <small>The sound between the two frequencies is the source. Each harmonic of it is made on its own, and the sliders choose which get through and how much: the 2nd is the octave, the 3rd the octave and a fifth, and so on. Even ones sound warm, odd ones edgy. They are added to the untouched sound.</small>
+    </div>
+  </section>
+  <section class="device">
+    <div class="title"><label><input id="widen" type="checkbox"> Widener</label></div>
+    <div class="body">
+      <label>Amount <input id="wAmount" type="range" min="0" max="1" step="0.05" value="0.4"><output></output></label>
+      <label>Spread <input id="wSpread" type="range" min="0.5" max="12" step="0.5" value="3" data-unit=" ms"><output></output></label>
+      <label>Keep below <input id="wLow" type="range" min="20" max="500" step="10" value="150" data-unit=" Hz"><output></output></label>
+      <small id="wReadout"></small>
+      <small>Adds a similar-but-different copy to one side and takes it from the other, so left plus right is exactly what it was: the same in mono, wider in stereo. Lows stay in the middle. Tick Hear in mono (Mix &amp; output) to check.</small>
+    </div>
+  </section>
+
+  <section class="device">
+    <div class="title">Mix &amp; output</div>
+    <div class="body">
+      <label class="check" title="Plays left and right added together, to check how it sounds in mono"><input id="monoCheck" type="checkbox"> Hear in mono</label>
+      <label title="Blend between the original recordings (0%) and everything you've done to them (100%)">Mix <input id="wet" type="range" min="0" max="1" step="0.01" value="1"><output>100%</output></label>
+      <label class="check" title="Align phases without the result getting louder or quieter"><input id="keepVolume" type="checkbox"> Keep original volume</label>
+      <small>Left to right is the order the sound is processed in. <span id="trim"></span></small>
+    </div>
+  </section>
+
+  <section class="device synth">
+    <div class="title">Synth: four sounds, spectral morph</div>
+    <div class="body synthBody">
+      <canvas id="synthPad"></canvas>
+      <div class="synthSide">
+        <canvas id="synthSpec"></canvas>
+        <label>Top left <select id="synthTL"></select></label>
+        <label>Top right <select id="synthTR"></select></label>
+        <label>Bottom left <select id="synthBL"></select></label>
+        <label>Bottom right <select id="synthBR"></select></label>
+        <div class="actions" style="grid-column:1/-1"><button id="synthLoad">Load a sample into</button><select id="synthLoadTo"><option value="0">top left</option><option value="1">top right</option><option value="2">bottom left</option><option value="3" selected>bottom right</option></select><input id="synthFile" type="file" accept="audio/*" hidden><button id="synthDemo" title="Puts a bass note, a clap, a drum hit and a cymbal from the demo into the four corners">Load demo samples</button></div>
+        <label class="check" style="grid-column:1/-1" title="A corner that holds a sample plays the recording itself, at the key's pitch, crossfaded with the other corners. Off: it is rebuilt from its spectrum like the other sounds."><input id="synthRaw" type="checkbox" checked> Play the recordings (sample corners)</label>
+        <small id="synthLoaded"></small>
+        <label>Octave <select id="synthOct"><option value="-1">-1</option><option value="0" selected>0</option><option value="1">+1</option></select></label>
+        <label>Volume <input id="synthVol" type="range" min="0" max="1" step="0.01" value="0.5"></label>
+        <div class="actions"><button id="synthHold">Hold a note</button><button id="synthPlay">Play a chord</button></div>
+        <small id="synthReadout"></small>
+        <small>Drag the dot. Each corner is a spectrum, and the dot blends them partial by partial. Play with the keys A W S E D F T G Y H U J K, or hold a note and drag.</small>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script src="log.js"></script>
+<script src="dsp.js"></script>
+<script src="vst.js"></script>
+<script src="engine.js"></script>
+<script src="tape.js"></script>
+<script src="pool.js"></script>
+<script src="live.js"></script>
+<script src="demo.js"></script>
+<script src="synth.js"></script>
+<script src="spectral.js"></script>
+<script src="granular.js"></script>
+<script src="notes.js"></script>
+<script src="drumsynth.js"></script>
+<script src="midi.js"></script>
+<script src="instruments.js"></script>
+<script src="frame.js"></script>
+<script src="app.js"></script>
+<script src="views.js"></script>
+<script src="bands.js"></script>
+<script src="tracks.js"></script>
+<script src="replay.js"></script>
+<script src="drumui.js"></script>
+<script src="map.js"></script>
+<script src="clips.js"></script>
+<script src="spectralui.js"></script>
+<script src="granularui.js"></script>
+<script src="automation.js"></script>
+<script src="modulation.js"></script>
+<script src="macros.js"></script>
+<script src="layout.js"></script>
+<script src="knobs.js"></script>
+<script src="compview.js"></script>
+<script src="minieq.js"></script>
+<script src="fxview.js"></script>
+<script src="meters.js"></script>
+<script src="persist.js"></script>
+<script src="undo.js"></script>
+</body>
+</html>

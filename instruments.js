@@ -1,0 +1,125 @@
+// Instrument tracks and key presses played in the audio thread: what the page tells it. The voices
+// themselves are in midi.js, which the export runs too. Shares app.js's and tracks.js's state.
+'use strict';
+
+const Instruments = (() => {
+  // A track whose notes can be played as they come. A sound under an instrument with effects of its
+  // own (see renderSubs) is still worked into the track's audio first.
+  const recorded = ['Sampler', 'Spectral', 'Granular'];
+  const plays = (track) => !!(track.midi && Midi.playable(track.instrument) && (!recorded.includes(track.instrument) || soundOf(track)) && !(subsFor(track) && subHasFx(track)));
+
+  // Slices with settings of their own are cut and stretched here, once, rather than in the audio thread.
+  const cut = new WeakMap(); // recording -> settings -> the piece
+  function pieces(sample, bpm) {
+    if (!sample || sample.slicing === 'pads' || !sample.slices || !sample.per) return undefined;
+    let made = cut.get(sample.data);
+    if (!made) cut.set(sample.data, (made = new Map()));
+    const out = {};
+    sample.per.forEach((mine, n) => {
+      if (!mine || n >= sample.slices.length - 1) return;
+      const name = JSON.stringify([mine, sample.slices[n], sample.slices[n + 1], sample.sr, bpm]);
+      if (!made.has(name)) { if (made.size > 200) made.clear(); made.set(name, Midi.slicePiece(sample, n, bpm)); }
+      out[n] = made.get(name);
+    });
+    return out;
+  }
+
+  // The instrument and its settings, with recordings swapped for names (see Live.pack).
+  function sound(track, bpm, buffers, notes, sr) {
+    const { instrument } = track;
+    // A drum synth's hits are worked out here, one for each pitch wanted, and played there.
+    if (instrument === 'Drum synth') {
+      const voice = (soundOf(track) || {}).voice, hits = {};
+      for (const n of notes) {
+        const semis = Midi.drumSemis(n);
+        if (!(semis in hits)) hits[semis] = Midi.drumHit(voice, semis, sr);
+      }
+      return Live.pack({ instrument, bpm, sample: { voice, hits } }, idOf, buffers);
+    }
+    if (instrument === 'Sampler') {
+      const sample = soundOf(track);
+      return Live.pack({ instrument, bpm, sample: { ...sample, pieces: pieces(sample, bpm) } }, idOf, buffers);
+    }
+    if (instrument === 'Granular' || instrument === 'Spectral') return Live.pack({ instrument, bpm, sample: soundOf(track) }, idOf, buffers);
+    // A synth sound goes by value: one read from a recording is only known to the page.
+    const preset = Synth.PRESETS[instrument];
+    return { instrument, bpm, preset: preset && { ...preset, audio: undefined } };
+  }
+  const notesOf = (track) => track.notes.map(({ pitch, start, length, fine, velocity, glide }) => ({ pitch, start, length, fine, velocity, glide }));
+
+  // What the player needs to play a track: see Midi.player. Its recordings go into `buffers`.
+  function spec(track, buffers) {
+    const { bpm, offset } = grid();
+    const notes = notesOf(track);
+    return { ...sound(track, bpm, buffers, notes, state.sr), notes, offset, length: midiLength(track) };
+  }
+
+  // Whether the song that is playing has this track coming from its notes.
+  const pressed = new Map(); // track -> the notes that have been pressed on it
+  const playing = (track) => {
+    const plan = playablePlan();
+    return !!plan && plan.graph.stems.some((s) => s.inst && s.id === track.id);
+  };
+
+  // ------------------------------------------------------------------ keys and pads
+
+  const nodes = new WeakMap(); // sound context -> the node that plays key presses
+  let presses = 0;
+  function keys() {
+    if (!audioContext) audioContext = new AudioContext(state.sr ? { sampleRate: state.sr } : undefined);
+    audioContext.resume();
+    if (!liveIn.has(audioContext)) loadLive(audioContext);
+    if (!liveIn.get(audioContext)) return null;
+    let made = nodes.get(audioContext);
+    if (!made) {
+      const node = new AudioWorkletNode(audioContext, 'keys', { numberOfInputs: 0, outputChannelCount: [2] });
+      node.connect(audioContext.destination);
+      nodes.set(audioContext, (made = { node, sent: new Set(), used: new Map() }));
+    }
+    return made;
+  }
+
+  // Sends a message, with any recording the node doesn't have yet, and forgets those no longer used.
+  function tell(to, track, buffers, message) {
+    const add = [...buffers].filter(([key]) => !to.sent.has(key));
+    add.forEach(([key]) => to.sent.add(key));
+    to.used.set(track.id, new Set(buffers.keys()));
+    const wanted = new Set([...to.used.values()].flatMap((set) => [...set]));
+    const drop = [...to.sent].filter((key) => !wanted.has(key));
+    drop.forEach((key) => to.sent.delete(key));
+    to.node.port.postMessage({ add, drop, ...message });
+  }
+
+  // Note on. `note` starts at 0 (in beats at 120 BPM) and is heard for `length` samples at most.
+  // Returns the note off, taking the seconds to fade over; or null if it can't be played this way
+  // (the caller then works it out itself).
+  function press(track, note, length) {
+    if (!plays(track)) return null;
+    const to = keys();
+    if (!to) return null;
+    const buffers = new Map(), id = ++presses, sr = audioContext.sampleRate;
+    if (!pressed.has(track.id)) pressed.set(track.id, new Map());
+    pressed.get(track.id).set(`${note.pitch} ${note.fine || 0}`, note);
+    // (`length` is in samples of the song's rate, which the sound card may not be running at.)
+    const spec = { ...sound(track, 120, buffers, [note], sr), notes: [note], offset: 0, length: Math.round((length * sr) / (state.sr || sr)) };
+    tell(to, track, buffers, { on: { id, track: track.id, spec } });
+    return (release) => to.node.port.postMessage({ off: { id, release } });
+  }
+
+  // A knob was turned: notes still sounding take the new sound.
+  function moved(track) {
+    const to = audioContext && nodes.get(audioContext);
+    if (!to || !pressed.has(track.id) || !plays(track)) return;
+    const buffers = new Map(), now = sound(track, 120, buffers, [...pressed.get(track.id).values()], audioContext.sampleRate);
+    tell(to, track, buffers, { set: { track: track.id, sound: now } });
+  }
+
+  // The audio thread is got ready at the first click or key once there is an instrument track, so
+  // that the first note played on it is prompt.
+  const ready = () => {
+    if (state.sr && state.tracks.some((t) => t.midi && plays(t))) keys();
+  };
+  for (const type of ['pointerdown', 'keydown']) addEventListener(type, ready, true);
+
+  return { plays, spec, playing, press, moved };
+})();
