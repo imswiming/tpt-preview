@@ -189,6 +189,20 @@
       live: (p) => ({ type: 'sublevel', ...p }),
       apply: (DSP, t, sr, p) => DSP.subLevel(t, sr, p),
     },
+    multiband: {
+      name: 'Multiband compressor', controls: [
+        ['lowHz', 'Low / mid split', 40, 1000, 5, 200, ' Hz'], ['highHz', 'Mid / high split', 1000, 12000, 50, 3000, ' Hz'],
+        ['lowThr', 'Low threshold', -60, 0, 0.5, -24, ' dB'], ['lowRatio', 'Low ratio', 1, 20, 0.1, 2, ' :1'], ['lowGain', 'Low gain', -18, 18, 0.5, 0, ' dB'],
+        ['midThr', 'Mid threshold', -60, 0, 0.5, -24, ' dB'], ['midRatio', 'Mid ratio', 1, 20, 0.1, 2, ' :1'], ['midGain', 'Mid gain', -18, 18, 0.5, 0, ' dB'],
+        ['highThr', 'High threshold', -60, 0, 0.5, -24, ' dB'], ['highRatio', 'High ratio', 1, 20, 0.1, 2, ' :1'], ['highGain', 'High gain', -18, 18, 0.5, 0, ' dB'],
+        ['attackMs', 'Attack', 0.1, 200, 0.1, 10, ' ms'], ['releaseMs', 'Release', 5, 1000, 1, 120, ' ms'], ['mix', 'Amount', 0, 1, 0.01, 1, '']],
+      stream: (DSP, sr) => { const s = DSP.multibandStream(sr); return { process: (p, l, r) => s.process(p, l, r) }; },
+      live: (p) => ({ type: 'multiband', ...p }),
+      apply: (DSP, t, sr, p) => {
+        const out = DSP.multibandStream(sr).process(p, t[0], t[1] || t[0]);
+        return t.length > 1 ? out : [out[0]];
+      },
+    },
     clipper: {
       name: 'Clipper', controls: [['thresholdDb', 'Threshold', -36, 0, 0.1, -6, ' dB'], ['softness', 'Softness', 0, 1, 0.01, 0, ''],
         ['makeup', 'Make-up gain', 0, 1, 1, 0, ''], ['outDb', 'Output', -24, 12, 0.5, 0, ' dB']],

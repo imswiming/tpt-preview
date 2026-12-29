@@ -1505,6 +1505,67 @@
   // on the right, then the left again. `mix` is how much of the echoes is added to the sound.
   // Made to be fed a block at a time (the live player does), keeping its place between blocks;
   // `process(p, left, right)` returns the two output channels, and settings can change between calls.
+  // Three-band compression with no spectra and no splitting of the sound. The bands are only listened
+  // to; what is turned down is the whole signal, through a level change and two shelving filters
+  // that move with it. With nothing to turn down the sound comes out exactly as it went in, so any
+  // number of these in a row add nothing of their own: no smearing, no vocoder sound.
+  function multibandStream(sr) {
+    // A two-pole state variable filter (Simper's). Its state is two numbers.
+    const filter = () => ({ a: 0, b: 0 });
+    const side = { low: filter(), high: filter(), midLow: filter(), midHigh: filter() };
+    const shelves = [[filter(), filter()], [filter(), filter()]]; // for each channel: low, high
+    const level = [0, 0, 0], k = Math.SQRT2;
+    // Returns [low-passed, high-passed].
+    const split = (s, x, g) => {
+      const a1 = 1 / (1 + g * (g + k)), a2 = g * a1, a3 = g * a2;
+      const v3 = x - s.b, v1 = a1 * s.a + a2 * v3, v2 = s.b + a2 * s.a + a3 * v3;
+      s.a = 2 * v1 - s.a;
+      s.b = 2 * v2 - s.b;
+      return [v2, x - k * v1 - v2];
+    };
+    // A shelf whose gain (as A, the square root of the voltage gain) may change at every sample.
+    const shelf = (s, x, g0, A, high) => {
+      const g = high ? g0 * Math.sqrt(A) : g0 / Math.sqrt(A);
+      const a1 = 1 / (1 + g * (g + k)), a2 = g * a1, a3 = g * a2;
+      const v3 = x - s.b, v1 = a1 * s.a + a2 * v3, v2 = s.b + a2 * s.a + a3 * v3;
+      s.a = 2 * v1 - s.a;
+      s.b = 2 * v2 - s.b;
+      return high ? A * A * x + k * (1 - A) * A * v1 + (1 - A * A) * v2 : x + k * (A - 1) * v1 + (A * A - 1) * v2;
+    };
+    const KNEE = 6;
+    return {
+      reduction: [0, 0, 0], // dB taken off each band at the end of the last block
+      process(p, l, r, out) {
+        const n = l.length, made = out || [new Float32Array(n), new Float32Array(n)];
+        const lowHz = Math.min(p.lowHz ?? 200, sr * 0.2), highHz = Math.min(Math.max(p.highHz ?? 3000, lowHz * 1.5), sr * 0.45);
+        const gLow = Math.tan((Math.PI * lowHz) / sr), gHigh = Math.tan((Math.PI * highHz) / sr);
+        const attack = Math.exp(-1 / (sr * Math.max(0.0001, (p.attackMs ?? 10) / 1000)));
+        const release = Math.exp(-1 / (sr * Math.max(0.001, (p.releaseMs ?? 120) / 1000)));
+        const mix = p.mix ?? 1;
+        const bands = ['low', 'mid', 'high'].map((b) => ({ thr: p[`${b}Thr`] ?? -24, slope: 1 - 1 / Math.max(1, p[`${b}Ratio`] ?? 2), gain: p[`${b}Gain`] ?? 0 }));
+        const db = [0, 0, 0];
+        for (let i = 0; i < n; i++) {
+          const x = (l[i] + r[i]) / 2;
+          const heard = [split(side.low, x, gLow)[0], split(side.midHigh, split(side.midLow, x, gLow)[1], gHigh)[0], split(side.high, x, gHigh)[1]];
+          for (let b = 0; b < 3; b++) {
+            const now = Math.abs(heard[b]);
+            level[b] = now + (now > level[b] ? attack : release) * (level[b] - now);
+            const over = 20 * Math.log10(level[b] + 1e-9) - bands[b].thr;
+            const past = over <= -KNEE / 2 ? 0 : over >= KNEE / 2 ? over : (over + KNEE / 2) ** 2 / (2 * KNEE);
+            this.reduction[b] = past * bands[b].slope;
+            db[b] = (bands[b].gain - this.reduction[b]) * mix;
+          }
+          const whole = 10 ** (db[1] / 20), low = 10 ** ((db[0] - db[1]) / 40), high = 10 ** ((db[2] - db[1]) / 40);
+          for (let c = 0; c < 2; c++) {
+            const v = shelf(shelves[c][0], (c ? r : l)[i] * whole, gLow, low, false);
+            made[c][i] = shelf(shelves[c][1], v, gHigh, high, true);
+          }
+        }
+        return made;
+      },
+    };
+  }
+
   function delayStream(sr) {
     const buf = [new Float32Array(Math.ceil(2.1 * sr)), new Float32Array(Math.ceil(2.1 * sr))];
     const kept = new Float64Array(3); // the two tone filters, and the delay as it is now (in samples)
@@ -3526,7 +3587,7 @@
     return v.buffer;
   }
 
-  const api = { NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
+  const api = { NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
   api.source = String(dspModule); // for the background worker
   if (typeof module !== 'undefined') module.exports = api;
   else root.DSP = api;

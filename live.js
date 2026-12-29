@@ -800,6 +800,7 @@
           pull: (n) => fade.process(pull(n)),
         };
       },
+      multiband: (pull) => streamed(DSP.multibandStream(sr), ['lowHz', 'highHz', 'lowThr', 'lowGain', 'midThr', 'midGain', 'highThr', 'highGain', 'mix'])(pull),
       trash: (pull) => streamed(DSP.trashStream(sr), ['style', 'tilt', 'cutoff', 'scream'])(pull),
       delayfx: (pull) => streamed(DSP.delayStream(sr), ['toneHz'])(pull),
       reverb: (pull) => streamed(DSP.reverbStream(sr), [])(pull),
