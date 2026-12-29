@@ -35,7 +35,7 @@
     return {
       tracks: state.tracks.slice(), reference: state.reference, selected: state.selected,
       data,
-      other: plain({ masterFx: state.masterTrack.fx, masterEq, macros: state.macros || [], regions: state.regions, bpm: $('bpm').value, offset: $('beatOffset').value }),
+      other: plain({ masterFx: state.masterTrack.fx, masterMods: state.masterTrack.modulators || [], masterLinks: state.masterTrack.modLinks || [], masterEq, macros: state.macros || [], regions: state.regions, bpm: $('bpm').value, offset: $('beatOffset').value }),
       get dataObject() { return Object.fromEntries([...data].map(([t, d]) => [t.id, d])); },
     };
   };
@@ -63,11 +63,13 @@
       state.tracks = snap.tracks.slice();
       for (const t of state.tracks) {
         const copy = plain(snap.data.get(t));
-        for (const key of Object.keys(t)) if (!(key in copy) && !['audio', 'processed', 'info', 'hitsFor', 'hits', 'built', 'clips', 'job', 'waiting', 'levels'].includes(key)) delete t[key];
+        for (const key of Object.keys(t)) if (!(key in copy) && !['audio', 'processed', 'info', 'hitsFor', 'hits', 'built', 'clips', 'job', 'waiting', 'levels', 'driven'].includes(key)) delete t[key];
         Object.assign(t, copy);
       }
       const other = plain(snap.other);
       state.masterTrack.fx = other.masterFx;
+      state.masterTrack.modulators = other.masterMods || [];
+      state.masterTrack.modLinks = other.masterLinks || [];
       for (const k of Object.keys(masterEq)) delete masterEq[k];
       Object.assign(masterEq, other.masterEq);
       state.macros = other.macros;

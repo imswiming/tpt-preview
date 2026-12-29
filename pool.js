@@ -133,7 +133,7 @@
       },
       update(graph) { if (!pending) waited = 0; pending = graph; },
       // True until the first graph has been taken up: nothing has been played yet.
-      get waiting() { return !applied; },
+      get waiting() { return !applied || !clock; },
       render(n) {
         if (pending && (ready(pending) || waited >= PATIENCE * sr)) {
           player.update(pending);
@@ -146,7 +146,8 @@
           }
         } else if (pending) waited += n;
         let block = null;
-        if (applied) {
+        // (A plugin's first answer is waited for before anything is played, but not for ever.)
+        if (applied && !(!clock && (waited += n) < PATIENCE * sr && root.VSTLive?.holding())) {
           block = player.render(n);
           clock += n;
         } else { // still filling: nothing is played, and no time goes by in the song
@@ -295,6 +296,7 @@
     return (data) => {
       if (data.sr) sr = data.sr;
       if (data.bell) bell = data.bell;
+      if (data.vst) root.VSTLive.link(data.vst);
       if (data.tape) Tape.receive(store, data.tape);
       for (const [key, value] of data.add || []) {
         buffers.set(key, value);
@@ -377,11 +379,12 @@
     const cost = new Map(), loads = [];
     let numbers = 0, epoch = 0, playing = false, began = null;
     let tell = null; // told of what the workers record, and which tracks they replay
+    let plugins = null; // the rings of the VST devices (see vstlive.js)
 
     const worker = (i) => {
       if (!workers[i]) {
         workers[i] = { port: spawn(i), held: new Set() };
-        workers[i].port.post({ sr, bell });
+        workers[i].port.post({ sr, bell, ...(plugins ? { vst: plugins } : null) });
       }
       return workers[i];
     };
@@ -460,6 +463,10 @@
 
     return {
       update,
+      vst(links) {
+        plugins = links;
+        for (const w of workers) if (w) w.port.post({ vst: links });
+      },
       pause() {
         playing = false;
         for (const w of workers) if (w) w.port.post({ pause: true });

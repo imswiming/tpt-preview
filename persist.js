@@ -7,7 +7,7 @@
 (() => {
   const NAME = 'transient-phase-tool', LAST = 'last';
   // Worked out again from what is saved, so there is no point keeping them.
-  const SKIP = new Set(['processed', 'info', 'hitsFor', 'hits', 'built', 'clips', 'job', 'waiting', 'audio', 'levels']);
+  const SKIP = new Set(['processed', 'info', 'hitsFor', 'hits', 'built', 'clips', 'job', 'waiting', 'audio', 'levels', 'driven']);
 
   // --------------------------------------------------------------- storage
   const open = () => new Promise((resolve, reject) => {
@@ -116,6 +116,7 @@
     selected: state.selected ? state.tracks.indexOf(state.selected) : -1,
     devices: typeof devicesTab !== 'undefined' && devicesTab,
     masterFx: plain(state.masterTrack.fx),
+    masterMods: plain(state.masterTrack.modulators), masterLinks: plain(state.masterTrack.modLinks),
     masterEq: plain(masterEq),
     macros: plain(state.macros),
     trackIds: typeof trackIds !== 'undefined' ? trackIds : 0,
@@ -212,6 +213,8 @@
     tracks.forEach((t) => rename(t.fx));
     rename(snap.masterFx);
     state.masterTrack.fx = snap.masterFx || [];
+    state.masterTrack.modulators = snap.masterMods || [];
+    state.masterTrack.modLinks = snap.masterLinks || [];
     Object.assign(masterEq, snap.masterEq || {});
     if (typeof macrosRestored === 'function') macrosRestored(snap.macros);
 

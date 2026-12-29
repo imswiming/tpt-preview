@@ -8,9 +8,19 @@
   let trouble = ''; // why a plugin could not run, for the page to show
   const stereo = (track) => (track.length > 1 ? track : [track[0], track[0]]);
   const band = (type, freq, gain, q, slope = 12) => ({ type, freq, gain, q, slope, on: true, spectral: false });
-  const eqThree = (p) => [band('lowshelf', 200, p.low, 0.71), band('bell', p.midHz, p.mid, 1), band('highshelf', 4000, p.high, 0.71)];
-  const cuts = (p) => [p.lowHz > 20 && band('lowcut', p.lowHz, 0, 0.71, 24),
-    p.highHz < 20000 && band('highcut', p.highHz, 0, 0.71, 24)].filter(Boolean);
+  // A band with the modulator assignments (`p.driven`, see modrack.js) that move it: `keys` says which
+  // of the effect's settings is which of the band's.
+  const drivenBand = (b, p, keys) => {
+    const mods = (p.driven || []).filter((l) => keys[l.key]).map((l) => ({ ...l, key: keys[l.key] }));
+    return mods.length ? { ...b, mods } : b;
+  };
+  const eqThree = (p) => [drivenBand(band('lowshelf', 200, p.low, 0.71), p, { low: 'gain' }),
+    drivenBand(band('bell', p.midHz, p.mid, 1), p, { mid: 'gain', midHz: 'freq' }),
+    drivenBand(band('highshelf', 4000, p.high, 0.71), p, { high: 'gain' })];
+  // (A cut at the end of its range is left out, unless something moves it.)
+  const moves = (p, key) => (p.driven || []).some((l) => l.key === key);
+  const cuts = (p) => [(p.lowHz > 20 || moves(p, 'lowHz')) && drivenBand(band('lowcut', p.lowHz, 0, 0.71, 24), p, { lowHz: 'freq' }),
+    (p.highHz < 20000 || moves(p, 'highHz')) && drivenBand(band('highcut', p.highHz, 0, 0.71, 24), p, { highHz: 'freq' })].filter(Boolean);
   // The fixed bands: in linear phase, one long filter (which takes no account of modulation, as
   // the export doesn't).
   const fixedStages = (fixed, linear) => {
@@ -74,7 +84,7 @@
       name: 'Transient shifter', controls: [['lowMs', 'Lows', -10, 10, 0.1, 0, ' ms'], ['midMs', 'Mids', -10, 10, 0.1, 0, ' ms'],
         ['highMs', 'Highs', -10, 10, 0.1, 0, ' ms']],
       // (The player is given the hit markers along with the settings.)
-      live: (p) => (p.lowMs || p.midMs || p.highMs ? { type: 'shifter', ...p } : []),
+      live: (p) => (p.lowMs || p.midMs || p.highMs || p.driven ? { type: 'shifter', ...p } : []),
       apply: (DSP, t, sr, p, onsets) => DSP.shiftBands(t, sr, onsets, p),
     },
     harmonics: {
@@ -105,10 +115,11 @@
       live: (p) => ({ type: 'fshift', ...p }),
       apply: (DSP, t, sr, p) => DSP.freqShift(t, sr, p),
     },
-    // Runs a VST effect on this computer, through vsthost/vsthost.py. Too slow to run as it plays.
+    // Runs a VST effect on this computer, through vsthost/vsthost.py. Played live where the page can
+    // (see vstlive.js; `vstStreams` tells the background worker so), and worked out first otherwise.
     vst: {
       name: 'VST plugin', controls: [], params: () => ({ id: '', name: '', values: {} }),
-      live: (p) => (p.id ? null : []),
+      live: (p) => (!p.id ? [] : root.VSTLive ? root.VSTLive.live(p) : root.vstStreams ? [] : null),
       apply: (DSP, t, sr, p) => {
         if (!p.id) return t;
         try {
@@ -221,11 +232,27 @@
   // An effect's live stages, each named after the effect (so the player keeps it from one change to
   // the next) and given the effect's modulation curves, which it follows as it plays. Null or
   // undefined when the effect can't be played as it goes.
+  // Effects that take modulator assignments in with their settings (the others that can be moved are
+  // the ones with a `stream`, worked a block at a time).
+  const TAKES_DRIVEN = ['eq', 'filter', 'transient', 'shifter'];
+  // The settings of an effect that modulators can be assigned to: every number of one worked a block
+  // at a time, and these of the others.
+  const MOVABLE = { eq: ['low', 'mid', 'midHz', 'high'], filter: ['lowHz', 'highHz'], shifter: ['lowMs', 'midMs', 'highMs'],
+    transient: ['mix', 'attackDb', 'sustainDb', 'driveDb', 'pitchAmount', 'layerDb', 'layerHz', 'noiseHz'] };
+  const modKeys = (type) => {
+    const def = FX[type];
+    if (!def) return [];
+    if (MOVABLE[type]) return MOVABLE[type];
+    return def.stream ? def.controls.map((c) => c[0]).filter((key) => !(def.choices && def.choices[key])) : [];
+  };
+  const settingsOf = (fx) => (fx.driven && fx.driven.length && TAKES_DRIVEN.includes(fx.type) ? { ...fx.params, driven: fx.driven } : fx.params);
+
   function liveStages(fx, quick) {
-    const stages = FX[fx.type].live && FX[fx.type].live(fx.params, quick);
+    const stages = FX[fx.type].live && FX[fx.type].live(settingsOf(fx), quick);
     if (!stages) return null;
     const curves = (fx.auto || []).filter((a) => a.points.length);
-    const mods = (fx.mods || []).filter((m) => m.on !== false).map((m) => ({ ...m })); // a copy, with the follower's levels
+    const mods = [...(fx.mods || []).filter((m) => m.on !== false).map((m) => ({ ...m })), // a copy, with the follower's levels
+      ...(FX[fx.type].stream ? fx.driven || [] : [])];
     const follow = FX[fx.type].stream ? { ...(curves.length ? { curves } : null), ...(mods.length ? { mods } : null) } : null;
     const named = (s) => ({ ...s, ...(fx.id ? { sid: `${fx.id}.${s.type}${s.n === undefined ? '' : s.n}` } : null) });
     // (The stages the equalizer lays out side by side are named after it too.)
@@ -332,7 +359,9 @@
       }
       const ends = moved(out);
       // Very many passes are more than can be done while playing: those are worked out first.
-      return staged.includes(null) || staged.length > 48 ? null : { type: 'map', nodes: staged, out: ends };
+      // A plugin keeps its own state, so one can't be gone round more than once as it plays.
+      const twice = wires.some((w) => w.back) && nodes.some((n) => n.type === 'vst');
+      return twice || staged.includes(null) || staged.length > 48 ? null : { type: 'map', nodes: staged, out: ends };
     },
     apply: (DSP, t, sr, { nodes: list, wires }, onsets) => {
       const run = (patched) => {
@@ -377,14 +406,17 @@
   // An effect whose settings follow curves over time (see DSP.autoValues): worked through in short
   // blocks, each with the settings the curves give at its middle. Only the effects that can be
   // worked block by block (those with a `stream`) can be modulated.
-  const curved = (fx) => !!(FX[fx.type] && FX[fx.type].stream) && ((!!fx.auto && fx.auto.some((a) => a.points && a.points.length)) || (!!fx.mods && fx.mods.some((m) => m.on !== false)));
+  const curved = (fx) => !!(FX[fx.type] && FX[fx.type].stream) && ((!!fx.auto && fx.auto.some((a) => a.points && a.points.length)) || (!!fx.mods && fx.mods.some((m) => m.on !== false)) || !!(fx.driven && fx.driven.length));
   function applyFx(DSP, fx, input, sr, onsets) {
-    if (!curved(fx)) return FX[fx.type].apply(DSP, input, sr, fx.params, onsets);
-    const stream = FX[fx.type].stream(DSP, sr), [l, r] = stereo(input), n = l.length, BLOCK = 256;
+    if (!curved(fx)) return FX[fx.type].apply(DSP, input, sr, settingsOf(fx), onsets);
+    // Modulators can be quicker than curves: with them, blocks as short as the player's.
+    const stream = FX[fx.type].stream(DSP, sr), [l, r] = stereo(input), n = l.length, BLOCK = fx.driven && fx.driven.length ? 128 : 256;
     const out = [new Float32Array(n), new Float32Array(n)];
     for (let i = 0; i < n; i += BLOCK) {
       const m = Math.min(BLOCK, n - i);
-      const done = stream.process({ ...fx.params, ...DSP.autoValues(fx.auto, i + m / 2), ...DSP.modValues(fx.mods, i + m / 2, sr) }, l.subarray(i, i + m), r.subarray(i, i + m));
+      const set = { ...fx.params, ...DSP.autoValues(fx.auto, i + m / 2) };
+      Object.assign(set, DSP.modValues([...(fx.mods || []), ...(fx.driven || [])], i + m / 2, sr, set));
+      const done = stream.process(set, l.subarray(i, i + m), r.subarray(i, i + m));
       out[0].set(done[0], i);
       out[1].set(done[1], i);
     }
@@ -499,6 +531,7 @@
     function render(job) {
       trouble = '';
       took = [];
+      root.vstStreams = job.vstStreams;
       if (job.resend) { for (const name of Object.keys(sent)) delete sent[name]; sentStems.clear(); }
       for (const [key, track] of job.add) audio.set(key, track);
       for (const key of job.drop) { audio.delete(key); chained.delete(key); }
@@ -784,7 +817,7 @@
     };
   }
 
-  const api = { createEngine, start, FX, applyChain, chainSpan, liveStages, eqStages: liveEq };
+  const api = { createEngine, start, FX, applyChain, chainSpan, liveStages, modKeys, eqStages: liveEq };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Engine = api;
 })(this);

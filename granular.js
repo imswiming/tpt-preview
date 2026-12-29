@@ -77,7 +77,10 @@
   // after another. `next()` gives the note's next grain (or null when there are no more), and
   // `draw()` adds the part of a grain that lies between samples `a` and `b` of the song into `left`
   // and `right`, whose first element is sample `origin`.
-  function grainer(sound, sr, length) {
+  // `links` are the modulator assignments by setting (see midi.js): a grain takes the settings as
+  // the modulators have them when it starts; the volume is followed through the note.
+  function grainer(sound, sr, length, links = null) {
+    const DSP = links && (root.DSP || require('./dsp.js'));
     const s = { ...DEFAULTS, ...sound };
     const { data } = s, len = data.length, seconds = len / s.sr;
     const shape = envelope(s.shape), size = Math.max(2, Math.round(s.size * sr)), every = 1 / s.density;
@@ -86,10 +89,30 @@
     const gain = (0.6 * 10 ** (s.gainDb / 20)) / Math.sqrt(Math.max(1, s.size * s.density));
     const speed = s.freeze ? 0 : s.speed;
     function note({ at, held, pitch, seed }) {
-      const rand = random(seed), end = Math.min(length, at + held + fall);
+      const rand = random(seed), timing = { start: at, held };
+      // The attack and release as this note takes them.
+      const taken = (key, base) => {
+        const link = links && links[key];
+        if (!link) return base;
+        const on = link.parts.reduce((v, p) => v + p.depth * DSP.sourceValue(p.src, at + (p.src.type === 'env' ? Math.min(held, Math.round((p.src.a + p.src.h) * sr)) : 0), sr, timing), 0);
+        return DSP.back(link, Math.min(1, Math.max(0, DSP.along(link, Math.min(link.hi, Math.max(link.lo, base))) + on)));
+      };
+      const up = Math.max(1, taken('attack', s.attack) * sr), down = Math.max(1, Math.round(taken('release', s.release) * sr));
+      const end = Math.min(length, at + held + down);
+      const level = links && links.level;
+      // Worked out every 32 samples of the note.
+      let kept = -1, gain0 = 1;
+      const loud = level && ((j) => {
+        const q = j >> 5;
+        if (q !== kept) {
+          kept = q;
+          gain0 = level.parts.reduce((g, p) => { const u = DSP.sourceValue(p.src, at + 32 * q + 16, sr, timing); return g * Math.max(0, p.depth >= 0 ? 1 + p.depth * (u - 1) : 1 + p.depth * u); }, 1);
+        }
+        return gain0;
+      });
       let k = 0;
       return {
-        at, held, end,
+        at, held, end, up, down, loud,
         next() {
           // Always the same five numbers for a grain, so that turning one control leaves the rest alone.
           const when = rand(), where = rand() * 2 - 1, tune = rand() * 2 - 1, side = rand() * 2 - 1, back = rand();
@@ -97,31 +120,40 @@
           k++;
           const from = at + Math.round(t * sr);
           if (from >= end) return null;
-          const rate = (s.sr / sr) * 2 ** ((pitch - s.root + tune * s.pitchSpread) / 12);
+          // The settings as the modulators have them now.
+          let g = s, bend = 0;
+          if (links) {
+            g = { ...s };
+            for (const key of ['position', 'spray', 'pitchSpread', 'stereo', 'reverse', 'speed']) if (links[key]) g[key] = DSP.linkValue(links[key], s[key], from, sr, timing);
+            if (links.pitch) bend = links.pitch.parts.reduce((v, p) => v + p.depth * DSP.sourceValue(p.src, from, sr, timing), 0);
+          }
+          const rate = (s.sr / sr) * 2 ** ((pitch - s.root + bend + tune * g.pitchSpread) / 12);
           const span = (size - 1) * rate;
           // The middle of the grain: the position, moved on by the scan and looped.
-          const centre = speed ? place(s.position * seconds + speed * t, s, seconds) : s.position * seconds;
-          const middle = (centre + where * s.spray) * s.sr;
+          const scan = s.freeze ? 0 : g.speed;
+          const centre = scan ? place(g.position * seconds + scan * t, g, seconds) : g.position * seconds;
+          const middle = (centre + where * g.spray) * s.sr;
           const start = Math.max(0, Math.min(len - 1 - span, middle - span / 2));
-          const angle = ((side * s.stereo + 1) * Math.PI) / 4;
-          const both = s.stereo > 0;
-          return { from, rate, start, reversed: back < s.reverse, l: gain * (both ? Math.SQRT2 * Math.cos(angle) : 1), r: gain * Math.SQRT2 * Math.sin(angle) };
+          const angle = ((side * g.stereo + 1) * Math.PI) / 4;
+          const both = g.stereo > 0;
+          return { from, rate, start, reversed: back < g.reverse, l: gain * (both ? Math.SQRT2 * Math.cos(angle) : 1), r: gain * Math.SQRT2 * Math.sin(angle) };
         },
       };
     }
-    function draw({ at, held, end }, { from, rate, start, reversed, l, r }, left, right, origin, a, b) {
+    function draw({ at, held, end, up, down, loud }, { from, rate, start, reversed, l, r }, left, right, origin, a, b) {
       const last = Math.min(size, end - from, b - from);
       for (let i = Math.max(0, a - from); i < last; i++) {
         let p = start + (reversed ? size - 1 - i : i) * rate;
         if (p >= len - 1) p %= len - 1; // a grain longer than the recording
         const n = p | 0, f = p - n, j = from + i - at;
-        const env = Math.min(1, (j < held ? j : held) / rise) * (j < held ? 1 : 1 - (j - held) / fall);
-        const v = (data[n] * (1 - f) + data[n + 1] * f) * shape[((i * 1023) / (size - 1)) | 0] * env;
+        const env = Math.min(1, (j < held ? j : held) / up) * (j < held ? 1 : 1 - (j - held) / down);
+        let v = (data[n] * (1 - f) + data[n + 1] * f) * shape[((i * 1023) / (size - 1)) | 0] * env;
+        if (loud) v *= loud(j);
         left[from - origin + i] += l * v;
         if (right) right[from - origin + i] += r * v;
       }
     }
-    return { note, draw, size, fall, stereo: s.stereo > 0, silent: len < 2 };
+    return { note, draw, size, fall, stereo: s.stereo > 0 || !!(links && links.stereo), silent: len < 2 };
   }
 
   // The notes, as grains want them.
@@ -135,9 +167,9 @@
 
   // Makes the audio a grain at a time, pausing after each, so that a long one can be spread out.
   // Returns the channels: one, or two when the grains are spread across the sides.
-  function* work(notes, sound, sr, bpm, offsetS, length) {
+  function* work(notes, sound, sr, bpm, offsetS, length, links) {
     // Taken now: the settings and notes may change while this is paused.
-    const grains = grainer(sound, sr, length), list = listed(notes, sr, bpm, offsetS);
+    const grains = grainer(sound, sr, length, links), list = listed(notes, sr, bpm, offsetS);
     const channels = Array.from({ length: grains.stereo ? 2 : 1 }, () => new Float32Array(length));
     const [left, right] = channels;
     if (grains.silent) return channels;
@@ -153,11 +185,12 @@
 
   // The same grains as voices for the live player (see midi.js): each note keeps the grains that are
   // sounding and makes the next as their time comes.
-  function voices(notes, sound, sr, bpm, offsetS, length) {
-    const grains = grainer(sound, sr, length);
+  function voices(notes, sound, sr, bpm, offsetS, length, links) {
+    const grains = grainer(sound, sr, length, links);
     if (grains.silent) return [];
     return listed(notes, sr, bpm, offsetS).map((n) => {
-      const to = Math.min(length, n.at + n.held + grains.fall);
+      // (A modulated release may be longer: up to the longest it can be set.)
+      const to = Math.min(length, n.at + n.held + (links && links.release ? Math.round(links.release.hi * sr) : grains.fall));
       let note = null, coming = null, sounding = [], done = -1;
       return {
         at: n.at, from: n.at, to,

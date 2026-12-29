@@ -1025,6 +1025,9 @@
         };
     }
 
+    // A plugin, played by the VST helper (see vstlive.js).
+    STAGES.vst = (pull, at, loop, { sid, latency }) => root.VSTLive.stage(pull, { slot: sid.split('.')[0], latency }); // sid: "device.vst#1"
+
     // An instrument track: its notes, played as they come.
     STAGES.inst = (pull, at, loop) => {
       const line = voices(Midi, sr, tracks, at, loop);
@@ -1065,6 +1068,7 @@
         ? { past: Math.ceil(((band.tail || 120) / 1000) * sr), ahead: Math.ceil(0.03 * sr) }
         : { past: 1 << 14, ahead: 0 }),
       shifter: (p) => DSP.shiftRun(sr, p),
+      vst: (p) => ({ past: 0, ahead: p.latency + root.VSTLive.margin }),
       linear: () => ({ past: DSP.LINEAR.HALF, ahead: DSP.LINEAR.HALF + PART }),
       bands: ({ hz }) => ({ past: DSP.bandSpan(sr, hz) + 1, ahead: DSP.bandSpan(sr, hz) + PART }),
     };
@@ -1094,7 +1098,7 @@
           nth[fx.type] = (nth[fx.type] || 0) + 1;
           // (A crossover moved far enough to need a filter of another length is another stage.)
           const size = fx.type === 'echo' ? `:${fx.ms}` : fx.type === 'bands' ? `:${DSP.bandSpan(sr, fx.hz)}`
-            : fx.type === 'spectralEq' && noisy(fx.bands) ? ':noise' : '';
+            : fx.type === 'spectralEq' && noisy(fx.bands) ? ':noise' : fx.type === 'vst' ? `:${fx.plugin}:${fx.latency}` : '';
           const name = `${prefix}/${fx.sid || `${fx.type}#${nth[fx.type]}`}${size}`;
           end = [{ key: add(name, fx.type, end, { settings: fx }), gain: 1 }];
         }
@@ -1246,6 +1250,12 @@
       return out;
     }
 
+    // Settings at one moment, with their curves and then their modulators applied.
+    const drivenAt = (base, at) => {
+      const set = base.curves ? { ...base, ...DSP.autoValues(base.curves, at) } : { ...base };
+      return base.mods ? Object.assign(set, DSP.modValues(base.mods, at, sr, set)) : set;
+    };
+
     // A stage whose settings follow curves is given the settings for each block as it goes.
     const curved = (stage, at) => {
       let base = null, pos = at, moved = false;
@@ -1260,8 +1270,8 @@
         pull(n) {
           if (follows()) {
             const middle = pos + n / 2;
-            stage.set(base.bands ? { ...base, bands: base.bands.map((b) => (b.mods ? { ...b, ...DSP.modValues(b.mods, middle, sr) } : b)) }
-              : { ...base, ...(base.curves ? DSP.autoValues(base.curves, middle) : null), ...(base.mods ? DSP.modValues(base.mods, middle, sr) : null) }, moved);
+            stage.set(base.bands ? { ...base, bands: base.bands.map((b) => (b.mods ? { ...b, ...DSP.modValues(b.mods, middle, sr, b) } : b)) }
+              : drivenAt(base, middle), moved);
             moved = false;
           }
           pos += n;
@@ -1475,6 +1485,7 @@
         });
         this.port.onmessage = ({ data }) => {
           for (const [key, track] of data.add || []) player.add(key, track);
+          if (data.vst) root.VSTLive.link(data.vst);
           if (data.rings) this.pool.connect(data.rings, data.bell);
           if (data.pause) { this.paused = true; player.flush(); }
           if (data.tape) player.tape(data.tape);
@@ -1513,7 +1524,7 @@
   async function load(context, DSP) {
     try {
       // The instruments go with it: each module's own source, the ones it leans on first.
-      const modules = [DSP, root.Synth, root.Granular, root.Spectral, root.Midi, root.Tape, root.Pool].filter((m) => m && m.source);
+      const modules = [DSP, root.Synth, root.Granular, root.Spectral, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source);
       const code = `${modules.map((m) => `(${m.source})(globalThis);`).join('\n')}\n(${liveModule})(globalThis);`;
       // A blob address is refused to a page opened from a file; a data address isn't.
       for (const address of [() => URL.createObjectURL(new Blob([code], { type: 'text/javascript' })),
@@ -1533,7 +1544,7 @@
   }
 
   // Everything a worker needs to play tracks as the audio thread does.
-  const workerSource = () => [root.DSP, root.Synth, root.Granular, root.Spectral, root.Midi, root.Tape, root.Pool].filter((m) => m && m.source)
+  const workerSource = () => [root.DSP, root.Synth, root.Granular, root.Spectral, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source)
     .map((m) => `(${m.source})(globalThis);`).join('\n') + `\n(${liveModule})(globalThis);`;
 
   // A worker that records tracks in the background (see Tape.renderer). It needs no shared memory,

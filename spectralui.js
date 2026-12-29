@@ -114,7 +114,9 @@ function spectralControls(track) {
     const output = make('output', { textContent: show(sound[key]) });
     input.oninput = () => { sound[key] = Number(input.value); output.textContent = show(sound[key]); if (during) during(); instrumentMoved(track, during ? undefined : sound.root); };
     input.onchange = () => { settle(); audition(track, sound.root); };
-    return make('label', {}, label, input, output);
+    const made = make('label', {}, label, input, output);
+    made.dataset.mod = key;
+    return made;
   };
   const slot = row('position', 'Position', 0, 1, 0.001, percent, () => { drawStages(canvas, sound); hearStage(sound); });
   [marker, readout] = slot.children;

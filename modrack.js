@@ -1,0 +1,767 @@
+// Modulators: envelopes, LFOs and volume followers that belong to a track (or the master) and can be
+// assigned to settings of its instrument and effects, each assignment with its own depth.
+//
+//   holder.modulators  [{ id, type: 'env' | 'lfo' | 'follow', ...settings }]
+//   holder.modLinks    [{ id, mod (a modulator's id), where: 'inst' | 'fx', fx (an effect's id), key, depth }]
+//
+// The page compiles them into plain data (see "modulators" in dsp.js): an effect gets `fx.driven`, an
+// instrument gets the list returned by ModRack.drive(track). The player, the workers and the export
+// all work from that, so they agree. A track with no assignments is given nothing at all.
+//
+// The same panel (ModRack.panel) sits in every device that has something to modulate; a tab's handle
+// is dragged onto a knob, or the knob is right-clicked, or "Assign to" picks it from a list.
+//
+// Shares app.js's and tracks.js's state.
+'use strict';
+
+const ModRack = (() => {
+  const MOST = 3; // of each type, on one track
+  const TYPES = { env: { name: 'ENV', title: 'Envelope', colour: '#4cc2ff' }, lfo: { name: 'LFO', title: 'LFO', colour: '#7ee28a' }, follow: { name: 'FOL', title: 'Volume follower', colour: '#b08cff' } };
+  const DEFAULTS = {
+    env: () => ({ a: 5, h: 0, d: 400, s: 0.5, r: 300, ca: -0.35, cd: -0.6, cr: -0.6, trigger: 'auto', sens: 0.5, gate: 120 }),
+    lfo: () => ({ shape: 0, points: null, rateHz: 2, beats: 1, beatsCustom: 1, phase: 0, retrig: 'off', sens: 0.5 }),
+    follow: () => ({ source: 'self', attack: 10, release: 150, gain: 0 }),
+  };
+  // The shapes offered, as points [x, y, bend] that can then be dragged about.
+  const SHAPES = {
+    Triangle: [[0, 0, 0], [0.5, 1, 0]], 'Saw up': [[0, 0, 0], [0.9999, 1, 0]], 'Saw down': [[0, 1, 0], [0.9999, 0, 0]],
+    Square: [[0, 1, 0], [0.4999, 1, 0], [0.5, 0, 0], [0.9999, 0, 0]], Ramp: [[0, 0, 0.6], [0.9999, 1, 0]], Pulse: [[0, 1, -0.6], [0.5, 0, 0]],
+  };
+
+  const list = (holder) => holder.modulators || [];
+  const links = (holder) => holder.modLinks || [];
+  const holders = () => [...state.tracks, state.masterTrack].filter(Boolean);
+  const nameOf = (holder, m) => `${TYPES[m.type].name} ${list(holder).filter((x) => x.type === m.type).indexOf(m) + 1}`;
+  const fresh = (all) => 1 + Math.max(0, ...all.map((x) => x.id || 0));
+
+  // ------------------------------------------------------------------ targets
+  // What of an effect can be moved: [key, label, lo, hi, step, start, unit] rows of its controls.
+  const fxTargets = (fx) => Engine.modKeys(fx.type).map((key) => {
+    const [, label, lo, hi, step, start, unit] = Engine.FX[fx.type].controls.find((c) => c[0] === key);
+    return { key, label, lo, hi, step, unit, log: lo > 0 && hi / lo >= 50, base: () => fx.params[key] ?? start };
+  });
+  const instTargets = (track) => (track && track.midi ? Midi.targets(track.instrument, soundOf(track)) : []).map((t) => ({ ...t, base: () => baseOf(track, t.key) }));
+  // The setting's own value, where the instrument has one.
+  function baseOf(track, key) {
+    const sound = soundOf(track) || {};
+    if (key === 'pitch') return 0;
+    if (key === 'level') return 1;
+    if (track.instrument === 'Drum synth') {
+      const [kind, a, b] = key.split(':'), voice = sound.voice;
+      const owner = kind === 'whole' ? voice : voice && voice.blocks.find((x) => x.uid === a);
+      const k = kind === 'whole' ? a : b;
+      if (owner && owner[k] !== undefined) return owner[k];
+      return k === 'stretch' ? 1 : k === 'transientMs' ? 12 : 0;
+    }
+    if (sound[key] !== undefined) return sound[key];
+    const preset = Synth.PRESETS[track.instrument];
+    if (preset && preset[key] !== undefined) return preset[key];
+    return { position: 0, speed: 1, attack: 0.005, release: 0.05 }[key] ?? 0;
+  }
+
+  // ------------------------------------------------------------------ loops
+  // A follower that moves an instrument changes what that track sounds like, and so what another
+  // follower hears of it. A link that would close a circle (A follows B follows A, or a track
+  // following itself) is left out. (A follower moving an effect can't loop: followers hear a
+  // track before its effects.)
+  const sourceOf = (holder, m) => (m.source === 'self' || m.source === undefined ? holder : state.tracks.find((t) => t.id === m.source));
+  function wiring() {
+    const after = new Map(), blocked = new Set();
+    const reaches = (from, to, seen = new Set()) => from === to || (!seen.has(from) && !!seen.add(from) && (after.get(from) || []).some((n) => reaches(n, to, seen)));
+    for (const holder of state.tracks) {
+      for (const link of links(holder)) {
+        const m = link.where === 'inst' && list(holder).find((x) => x.id === link.mod);
+        const from = m && m.type === 'follow' && sourceOf(holder, m);
+        if (!from) continue;
+        if (reaches(from, holder)) { blocked.add(link); continue; }
+        (after.get(holder) || after.set(holder, []).get(holder)).push(from);
+      }
+    }
+    return { blocked, reaches };
+  }
+
+  // ----------------------------------------------------------------- compiling
+  // Each compiled modulator is kept, and the same one handed out, until what it is made from
+  // changes: the player, the workers and the recordings (tape.js) tell a change by that.
+  const made = new Map(); // holder, modulator and trigger -> { key, audio, src }
+  const hitsKept = new WeakMap(); // recording -> sensitivity -> its hits
+
+  function hitsIn(audio, sens) {
+    let kept = hitsKept.get(audio);
+    if (!kept) hitsKept.set(audio, (kept = new Map()));
+    if (!kept.has(sens)) kept.set(sens, DSP.detectOnsets(DSP.mono(audio), state.sr, { sensitivity: sens }));
+    return kept.get(sens);
+  }
+
+  // [on, off, on, off...] in samples of the song, for a trigger of 'notes' or 'hits'.
+  function triggers(holder, how, m) {
+    const sr = state.sr;
+    if (how === 'notes') {
+      const beat = beatSamples(), start = grid().offset * sr;
+      const spans = (holder.notes || []).map((n) => { const on = Math.max(0, Math.round(start + n.start * beat)); return [on, on + Math.round(n.length * beat)]; }).sort((a, b) => a[0] - b[0]);
+      return Float64Array.from(spans.flat());
+    }
+    // The hits in the track's own sound (before its effects); for the master, the song's hit markers.
+    const audio = holder.audio, shift = holder.offset || 0;
+    const hits = audio ? hitsIn(audio, m.sens ?? 0.5) : state.onsets || [];
+    const gate = Math.round(((m.gate ?? 120) / 1000) * sr);
+    return Float64Array.from(hits.flatMap((o) => [o + shift, o + shift + gate]));
+  }
+  const triggerKind = (holder, m) => (m.type === 'env' ? (m.trigger === 'auto' || !m.trigger ? (holder.midi ? 'notes' : 'hits') : m.trigger)
+    : m.type === 'lfo' && m.retrig && m.retrig !== 'off' ? m.retrig : null);
+
+  function compileSource(holder, m) {
+    const bpm = grid().bpm, sr = state.sr;
+    const how = triggerKind(holder, m);
+    let audio = null, key;
+    if (m.type === 'follow') {
+      const from = sourceOf(holder, m);
+      audio = from && from.audio;
+      key = JSON.stringify([from && from.id, from && from.offset, length(), m.attack, m.release, m.gain, sr]);
+    } else {
+      if (how === 'hits') audio = holder.audio || state.onsets;
+      key = JSON.stringify([m, how, sr, m.type === 'lfo' ? bpm : 0,
+        how === 'notes' ? [(holder.notes || []).map((n) => [n.start, n.length]), bpm, grid().offset] : how === 'hits' ? [holder.offset] : 0]);
+    }
+    const name = `${holder.id ?? 'master'}/${m.id}`;
+    const kept = made.get(name);
+    if (kept && kept.key === key && kept.audio === audio) return kept.src;
+    let src;
+    if (m.type === 'follow') {
+      const from = sourceOf(holder, m);
+      const levels = audio ? DSP.envelopeLevels(audio, sr, from.offset || 0, length(), { floorDb: -48 - m.gain, ceilDb: -6 - m.gain, attack: m.attack, release: m.release }) : new Float32Array(0);
+      src = { type: 'follow', levels };
+    } else if (m.type === 'env') {
+      src = { type: 'env', a: m.a / 1000, h: m.h / 1000, d: m.d / 1000, s: m.s, r: m.r / 1000, ca: m.ca, cd: m.cd, cr: m.cr, trig: triggers(holder, how, m) };
+    } else {
+      src = {
+        type: 'lfo', shape: m.shape, points: m.points && m.points.map((p) => p.slice()).sort((a, b) => a[0] - b[0]),
+        rateHz: m.rateHz, beats: m.beats, beatsCustom: m.beatsCustom, bpm, phase: m.phase, trig: how ? triggers(holder, how, m) : null,
+      };
+    }
+    made.set(name, { key, audio, src });
+    return src;
+  }
+
+  // The compiled assignments to one destination, one entry for each setting.
+  function compiled(holder, wanted, targets, blocked, byNote = false) {
+    const out = new Map();
+    for (const link of wanted) {
+      const m = list(holder).find((x) => x.id === link.mod), target = targets.find((t) => t.key === link.key);
+      if (!m || m.on === false || !target || !link.depth || blocked.has(link)) continue;
+      let entry = out.get(link.key);
+      if (!entry) {
+        const base = target.base();
+        out.set(link.key, (entry = { key: link.key, kind: 'link', lo: target.lo, hi: target.hi, log: target.log, base, min: base, max: base, parts: [] }));
+      }
+      let src = compileSource(holder, m);
+      // An instrument times its modulators from each note, so has no use for the list of them (and a
+      // note moved would otherwise look like a change to every note).
+      if (byNote && src.trig) src = { ...src, trig: [] };
+      entry.parts.push({ depth: link.depth, src });
+      // How far it can reach, for what has to allow for the extremes (echo tails, hit shifts).
+      const at = DSP.along(entry, Math.min(entry.hi, Math.max(entry.lo, entry.base)));
+      const up = entry.parts.reduce((v, p) => v + Math.max(0, p.depth), 0), down = entry.parts.reduce((v, p) => v + Math.min(0, p.depth), 0);
+      entry.min = DSP.back(entry, Math.max(0, at + down));
+      entry.max = DSP.back(entry, Math.min(1, at + up));
+    }
+    // (Pitch and volume have depths of their own kind, not shares of a range.)
+    return [...out.values()];
+  }
+
+  // The assignments to a track's instrument, or undefined.
+  function drive(track, wired = null) {
+    if (!links(track).some((l) => l.where === 'inst')) return undefined;
+    const made = compiled(track, links(track).filter((l) => l.where === 'inst'), instTargets(track), (wired || wiring()).blocked, true);
+    return made.length ? made : undefined;
+  }
+
+  // Sets every effect's `driven` to what is assigned to it now.
+  function compile() {
+    if (!state.sr) return;
+    let wired = null;
+    for (const holder of holders()) {
+      for (const fx of holder.fx || []) {
+        const wanted = links(holder).filter((l) => l.where === 'fx' && l.fx === fx.id);
+        const made = wanted.length && Engine.modKeys(fx.type).length ? compiled(holder, wanted, fxTargets(fx), (wired = wired || wiring()).blocked) : [];
+        if (made.length) fx.driven = made;
+        else if (fx.driven) delete fx.driven;
+      }
+    }
+  }
+
+  // ------------------------------------------- instrument tracks worked out again
+  // A track's sound is worked out from its notes. What it was worked out with is noted, and when a
+  // modulator it uses changes (or what a follower hears does) it is worked out again.
+  const rendered = new WeakMap(); // track -> the drive it was worked out with, as text
+  const serials = new WeakMap();
+  let serial = 0;
+  const serialOf = (v) => { if (!serials.has(v)) serials.set(v, ++serial); return serials.get(v); };
+  const textOf = (d) => (d ? JSON.stringify(d, (k, v) => (ArrayBuffer.isView(v) ? `~${serialOf(v)}` : v)) : '');
+  const note = (track, d) => rendered.set(track, textOf(d));
+  function refresh() {
+    if (!state.sr) return;
+    // (A source before its follower: one pass for each track at most, as there are no circles.)
+    for (let pass = 0; pass < state.tracks.length; pass++) {
+      let again = false;
+      for (const track of state.tracks) {
+        if (!track.midi || track.waiting) continue;
+        const now = textOf(drive(track));
+        if (now === (rendered.get(track) || '')) continue;
+        renderMidi(track);
+        again = true;
+      }
+      if (!again) break;
+    }
+  }
+
+  // ------------------------------------------------------------------ changing
+  // After a change to a track's modulators or assignments. `final`: the drag or choice is over.
+  function changed(holder, final = true) {
+    compile();
+    const inst = holder.midi && (links(holder).some((l) => l.where === 'inst') || rendered.get(holder));
+    if (inst && !final) instrumentMoved(holder);
+    else if (inst) Instruments.moved(holder);
+    if (final) refresh();
+    audioChanged();
+    if (final) { drawRoll(); draw(); }
+  }
+
+  function add(holder, type) {
+    if (list(holder).filter((m) => m.type === type).length >= MOST) return null;
+    const m = { id: fresh(list(holder)), type, ...DEFAULTS[type]() };
+    // A follower listens to another track where there is one.
+    if (type === 'follow') m.source = (state.tracks.find((t) => t !== holder) || {}).id ?? 'self';
+    holder.modulators = [...list(holder), m];
+    ui(holder).tab = m.id;
+    return m;
+  }
+  function remove(holder, m) {
+    holder.modulators = list(holder).filter((x) => x !== m);
+    holder.modLinks = links(holder).filter((l) => l.mod !== m.id);
+    changed(holder);
+    showChain();
+  }
+
+  // Assigns a modulator to a setting. `target`: { where, fx, key, lo, hi, log, base() }.
+  function assign(holder, m, target) {
+    const fx = target.where === 'fx' ? target.fx : null;
+    if (fx) fx.id = fx.id || newId();
+    const { key } = target;
+    if (links(holder).some((l) => l.mod === m.id && l.where === target.where && l.key === key && (!fx || l.fx === fx.id))) {
+      status(`${nameOf(holder, m)} is already on ${target.label}.`);
+      return;
+    }
+    if (target.where === 'inst' && m.type === 'follow') {
+      const from = sourceOf(holder, m);
+      if (from && wiring().reaches(from, holder)) {
+        status(from === holder ? 'A track cannot follow its own volume into its instrument: it would loop.' : `That would loop: ${from.name} already follows this track.`);
+        return;
+      }
+    }
+    let depth = 0.5;
+    if (key === 'pitch') depth = 12;
+    else if (key === 'level') depth = 1;
+    else {
+      const base = target.base(), at = DSP.along(target, Math.min(target.hi, Math.max(target.lo, base)));
+      if (at > 0.6) depth = -0.5;
+    }
+    holder.modLinks = [...links(holder), { id: fresh(links(holder)), mod: m.id, where: target.where, ...(fx ? { fx: fx.id } : null), key, depth }];
+    ui(holder).tab = m.id;
+    changed(holder);
+    showChain();
+    status(`${nameOf(holder, m)} now moves ${target.label}.`);
+  }
+  function unassign(holder, link) {
+    holder.modLinks = links(holder).filter((l) => l !== link);
+    changed(holder);
+    showChain();
+  }
+
+  // -------------------------------------------------------------------- the UI
+  const uiOf = new WeakMap(); // holder -> { open: Set of device names, tab }
+  const ui = (holder) => { if (!uiOf.has(holder)) uiOf.set(holder, { open: new Set(), tab: null }); return uiOf.get(holder); };
+  const pictures = new Set(); // { canvas, paint(live) }
+  const rows = new Set(); // control rows that can take a modulator
+
+  // A control that modulators can be assigned to. `target`: { holder, where, fx, key, label, lo, hi, log, base() }.
+  function target(row, spec) {
+    row.classList.add('modTarget');
+    row.modt = spec;
+    rows.add(row);
+    const before = row.oncontextmenu;
+    row.oncontextmenu = (event) => {
+      event.preventDefault();
+      menu(event, spec, before && (() => before.call(row, event)));
+    };
+    return row;
+  }
+
+  let box = null;
+  function closeMenu() { if (box) { box.remove(); box = null; } }
+  document.addEventListener('pointerdown', (e) => { if (box && !box.contains(e.target)) closeMenu(); }, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
+
+  // The menu on right-clicking (or holding) a control. `older` opens the effect's own LFO menu.
+  function menu(event, spec, older) {
+    closeMenu();
+    const { holder, key } = spec;
+    const item = (text, run, colour) => { const b = make('button', { textContent: text, onclick: () => { closeMenu(); run(); } }); if (colour) b.style.color = colour; return b; };
+    const items = list(holder).map((m) => item(`Modulate with ${nameOf(holder, m)}`, () => assign(holder, m, spec), TYPES[m.type].colour));
+    for (const [type, info] of Object.entries(TYPES)) {
+      if (list(holder).filter((m) => m.type === type).length < MOST) items.push(item(`New ${info.title.toLowerCase()} on this`, () => { const m = add(holder, type); ui(holder).open.add(spec.device); if (m) assign(holder, m, spec); }));
+    }
+    for (const link of links(holder).filter((l) => l.where === spec.where && l.key === key && (spec.where !== 'fx' || l.fx === spec.fx.id))) {
+      const m = list(holder).find((x) => x.id === link.mod);
+      if (m) items.push(item(`Remove ${nameOf(holder, m)}`, () => unassign(holder, link)));
+    }
+    if (older) items.push(item('This effect’s own LFO or follower (from and to)…', older));
+    box = make('div', { className: 'modMenu' }, ...items);
+    Object.assign(box.style, { left: `${Math.min(event.clientX, innerWidth - 270)}px`, top: `${Math.min(event.clientY, innerHeight - 30 * items.length - 12)}px` });
+    document.body.append(box);
+    box.querySelector('button')?.focus();
+  }
+
+  // Dragging a modulator's handle onto a control.
+  function dragFrom(handle, holder, m) {
+    handle.onpointerdown = (down) => {
+      down.preventDefault();
+      down.stopPropagation();
+      const ghost = make('div', { className: 'modGhost', textContent: `✥ ${nameOf(holder, m)}` });
+      ghost.style.borderColor = TYPES[m.type].colour;
+      document.body.append(ghost);
+      let over = null, pointer = null;
+      // A device is often taller than the dock: held near its top or bottom, it scrolls along.
+      const scroller = setInterval(() => {
+        const body = pointer && handle.closest('.device')?.querySelector(':scope > .body');
+        if (!body) return;
+        const b = body.getBoundingClientRect(), near = 28;
+        if (pointer.clientX < b.left || pointer.clientX > b.right) return;
+        const step = pointer.clientY < b.top + near ? -14 : pointer.clientY > b.bottom - near ? 14 : 0;
+        if (step) { body.scrollTop += step; move(pointer); }
+      }, 40);
+      const at = (e) => {
+        const row = document.elementFromPoint(e.clientX, e.clientY)?.closest('.modTarget');
+        return row && row.modt && row.modt.holder === holder ? row : null;
+      };
+      const move = (e) => {
+        pointer = e;
+        ghost.style.left = `${e.clientX + 10}px`;
+        ghost.style.top = `${e.clientY + 6}px`;
+        const row = at(e);
+        if (row !== over) { over?.classList.remove('modOver'); row?.classList.add('modOver'); over = row; }
+      };
+      const end = (e) => {
+        clearInterval(scroller);
+        removeEventListener('pointermove', move);
+        removeEventListener('pointerup', end);
+        removeEventListener('pointercancel', end);
+        ghost.remove();
+        over?.classList.remove('modOver');
+        const row = e.type === 'pointerup' && at(e);
+        if (row) assign(holder, m, row.modt);
+      };
+      move(down);
+      addEventListener('pointermove', move);
+      addEventListener('pointerup', end);
+      addEventListener('pointercancel', end);
+    };
+  }
+
+  // A canvas drawn at the screen's resolution.
+  function surface(className, title) {
+    const canvas = make('canvas', { className, title });
+    const picture = { canvas, paint: () => {} };
+    pictures.add(picture);
+    return picture;
+  }
+
+  function knob(holder, m, key, label, min, max, step, show) {
+    const input = make('input', { type: 'range', min, max, step, value: m[key] });
+    const out = make('output', { textContent: show(m[key]) });
+    input.oninput = () => { m[key] = Number(input.value); out.textContent = show(m[key]); changed(holder, false); };
+    input.onchange = () => changed(holder, true);
+    return { el: make('label', { className: 'modKnob' }, out, input, make('span', { textContent: label })), set() { input.value = m[key]; out.textContent = show(m[key]); } };
+  }
+  const time = (v) => (v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${Math.round(v)} ms`);
+  const pick = (holder, m, key, entries, after) => {
+    const select = make('select');
+    for (const [v, text] of entries) select.add(new Option(text, v));
+    select.value = m[key];
+    select.onchange = () => { m[key] = isNaN(Number(select.value)) ? select.value : Number(select.value); changed(holder); after?.(); };
+    return select;
+  };
+
+  // ------------------------------------------------------------ the envelope
+  function envelopeEditor(holder, m) {
+    const view = surface('modGraph', 'Drag the dots for attack, hold, decay and sustain, and release. Drag a ring on a slope to bend it; double-click it to straighten.');
+    const { canvas } = view;
+    const knobs = [
+      knob(holder, m, 'a', 'ATTACK', 0, 10000, 1, time), knob(holder, m, 'h', 'HOLD', 0, 10000, 1, time), knob(holder, m, 'd', 'DECAY', 1, 10000, 1, time),
+      knob(holder, m, 's', 'SUSTAIN', 0, 1, 0.001, (v) => `${(v * 100).toFixed(1)}%`), knob(holder, m, 'r', 'RELEASE', 1, 10000, 1, time),
+    ];
+    let span = 0, held = null; // seconds across, kept still while dragging
+    const total = () => (m.a + m.h + m.d + m.r) / 1000;
+    const geometry = () => {
+      const w = canvas.clientWidth, h = canvas.clientHeight, pad = 7, seconds = held || Math.max(0.5, total() * 1.12);
+      return { w, h, seconds, X: (s) => pad + (s / seconds) * (w - 2 * pad), Y: (v) => pad + (1 - v) * (h - 2 * pad - 10), S: (x) => ((x - pad) / (w - 2 * pad)) * seconds, V: (y) => 1 - (y - pad) / (h - 2 * pad - 10) };
+    };
+    const a = () => m.a / 1000, h = () => (m.a + m.h) / 1000, d = () => (m.a + m.h + m.d) / 1000, r = () => total();
+    // The points that can be taken hold of: [x, y] in pixels, and what dragging each does.
+    const handles = () => {
+      const g = geometry(), mid = (from, to, v0, v1, c) => [g.X((from + to) / 2), g.Y(v0 + (v1 - v0) * DSP.bendAt(0.5, c))];
+      return [
+        { at: [g.X(a()), g.Y(1)], move: (s) => { m.a = clamp(s * 1000, 0, 10000); } },
+        { at: [g.X(h()), g.Y(1)], move: (s) => { m.h = clamp((s - a()) * 1000, 0, 10000); } },
+        { at: [g.X(d()), g.Y(m.s)], move: (s, v) => { m.d = clamp((s - h()) * 1000, 1, 10000); m.s = Math.round(clamp(v, 0, 1) * 1000) / 1000; } },
+        { at: [g.X(r()), g.Y(0)], move: (s) => { m.r = clamp((s - d()) * 1000, 1, 10000); } },
+        { at: mid(0, a(), 0, 1, m.ca), bend: 'ca', dir: -1 },
+        { at: mid(h(), d(), 1, m.s, m.cd), bend: 'cd', dir: 1 },
+        { at: mid(d(), r(), m.s, 0, m.cr), bend: 'cr', dir: 1 },
+      ];
+    };
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    view.paint = () => {
+      if (!canvas.clientWidth) return;
+      const { g, ratio } = fit(canvas);
+      g.setTransform(ratio, 0, 0, ratio, 0, 0);
+      const q = geometry();
+      g.fillStyle = '#12151b';
+      g.fillRect(0, 0, q.w, q.h);
+      // The time axis, in seconds.
+      const step = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10].find((s) => q.seconds / s <= 7) || 10;
+      g.font = '10px system-ui';
+      for (let t = step; t < q.seconds; t += step) {
+        g.fillStyle = '#2a303a';
+        g.fillRect(Math.round(q.X(t)), 0, 1, q.h);
+        g.fillStyle = '#98a0ab';
+        g.fillText(`${+t.toFixed(2)} s`, q.X(t) + 3, q.h - 4);
+      }
+      const shape = { a: a(), h: m.h / 1000, d: m.d / 1000, s: m.s, r: m.r / 1000, ca: m.ca, cd: m.cd, cr: m.cr }, gate = d();
+      g.beginPath();
+      g.moveTo(q.X(0), q.Y(0));
+      const last = q.X(r());
+      for (let x = Math.ceil(q.X(0)); x <= last; x++) g.lineTo(x, q.Y(DSP.ahdsr(shape, q.S(x), Math.max(gate, 1e-6))));
+      g.lineTo(last, q.Y(0));
+      g.fillStyle = 'rgba(76, 194, 255, .14)';
+      g.fill();
+      g.strokeStyle = '#4cc2ff';
+      g.lineWidth = 1.8;
+      g.stroke();
+      for (const p of handles()) {
+        g.beginPath();
+        g.arc(p.at[0], p.at[1], p.bend ? 3.5 : 4, 0, 2 * Math.PI);
+        if (p.bend) { g.strokeStyle = '#9fdcff'; g.lineWidth = 1.3; g.stroke(); } else { g.fillStyle = '#e8f6ff'; g.fill(); }
+      }
+    };
+    const near = (e) => {
+      const b = canvas.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top;
+      let best = null, least = e.pointerType === 'touch' ? 22 : 11;
+      for (const p of handles()) { const far = Math.hypot(p.at[0] - x, p.at[1] - y); if (far < least) { best = p; least = far; } }
+      return best;
+    };
+    canvas.onpointerdown = (down) => {
+      const hit = near(down);
+      if (!hit) return;
+      down.preventDefault();
+      canvas.setPointerCapture(down.pointerId);
+      held = geometry().seconds;
+      const from = hit.bend ? m[hit.bend] : 0, y0 = down.clientY;
+      canvas.onpointermove = (e) => {
+        const b = canvas.getBoundingClientRect(), q = geometry();
+        if (hit.bend) m[hit.bend] = Math.round(clamp(from + ((hit.dir * (y0 - e.clientY)) / 60) * -1, -1, 1) * 100) / 100;
+        else {
+          hit.move(Math.max(0, q.S(e.clientX - b.left)), q.V(e.clientY - b.top));
+          for (const key of ['a', 'h', 'd', 'r']) m[key] = Math.round(m[key]);
+        }
+        knobs.forEach((k) => k.set());
+        changed(holder, false);
+        view.paint();
+      };
+      canvas.onpointerup = canvas.onpointercancel = () => {
+        canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
+        held = null;
+        changed(holder, true);
+        view.paint();
+      };
+    };
+    canvas.ondblclick = (e) => { const hit = near(e); if (hit && hit.bend) { m[hit.bend] = 0; changed(holder); view.paint(); } };
+    const hits = triggerKind(holder, m) === 'hits';
+    const row = make('div', { className: 'modOptions' },
+      make('label', { title: 'What starts the envelope for effects. An instrument is always started by its notes.' }, 'Effects start at ',
+        pick(holder, m, 'trigger', [['auto', holder.midi ? 'each note (automatic)' : 'each hit (automatic)'], ['notes', 'each note'], ['hits', 'each hit in the sound']], showChain)),
+      ...(hits ? [make('label', { title: 'How easily a hit is found' }, 'Sensitivity ', number(holder, m, 'sens', 0.05, 1, 0.05, (v) => `${Math.round(v * 100)}%`)),
+        make('label', { title: 'How long each hit holds the envelope open' }, 'Held ', number(holder, m, 'gate', 1, 2000, 1, time))] : []));
+    return [view.canvas, make('div', { className: 'modKnobs' }, ...knobs.map((k) => k.el)), row];
+  }
+  function number(holder, m, key, min, max, step, show) {
+    const input = make('input', { type: 'range', min, max, step, value: m[key] });
+    const out = make('output', { textContent: show(m[key]) });
+    input.oninput = () => { m[key] = Number(input.value); out.textContent = show(m[key]); };
+    input.onchange = () => changed(holder);
+    return make('span', { className: 'modNumber' }, input, out);
+  }
+
+  // ----------------------------------------------------------------- the LFO
+  function lfoEditor(holder, m) {
+    const view = surface('modGraph', 'Drag a point to move it, click to add one, right-click (or double-click) one to remove it. Drag between two points to bend the line.');
+    const { canvas } = view;
+    const shape = () => (m.points ? { points: m.points.slice().sort((p, q) => p[0] - q[0]) } : { shape: m.shape });
+    view.paint = () => {
+      if (!canvas.clientWidth) return;
+      const { g, ratio } = fit(canvas);
+      g.setTransform(ratio, 0, 0, ratio, 0, 0);
+      const w = canvas.clientWidth, h = canvas.clientHeight, Y = (v) => h - 7 - v * (h - 14);
+      g.fillStyle = '#12151b';
+      g.fillRect(0, 0, w, h);
+      g.fillStyle = '#2a303a';
+      for (const f of [0.25, 0.5, 0.75]) g.fillRect(Math.round(f * w), 0, 1, h);
+      const s = shape();
+      g.beginPath();
+      for (let x = 0; x <= w; x++) { const v = DSP.lfoHeight(s, Math.min(0.99999, x / w), 0); if (x) g.lineTo(x, Y(v)); else g.moveTo(x, Y(v)); }
+      g.strokeStyle = TYPES.lfo.colour;
+      g.lineWidth = 1.8;
+      g.stroke();
+      g.fillStyle = '#eaffee';
+      for (const [x, y] of m.points || []) { g.beginPath(); g.arc(x * w, Y(y), 4, 0, 2 * Math.PI); g.fill(); }
+      if (holder.sr !== null) { // where it is now
+        const src = compileSource(holder, m), at = position(), c = DSP.lfoCycles(src, at, state.sr);
+        g.fillStyle = '#fff';
+        g.fillRect((c - Math.floor(c)) * w, 0, 1, h);
+      }
+    };
+    const place = (e) => {
+      const b = canvas.getBoundingClientRect();
+      return [Math.max(0, Math.min(0.9999, (e.clientX - b.left) / b.width)), Math.max(0, Math.min(1, 1 - (e.clientY - b.top - 7) / (b.height - 14)))];
+    };
+    const near = (e) => {
+      const b = canvas.getBoundingClientRect();
+      return (m.points || []).findIndex(([x, y]) => Math.hypot(x * b.width - (e.clientX - b.left), 7 + (1 - y) * (b.height - 14) - (e.clientY - b.top)) < (e.pointerType === 'touch' ? 20 : 9));
+    };
+    // A preset is turned into points the first time it is drawn on.
+    const own = () => { if (!m.points) m.points = (SHAPES[DSP.MOD_SHAPES[m.shape]] || Array.from({ length: 8 }, (_, i) => [i / 8, 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / 8), 0])).map((p) => p.slice()); };
+    const taken = (i) => { if (m.points.length > 1) { m.points.splice(i, 1); changed(holder); view.paint(); } };
+    canvas.onpointerdown = (down) => {
+      down.preventDefault();
+      own();
+      let i = near(down);
+      if (down.button === 2) { if (i >= 0) taken(i); return; }
+      canvas.setPointerCapture(down.pointerId);
+      let bending = null;
+      if (i < 0) {
+        const [x, y] = place(down), sorted = m.points.slice().sort((p, q) => p[0] - q[0]);
+        const on = Math.abs(DSP.lfoHeight({ points: sorted }, x, 0) - y) < 0.12;
+        const left = sorted.filter((p) => p[0] <= x).pop() || sorted[sorted.length - 1];
+        if (on && sorted.length > 1) bending = { p: left, from: left[2] || 0, y: down.clientY };
+        else { m.points.push([x, y, 0]); i = m.points.length - 1; }
+      }
+      const move = (e) => {
+        if (bending) {
+          const next = sorted2().find((p) => p[0] > bending.p[0]) || sorted2()[0];
+          bending.p[2] = Math.round(Math.max(-1, Math.min(1, bending.from + ((e.clientY - bending.y) / 60) * (next[1] >= bending.p[1] ? 1 : -1))) * 100) / 100;
+        } else {
+          const [x, y] = place(e);
+          m.points[i][0] = x;
+          m.points[i][1] = y;
+        }
+        changed(holder, false);
+        view.paint();
+      };
+      const sorted2 = () => m.points.slice().sort((p, q) => p[0] - q[0]);
+      move(down);
+      canvas.onpointermove = move;
+      canvas.onpointerup = canvas.onpointercancel = () => { canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null; changed(holder, true); };
+    };
+    canvas.ondblclick = (e) => { const i = near(e); if (i >= 0) taken(i); };
+    canvas.oncontextmenu = (e) => e.preventDefault();
+
+    const preset = make('select');
+    for (const [v, text] of [...DSP.MOD_SHAPES.map((n, i) => [i, n]), ...Object.keys(SHAPES).filter((n) => !DSP.MOD_SHAPES.includes(n)).map((n) => [n, n]), ['drawn', 'Drawn']]) preset.add(new Option(text, v));
+    preset.value = m.points ? 'drawn' : m.shape;
+    preset.onchange = () => {
+      if (preset.value === 'drawn') own();
+      else if (isNaN(Number(preset.value))) m.points = SHAPES[preset.value].map((p) => p.slice());
+      else { m.shape = Number(preset.value); m.points = null; }
+      changed(holder);
+      view.paint();
+    };
+    const knobs = [
+      ...(m.beats ? [] : [knob(holder, m, 'rateHz', 'RATE', 0.02, 40, 0.01, (v) => `${v} Hz`)]),
+      ...(m.beats < 0 ? [knob(holder, m, 'beatsCustom', 'BEATS', 0.0625, 32, 0.0625, (v) => `${v}`)] : []),
+      knob(holder, m, 'phase', 'PHASE', 0, 360, 1, (v) => `${v}°`),
+    ];
+    return [view.canvas, make('div', { className: 'modKnobs' }, ...knobs.map((k) => k.el)),
+      make('div', { className: 'modOptions' }, make('label', {}, 'Shape ', preset), make('label', {}, 'Speed ', pick(holder, m, 'beats', BEAT_LENGTHS, showChain)),
+        make('label', { title: 'Start the cycle again at each note or hit, rather than running with the song' }, 'Retrigger ',
+          pick(holder, m, 'retrig', [['off', 'off'], ['notes', 'at each note'], ['hits', 'at each hit']], showChain)))];
+  }
+
+  // ------------------------------------------------------------ the follower
+  function followEditor(holder, m) {
+    const view = surface('modGraph', 'What the follower reads: the last few seconds, and the level now.');
+    const { canvas } = view;
+    view.paint = () => {
+      if (!canvas.clientWidth) return;
+      const { g, ratio } = fit(canvas);
+      g.setTransform(ratio, 0, 0, ratio, 0, 0);
+      const w = canvas.clientWidth, h = canvas.clientHeight, meter = 14;
+      g.fillStyle = '#12151b';
+      g.fillRect(0, 0, w, h);
+      const src = compileSource(holder, m), at = position(), seconds = 4;
+      g.fillStyle = 'rgba(176, 140, 255, .45)';
+      for (let x = 0; x < w - meter - 4; x++) {
+        const t = at - (seconds / 2) * state.sr + (x / (w - meter - 4)) * seconds * state.sr;
+        const v = t < 0 ? 0 : DSP.sourceValue(src, t, state.sr);
+        g.fillRect(x, h - v * h, 1, v * h);
+      }
+      g.fillStyle = '#fff';
+      g.fillRect((w - meter - 4) / 2, 0, 1, h);
+      const now = DSP.sourceValue(src, at, state.sr);
+      g.fillStyle = '#20242b';
+      g.fillRect(w - meter, 0, meter, h);
+      g.fillStyle = TYPES.follow.colour;
+      g.fillRect(w - meter, h - now * h, meter, now * h);
+    };
+    const knobs = [
+      knob(holder, m, 'attack', 'ATTACK', 0.5, 500, 0.5, time), knob(holder, m, 'release', 'RELEASE', 5, 3000, 5, time),
+      knob(holder, m, 'gain', 'GAIN', -24, 36, 0.5, (v) => `${v} dB`),
+    ];
+    const from = pick(holder, m, 'source', [['self', 'This track'], ...state.tracks.filter((t) => t !== holder).map((t) => [t.id, t.name])], showChain);
+    const loop = links(holder).some((l) => l.mod === m.id && wiring().blocked.has(l));
+    return [view.canvas, make('div', { className: 'modKnobs' }, ...knobs.map((k) => k.el)),
+      make('div', { className: 'modOptions' }, make('label', {}, 'Listens to ', from),
+        make('small', { textContent: 'It reads that track’s own sound, before its effects and fader, so muting or turning it down changes nothing.' }),
+        ...(loop ? [make('small', { className: 'modWarn', textContent: 'An assignment to the instrument is switched off: it would loop.' })] : []))];
+  }
+
+  // --------------------------------------------------------------- the panel
+  const describe = (holder, link) => {
+    if (link.where === 'inst') {
+      const t = instTargets(holder).find((x) => x.key === link.key);
+      return { label: t ? t.label : `${link.key} (not on this instrument)`, target: t };
+    }
+    const fx = (holder.fx || []).find((f) => f.id === link.fx);
+    const t = fx && fxTargets(fx).find((x) => x.key === link.key);
+    return { label: fx ? `${Engine.FX[fx.type].name}: ${t ? t.label : link.key}` : 'a removed effect', target: t };
+  };
+
+  // The assignments of one modulator, each with its depth.
+  function assignments(holder, m) {
+    const mine = links(holder).filter((l) => l.mod === m.id);
+    const blocked = wiring().blocked;
+    return make('div', { className: 'modAssigns' }, ...mine.map((link) => {
+      const { label } = describe(holder, link);
+      const pitch = link.key === 'pitch';
+      const input = make('input', { type: 'range', min: pitch ? -48 : -1, max: pitch ? 48 : 1, step: pitch ? 0.5 : 0.01, value: link.depth });
+      const show = (v) => (pitch ? `${v > 0 ? '+' : ''}${v} st` : `${v > 0 ? '+' : ''}${Math.round(v * 100)}%`);
+      const out = make('output', { textContent: show(link.depth) });
+      input.oninput = () => { link.depth = Number(input.value); out.textContent = show(link.depth); changed(holder, false); };
+      input.onchange = () => changed(holder, true);
+      return make('div', { className: 'modAssign' }, make('span', { textContent: label + (blocked.has(link) ? ' (off: would loop)' : '') }), input, out,
+        make('button', { textContent: '✕', title: `Remove from ${label}`, onclick: () => unassign(holder, link) }));
+    }));
+  }
+
+  // The panel for a device. `device` names it (for folding); `targets` are what of this device can
+  // be modulated, offered as a list and, for those in `chips`, as places to drop a handle on.
+  function panel(holder, device, targets, chips = []) {
+    const state_ = ui(holder), open = state_.open.has(device);
+    for (const t of targets) Object.assign(t, { holder, device });
+    const mine = links(holder).filter((l) => targets.some((t) => t.key === l.key && t.where === l.where && (t.where !== 'fx' || t.fx.id === l.fx)));
+    const head = make('button', { className: 'modHead', textContent: `${open ? '▾' : '▸'} Modulators${mine.length ? ` (${mine.length} here)` : ''}`,
+      title: 'Envelopes, LFOs and volume followers for this track, to move the settings here', onclick: () => { state_.open[open ? 'delete' : 'add'](device); showChain(); } });
+    const root = make('div', { className: 'modRack' }, head);
+    if (!open) return root;
+    const all = list(holder);
+    let chosen = all.find((m) => m.id === state_.tab) || all[0];
+    const tabs = make('div', { className: 'modTabs', role: 'tablist' });
+    for (const type of Object.keys(TYPES)) {
+      const these = all.filter((m) => m.type === type);
+      for (const m of these) {
+        const count = links(holder).filter((l) => l.mod === m.id).length;
+        const handle = make('span', { className: 'modHandle', textContent: '✥', title: 'Drag onto a knob to assign' });
+        dragFrom(handle, holder, m);
+        const tab = make('div', { className: `modTab${m === chosen ? ' on' : ''}`, role: 'tab', tabIndex: 0 }, handle, nameOf(holder, m), count ? make('b', { textContent: count }) : '');
+        tab.style.setProperty('--mod', TYPES[type].colour);
+        tab.onclick = (e) => { if (e.target !== handle) { state_.tab = m.id; showChain(); } };
+        tab.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); state_.tab = m.id; showChain(); } };
+        tabs.append(tab);
+      }
+      if (these.length < MOST) tabs.append(make('button', { className: 'modAdd', textContent: `＋${TYPES[type].name}`, title: `Add ${TYPES[type].title.toLowerCase()}`, onclick: () => { add(holder, type); changed(holder); showChain(); } }));
+    }
+    root.append(tabs);
+    if (chips.length) {
+      root.append(make('div', { className: 'modChips' }, ...chips.map((t) => {
+        Object.assign(t, { holder, device });
+        return target(make('label', { className: 'modChip', textContent: t.label, title: 'Drop a modulator here, or right-click' }), t);
+      })));
+    }
+    if (!chosen) {
+      root.append(make('small', { textContent: 'Add a modulator, then drag its ✥ handle onto a knob (or right-click the knob).' }));
+      return root;
+    }
+    const m = chosen;
+    const editor = m.type === 'env' ? envelopeEditor(holder, m) : m.type === 'lfo' ? lfoEditor(holder, m) : followEditor(holder, m);
+    const to = make('select', { title: 'Assign this modulator to a setting here' });
+    to.add(new Option('Assign to…', ''));
+    targets.forEach((t, i) => to.add(new Option(t.label, i)));
+    to.onchange = () => { if (to.value !== '') assign(holder, m, targets[Number(to.value)]); };
+    const on = make('input', { type: 'checkbox', checked: m.on !== false, onchange() { m.on = this.checked; changed(holder); } });
+    root.append(...editor, make('div', { className: 'modOptions' }, make('label', {}, on, 'On'), to,
+      make('button', { textContent: 'Remove', title: `Remove ${nameOf(holder, m)} and its assignments`, onclick: () => remove(holder, m) })), assignments(holder, m));
+    requestAnimationFrame(() => pictures.forEach((p) => p.canvas.isConnected && p.paint()));
+    return root;
+  }
+
+  // The targets of an effect device and of an instrument device.
+  const ofEffect = (fx) => fxTargets(fx).map((t) => ({ ...t, where: 'fx', fx }));
+  const ofInstrument = (track) => instTargets(track).map((t) => ({ ...t, where: 'inst' }));
+
+  // ------------------------------------------------- the rings on the knobs
+  function ring(row) {
+    const spec = row.modt, input = row.querySelector('input[type=range]'), dial = row.querySelector('.knob');
+    const mine = links(spec.holder).filter((l) => l.where === spec.where && l.key === spec.key && (spec.where !== 'fx' || l.fx === spec.fx.id));
+    row.classList.toggle('modded', mine.length > 0);
+    if (mine.length) row.style.setProperty('--mod', TYPES[(list(spec.holder).find((m) => m.id === mine[0].mod) || { type: 'env' }).type].colour);
+    const svg = dial && dial.querySelector('svg');
+    if (!svg || !input || !input.knobAngle) return;
+    let range = svg.querySelector('.linkRange'), dot = svg.querySelector('.linkNow');
+    if (!mine.length) { range?.remove(); dot?.remove(); return; }
+    if (!range) {
+      range = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      range.setAttribute('class', 'linkRange');
+      dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      dot.setAttribute('class', 'linkNow');
+      dot.setAttribute('r', 2.2);
+      svg.append(range, dot);
+    }
+    const polar = (deg, r) => [14 + r * Math.sin((deg * Math.PI) / 180), 14 - r * Math.cos((deg * Math.PI) / 180)];
+    // (On the knob the ring covers the depth from where the knob is.)
+    const from = input.knobAngle(Number(input.value));
+    const at = DSP.along(spec, (spec.fromInput || Number)(Number(input.value)));
+    const angle = (add) => input.knobAngle((spec.toInput || Number)(DSP.back(spec, Math.max(0, Math.min(1, at + add)))));
+    const depth = mine.reduce((v, l) => v + l.depth, 0);
+    const to = angle(depth);
+    const [a, b] = [Math.min(from, to), Math.max(from, to)], p = polar(a, 14), q = polar(b, 14);
+    range.setAttribute('d', b - a < 0.5 ? '' : `M ${p[0]} ${p[1]} A 14 14 0 ${b - a > 180 ? 1 : 0} 1 ${q[0]} ${q[1]}`);
+    const m = list(spec.holder).find((x) => x.id === mine[0].mod);
+    const u = m ? DSP.sourceValue(compileSource(spec.holder, m), position(), state.sr) : 0;
+    const now = polar(angle(depth * u), 14);
+    dot.setAttribute('cx', now[0]);
+    dot.setAttribute('cy', now[1]);
+  }
+
+  setInterval(() => {
+    try {
+      if (!state.sr) return;
+      for (const row of rows) { if (row.isConnected) ring(row); else rows.delete(row); }
+      for (const p of pictures) {
+        if (!p.canvas.isConnected) { if (p.shown) pictures.delete(p); continue; }
+        p.shown = true;
+        if (source && !p.canvas.onpointermove) p.paint();
+      }
+    } catch (e) { /* a picture must not stop anything */ }
+  }, 80);
+
+  return { compile, drive, note, refresh, changed, panel, target, ofEffect, ofInstrument, add, assign, unassign, remove, nameOf, wiring, MOST };
+})();

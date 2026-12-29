@@ -167,13 +167,18 @@ const DrumUI = (() => {
   }
 
   // ------------------------------------------------------------ the controls of one block
-  function slider(owner, c, track, repaint, onSettled) {
+  // `spot` names the setting for the modulators: 'blocks:<the block's uid>' or 'whole'.
+  function slider(owner, c, track, repaint, onSettled, spot) {
     const input = make('input', { type: 'range', min: c[7] ? Math.log(c[2]) : c[2], max: c[7] ? Math.log(c[3]) : c[3], step: c[7] ? 0.001 : c[4], value: c[7] ? Math.log(Math.max(c[2], owner[c[0]])) : owner[c[0]] });
     const out = make('output', { textContent: fmt(owner[c[0]], c) });
     const value = () => (c[7] ? Math.round(Math.exp(Number(input.value)) * 100) / 100 : Number(input.value));
     input.oninput = () => { owner[c[0]] = value(); out.textContent = fmt(owner[c[0]], c); moved(track); repaint(); };
     input.onchange = () => { settled(track); };
-    return make('label', { style: 'display:flex;gap:6px;align-items:center' }, make('span', { textContent: c[1], style: 'min-width:150px' }), input, out);
+    const row = make('label', { style: 'display:flex;gap:6px;align-items:center' }, make('span', { textContent: c[1], style: 'min-width:150px' }), input, out);
+    const found = spot && ModRack.ofInstrument(track).find((t) => t.key === `${spot}:${c[0]}`);
+    // (A wide setting's slider goes by ratio: the ring on its knob needs to know.)
+    if (found) ModRack.target(row, { ...found, holder: track, device: 'instrument', toInput: c[7] ? Math.log : null, fromInput: c[7] ? Math.exp : null });
+    return row;
   }
 
   function blockCard(track, voice, b, rebuild, repaint) {
@@ -182,7 +187,7 @@ const DrumUI = (() => {
     const del = make('button', { textContent: 'Remove', title: 'Take this block out of the sound' });
     del.onclick = () => { voice.blocks.splice(voice.blocks.indexOf(b), 1); rebuild(); settled(track); };
     card.append(make('div', { style: 'display:flex;justify-content:space-between;align-items:center' }, make('b', { textContent: def.label }), del));
-    for (const c of def.controls) card.append(slider(b, c, track, repaint, () => { rebuild(); settled(track); }));
+    for (const c of def.controls) card.append(slider(b, c, track, repaint, () => { rebuild(); settled(track); }, `blocks:${b.uid}`));
     for (const [key, label, ymin, ymax] of def.curves) {
       const toggle = make('div', { style: 'display:flex;flex-direction:column;gap:2px' }), wrap = () => {
         toggle.replaceChildren(make('small', { textContent: label }));
@@ -203,8 +208,12 @@ const DrumUI = (() => {
   }
 
   // ------------------------------------------------------------ the instrument
+  // Each block has a name of its own, for the modulators to hold on to.
+  const nameBlocks = (voice) => voice.blocks.forEach((b) => { if (!b.uid) b.uid = newId(); });
+
   function device(track, instrumentPick) {
     const voice = voiceOf(track), sample = track.sample;
+    nameBlocks(voice);
     const body = make('div', { className: 'body', style: 'display:flex;flex-direction:column;gap:4px;min-width:680px;max-width:680px' });
     const pic = profile(track, voice), list = make('div');
     let timer = null;
@@ -214,10 +223,10 @@ const DrumUI = (() => {
       pic.refresh();
     }
     const preset = make('select', {}, make('option', { value: '', textContent: 'Start from…' }), ...DS.KIT.map((k) => make('option', { value: k, textContent: k })));
-    preset.onchange = () => { if (!preset.value) return; const v = DS.voiceOf(preset.value); voice.blocks = v.blocks; voice.stretch = 1; voice.level = 0; preset.value = ''; rebuild(); settled(track); };
+    preset.onchange = () => { if (!preset.value) return; const v = DS.voiceOf(preset.value); voice.blocks = v.blocks; voice.stretch = 1; voice.level = 0; preset.value = ''; nameBlocks(voice); settled(track); showChain(); };
     const add = make('select', {}, make('option', { value: '', textContent: 'Add a block…' }), ...Object.entries(DS.BLOCKS).map(([k, d]) => make('option', { value: k, textContent: d.label })));
-    add.onchange = () => { if (!add.value) return; voice.blocks.push(DS.newBlock(add.value)); add.value = ''; rebuild(); settled(track); };
-    const whole = DS.WHOLE.map((c) => { if (voice[c[0]] === undefined) voice[c[0]] = c[5]; return slider(voice, c, track, repaint, () => { rebuild(); settled(track); }); });
+    add.onchange = () => { if (!add.value) return; voice.blocks.push(DS.newBlock(add.value)); add.value = ''; nameBlocks(voice); settled(track); showChain(); };
+    const whole = DS.WHOLE.map((c) => { if (voice[c[0]] === undefined) voice[c[0]] = c[5]; return slider(voice, c, track, repaint, () => { rebuild(); settled(track); }, 'whole'); });
     const attackNames = ['Full sound', 'Click / transient only', 'Without the transient'];
     const attack = make('select', {}, ...attackNames.map((n, i) => make('option', { value: i, textContent: n })));
     attack.value = voice.transient || 0;
@@ -230,6 +239,9 @@ const DrumUI = (() => {
         make('label', {}, 'Attack ', attack), ...whole.filter((_, i) => DS.WHOLE[i][0] !== 'transient')),
       list,
       make('small', { textContent: 'Notes play this sound; the note C4 (60) plays it as made and other notes tune it up or down. Hits can come from the piano roll.' }));
+    // Pitch and volume have no control of their own, so are chips in the panel; so are none of the rest.
+    const targets = ModRack.ofInstrument(track);
+    body.append(ModRack.panel(track, 'instrument', targets, targets.filter((t) => t.key === 'pitch' || t.key === 'level').map((t) => ({ ...t }))));
     return make('section', { className: 'device sampler' }, make('div', { className: 'title', textContent: 'Drum synth' }), body);
   }
 

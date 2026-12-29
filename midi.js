@@ -6,6 +6,7 @@
   const Synth = () => root.Synth || require('./synth.js');
   const Granular = () => root.Granular || require('./granular.js');
   const DrumSynth = () => root.DrumSynth || require('./drumsynth.js');
+  const Dsp = () => root.DSP || require('./dsp.js');
 
   const DRUMS = [ // bottom row first
     { pitch: 36, name: 'Kick' }, { pitch: 38, name: 'Snare' }, { pitch: 39, name: 'Clap' },
@@ -27,6 +28,142 @@
     let s = seed % 2147483646 || 1;
     for (let by = 48271, n = count; n > 0; n = Math.floor(n / 2), by = times(by, by)) if (n % 2) s = times(s, by);
     return s;
+  }
+
+  // --------------------------------------------------------------- modulators
+  // `drive` (made by the page, see modrack.js) is the track's assignments to its instrument:
+  // [{ key, lo, hi, log, base, parts: [{ depth, src }] }]. 'pitch' has depths in semitones, 'level'
+  // shapes the loudness; any other key is a setting of the instrument (see targets below). Every
+  // modulator is timed from the note: an envelope opens with it and closes when it ends.
+  const linksOf = (drive) => (drive && drive.length ? Object.fromEntries(drive.map((l) => [l.key, l])) : null);
+  // A value worked out every 32 samples of the note, and straight between.
+  function eased(f) {
+    let k = -1, a = 0, b = 0;
+    return (i) => {
+      const at = i >> 5;
+      if (at !== k) { a = at === k + 1 ? b : f(at * 32); b = f(at * 32 + 32); k = at; }
+      return a + ((b - a) * (i - at * 32)) / 32;
+    };
+  }
+  const sum = (link, at, sr, voice) => {
+    let v = 0;
+    for (const p of link.parts) v += p.depth * Dsp().sourceValue(p.src, at, sr, voice);
+    return v;
+  };
+  // The loudness of a note: depth 1 makes it follow the modulator, -1 turns that upside down.
+  const levelOf = (link, sr, voice) => eased((i) => link.parts.reduce((g, p) => {
+    const u = Dsp().sourceValue(p.src, voice.start + i, sr, voice);
+    return g * Math.max(0, p.depth >= 0 ? 1 + p.depth * (u - 1) : 1 + p.depth * u);
+  }, 1));
+  // A setting taken once for a whole note: an envelope as it is at the top of its attack and hold (or
+  // as far as it has got when the note ends), the others as they are when the note starts.
+  function once(link, base, sr, voice) {
+    if (!link) return base;
+    const DSP = Dsp();
+    let add = 0;
+    for (const p of link.parts) {
+      const at = voice.start + (p.src.type === 'env' ? Math.min(voice.held, Math.round((p.src.a + p.src.h) * sr)) : 0);
+      add += p.depth * DSP.sourceValue(p.src, at, sr, voice);
+    }
+    if (!add) return base;
+    return DSP.back(link, Math.min(1, Math.max(0, DSP.along(link, Math.min(link.hi, Math.max(link.lo, base))) + add)));
+  }
+  // A setting that moves while the note sounds.
+  const moving = (link, base, sr, voice) => eased((i) => Dsp().linkValue(link, base, voice.start + i, sr, voice));
+  // The note's pitch over time, in semitones: its glide and what modulates it. Null when neither.
+  function bendOf(gl, link, sr, voice) {
+    if (!gl && !link) return null;
+    const mod = link && eased((i) => sum(link, voice.start + i, sr, voice));
+    const bend = (i) => (gl ? glideAt(gl, i, sr) : 0) + (mod ? mod(i) : 0);
+    bend.low = (gl ? Math.min(0, gl.semis) : 0) + (link ? link.parts.reduce((v, p) => v + Math.min(0, p.depth), 0) : 0);
+    return bend;
+  }
+  // Where a recording read at `step` samples a sample, bent in pitch, has got to at sample `i`.
+  function travel(bend, step) {
+    let done = 0, gone = 0;
+    return (i) => {
+      if (i < done) done = gone = 0;
+      for (; done < i; done++) gone += step * 2 ** (bend(done) / 12);
+      return gone;
+    };
+  }
+  // A voice with its loudness shaped: made aside, then added in.
+  function levelled(voice, gain) {
+    let aside = null, right = null;
+    return {
+      at: voice.at, from: voice.from, to: voice.to,
+      run(out, R, origin, a, b) {
+        const n = b - a, to = voice.at + a - origin;
+        if (!aside || aside.length < n) { aside = new Float32Array(n); right = new Float32Array(n); }
+        aside.fill(0);
+        if (R) right.fill(0);
+        voice.run(aside, R ? right : null, voice.at + a, a, b);
+        for (let i = 0; i < n; i++) {
+          const g = gain(a + i);
+          out[to + i] += aside[i] * g;
+          if (R) R[to + i] += right[i] * g;
+        }
+      },
+    };
+  }
+
+  // What of each instrument can be modulated. `when` says how it is applied: 'live' moves while the
+  // note sounds, 'note' is taken once for each note, 'hit' re-renders the drum hit for each value.
+  const T = (key, label, lo, hi, unit, when, log) => ({ key, label, lo, hi, unit, when, log: !!log });
+  const PITCH = T('pitch', 'Pitch', -48, 48, ' st', 'live'), LEVEL = T('level', 'Volume', 0, 1, '', 'live');
+  const TIMES = [T('attack', 'Attack', 0, 1, ' s', 'note'), T('release', 'Release', 0.005, 2, ' s', 'note', true)];
+  function targets(instrument, sample) {
+    if (instrument === 'Note edit') return [];
+    const common = [PITCH, LEVEL];
+    if (instrument === 'Sampler') return [...common, ...TIMES];
+    if (instrument === 'Spectral') {
+      return [...common, T('position', 'Position', 0, 1, '', 'note'), T('speed', 'Speed', -2, 2, '×', 'note'), T('blur', 'Blur', 0, 1, '', 'note'),
+        T('tilt', 'Brightness', -6, 6, ' dB/oct', 'note'), ...TIMES];
+    }
+    if (instrument === 'Granular') {
+      return [...common, T('position', 'Position', 0, 1, '', 'live'), T('spray', 'Spray', 0, 1, ' s', 'live'), T('pitchSpread', 'Pitch spread', 0, 12, ' st', 'live'),
+        T('stereo', 'Stereo', 0, 1, '', 'live'), T('reverse', 'Reversed', 0, 1, '', 'live'), T('speed', 'Scan speed', -2, 2, '×', 'live'), ...TIMES];
+    }
+    if (instrument === 'Drum kit' || WAVES.includes(instrument)) return common;
+    if (instrument === 'Drum synth') {
+      const DS = DrumSynth(), voice = sample && sample.voice;
+      const list = [...common];
+      for (const b of (voice && voice.blocks) || []) {
+        if (!b.uid) continue;
+        for (const [key, label, lo, hi, step, , unit, log] of DS.BLOCKS[b.type].controls) {
+          if (step >= 1 && hi - lo <= 6) continue; // a choice (wave, filter type, bursts), not a setting
+          list.push(T(`blocks:${b.uid}:${key}`, `${DS.BLOCKS[b.type].label}: ${label}`, lo, hi, unit, 'hit', log));
+        }
+      }
+      for (const [key, label, lo, hi, , , unit, log] of DS.WHOLE) if (key !== 'transient') list.push(T(`whole:${key}`, label, lo, hi, unit, 'hit', log));
+      return list;
+    }
+    return [...common, T('cutoff', 'Cutoff', 60, 18000, ' Hz', 'live', true), T('res', 'Resonance', 0.5, 16, '', 'live', true), T('noise', 'Noise', 0, 1.5, '', 'live'),
+      ...TIMES, T('decay', 'Decay', 0.01, 3, ' s', 'note', true), T('sustain', 'Sustain', 0, 1, '', 'note')];
+  }
+
+  // The drum synth's sound as one note has it: the block settings that are modulated, set. `tag` names
+  // that sound among the hits ('' when nothing is moved). Values go in steps of a 64th of the range,
+  // so that a slow LFO re-renders a few dozen hits rather than one for every note.
+  function drumVariant(voice, links, sr, timing) {
+    const wanted = links ? Object.values(links).filter((l) => l.key.startsWith('blocks:') || l.key.startsWith('whole:')) : [];
+    if (!voice || !wanted.length) return { voice, tag: '' };
+    const copy = JSON.parse(JSON.stringify(voice)), DSP = Dsp(), tag = [];
+    for (const link of wanted) {
+      const [kind, a, b] = link.key.split(':');
+      const owner = kind === 'whole' ? copy : copy.blocks.find((x) => x.uid === a);
+      if (!owner) continue;
+      const key = kind === 'whole' ? a : b, base = owner[key] ?? link.base;
+      const u = Math.round(DSP.along(link, Math.min(link.hi, Math.max(link.lo, once(link, base, sr, timing)))) * 64);
+      owner[key] = DSP.back(link, u / 64);
+      tag.push(`${link.key}=${u}`);
+    }
+    return { voice: copy, tag: tag.join(',') };
+  }
+  // The name, among an instrument track's ready-made hits, of the one a note wants.
+  function drumHitKey(n, links, voice, sr, timing) {
+    const made = drumVariant(voice, links, sr, timing), semis = drumSemis(n);
+    return { key: made.tag ? `${semis}|${made.tag}` : String(semis), semis, voice: made.voice };
   }
 
   const kit = new Map(); // the hits of the drum kit, made once: they are always the same
@@ -122,7 +259,19 @@
   }
 
   // A hit played once through, at the level its velocity gives it.
-  function hitVoice(c, at, hit, gain) {
+  function hitVoice(c, at, hit, gain, bend) {
+    if (bend) { // read faster or slower: the hit's pitch and length move together
+      const where = travel(bend, 1);
+      return {
+        at, from: at, to: Math.min(c.length, at + Math.ceil(hit.length * 2 ** (-bend.low / 12))),
+        run(out, R, origin, a, b) {
+          for (let i = a, j = at + a - origin; i < b; i++, j++) {
+            const p = where(i), k = Math.floor(p), f = p - k;
+            if (k < hit.length) out[j] += (hit[k] * (1 - f) + (hit[k + 1] || 0) * f) * gain;
+          }
+        },
+      };
+    }
     return {
       at, from: at, to: Math.min(c.length, at + hit.length),
       run(out, R, origin, a, b) {
@@ -134,7 +283,7 @@
   // A plain wave. A gliding one keeps the sum of where its pitch has been.
   function waveVoice(c, at, held, pitch, wave, gl) {
     const sr = c.sr, base = hzOf(pitch), attack = 0.004 * sr, release = Math.round(0.08 * sr);
-    const hzAt = (i) => (gl ? base * 2 ** (glideAt(gl, i, sr) / 12) : base);
+    const hzAt = (i) => (gl ? base * 2 ** (gl(i) / 12) : base);
     let done = 0, phase = 0;
     return {
       at, from: at, to: Math.min(c.length, at + held + release),
@@ -166,7 +315,7 @@
   }
 
   // One of the synth's sounds: its partials added up, with its envelope.
-  function synthVoice(c, at, held, pitch, sound, gl) {
+  function synthVoice(c, at, held, pitch, sound, gl, timbre) {
     const synth = Synth(), sr = c.sr, hz = hzOf(pitch), levels = synth.spectrum(sound, hz);
     const shift = 2 ** (sound.transpose / 12);
     const attack = Math.max(0.002, sound.attack) * sr, decay = (Math.max(0.01, sound.decay) / 3) * sr;
@@ -176,9 +325,20 @@
     // A rotating point is much cheaper than a sine for every sample.
     const turn = (g, ratio) => (2 * Math.PI * hz * 2 ** (g / 12) * ratio * shift) / sr;
     const partials = [];
-    synth.RATIOS.forEach((ratio, k) => { if (!(levels[k] < 0.002)) partials.push({ ratio, amp: 0.3 * levels[k], c: 0, s: 0, x: 1, y: 0 }); });
-    const hiss = levels[synth.NOISE_SLOT], noisy = !(hiss < 0.002);
-    const keep = Math.min(1, (2 * Math.PI * sound.cutoff) / sr), seed = pitch * 31 + 7;
+    // (A moved filter can bring up any partial, so then all that the sound has are kept.)
+    const has = [...sound.harmonics, ...sound.inharmonic];
+    synth.RATIOS.forEach((ratio, k) => { if (timbre ? has[k] : !(levels[k] < 0.002)) partials.push({ ratio, k, amp: 0.3 * levels[k], c: 0, s: 0, x: 1, y: 0 }); });
+    let hiss = levels[synth.NOISE_SLOT], keep = Math.min(1, (2 * Math.PI * sound.cutoff) / sr), shaped = -1;
+    const noisy = !!timbre || !(hiss < 0.002), seed = pitch * 31 + 7;
+    // The spectrum as the filter is `i` samples into the note.
+    const reshape = (i) => {
+      const now = { ...sound };
+      for (const key in timbre) now[key] = timbre[key](i);
+      const made = synth.spectrum(now, hz);
+      for (const p of partials) p.amp = 0.3 * made[p.k];
+      hiss = made[synth.NOISE_SLOT];
+      keep = Math.min(1, (2 * Math.PI * now.cutoff) / sr);
+    };
     let done = -1, noise = null, low = 0, env = new Float32Array(0);
     // Stands the points and the noise where they are `a` samples into the note.
     const seek = (a) => {
@@ -186,7 +346,7 @@
         let angle = 0, w = turn(0, p.ratio);
         if (gl) {
           for (let k = 0; k < a; k += 32) {
-            w = turn(glideAt(gl, k, sr), p.ratio);
+            w = turn(gl(k), p.ratio);
             angle += w * Math.min(32, a - k);
           }
         } else angle = w * a;
@@ -206,25 +366,35 @@
       at, from: at, to: Math.min(c.length, at + total),
       run(out, R, origin, a, b) {
         if (a !== done) seek(a);
-        const n = b - a, to = at + a - origin;
+        const n = b - a, start = at + a - origin;
         if (env.length < n) env = new Float32Array(n);
         for (let i = 0; i < n; i++) env[i] = level(a + i);
-        for (const p of partials) {
-          let { c: cos, s: sin, x, y } = p;
-          for (let i = 0; i < n; i++) {
-            if (gl && (a + i) % 32 === 0) { const w = turn(glideAt(gl, a + i, sr), p.ratio); cos = Math.cos(w); sin = Math.sin(w); }
-            out[to + i] += p.amp * y * env[i];
-            const nx = x * cos - y * sin;
-            y = x * sin + y * cos;
-            x = nx;
+        // One run, or runs of 64 samples of the note each with its own filter.
+        for (let off = 0; off < n;) {
+          let end = n;
+          if (timbre) {
+            const k = Math.floor((a + off) / 64);
+            if (k !== shaped) { reshape(64 * k); shaped = k; }
+            end = Math.min(n, 64 * (k + 1) - a);
           }
-          p.c = cos; p.s = sin; p.x = x; p.y = y;
-        }
-        if (noisy) {
-          for (let i = 0; i < n; i++) {
-            low += keep * (noise() - low);
-            out[to + i] += 0.3 * hiss * low * env[i];
+          for (const p of partials) {
+            let { c: cos, s: sin, x, y } = p;
+            for (let i = off; i < end; i++) {
+              if (gl && (a + i) % 32 === 0) { const w = turn(gl(a + i), p.ratio); cos = Math.cos(w); sin = Math.sin(w); }
+              out[start + i] += p.amp * y * env[i];
+              const nx = x * cos - y * sin;
+              y = x * sin + y * cos;
+              x = nx;
+            }
+            p.c = cos; p.s = sin; p.x = x; p.y = y;
           }
+          if (noisy) {
+            for (let i = off; i < end; i++) {
+              low += keep * (noise() - low);
+              out[start + i] += 0.3 * hiss * low * env[i];
+            }
+          }
+          off = end;
         }
         done = b;
       },
@@ -321,7 +491,7 @@
 
   // One note of a slice with settings of its own: pitched, shaped by an attack-hold-decay-sustain-
   // release envelope, then given its level and place between the speakers.
-  function slicedVoice(c, at, held, n) {
+  function slicedVoice(c, at, held, n, bend) {
     const { sample, sr } = c;
     const s = sliceSettings(sample, n);
     const ratio = 2 ** ((s.semis + s.fine / 100) / 12);
@@ -333,6 +503,7 @@
     // A looping slice goes on for as long as the note is held, whatever the mode.
     const mode = s.loop ? 'loop' : sample.mode || 'once', total = s.loop ? held + fall : mode === 'once' ? once : Math.min(once, held + fall);
     const stop = mode === 'once' ? total : Math.min(held, Math.max(0, total - fall));
+    const where = bend && travel(bend, step);
     // The loop: from loopStart to loopEnd of the piece. Each time round, its first `xf` samples are
     // faded in over the material just before the loop's end, which is what would have come next, so
     // there is no click at the join.
@@ -352,7 +523,7 @@
       at, from: at, to: Math.min(c.length, at + total),
       run(outL, outR, base, a, b) {
         for (let i = a, j = at + a - base; i < b; i++, j++) {
-          const v = s.loop ? read(i * step) : (() => { const p = i * step, k = Math.floor(p), f = p - k; return piece[k] * (1 - f) + piece[k + 1] * f; })();
+          const v = s.loop ? read(where ? where(i) : i * step) : (() => { const p = where ? where(i) : i * step, k = Math.floor(p), f = p - k; return (piece[k] || 0) * (1 - f) + (piece[k + 1] || 0) * f; })();
           let env = Math.min(1, i / rise, (total - i) / Math.min(fall, 0.005 * sr));
           if (i >= keep + rise) env *= s.sustain + (1 - s.sustain) * Math.max(0, 1 - (i - keep - rise) / sink);
           if (i >= stop) env *= Math.max(0, 1 - (i - stop) / fall);
@@ -376,13 +547,14 @@
     if (sample.slices) { // each note has its own piece, at its own speed
       const n = pitch - SLICE_BASE;
       if (n < 0 || n >= sample.slices.length - 1) return null;
-      if ((sample.per || [])[n]) return slicedVoice(c, at, held, n);
+      if ((sample.per || [])[n]) return slicedVoice(c, at, held, n, gl && gl.modulated ? gl : null);
       [start, end] = [sample.slices[n], sample.slices[n + 1]];
       root = pitch;
     }
     const first = Math.floor(start * data.length), span = Math.max(2, Math.floor(end * data.length) - first);
     const step = (sample.sr / sr) * 2 ** ((pitch - root) / 12);
-    const once = Math.floor((span - 1) / step); // how long one pass lasts
+    // How long one pass lasts (bent down in pitch, as much longer as it could be).
+    const once = Math.floor((span - 1) / (step * (gl ? 2 ** (Math.min(0, gl.low) / 12) : 1)));
     const rise = Math.max(1, attack * sr), fall = Math.max(1, Math.round(release * sr)), gain = 10 ** (gainDb / 20);
     const total = mode === 'once' ? once : mode === 'loop' ? held + fall : Math.min(once, held + fall);
     // Where the note is cut short, the release starts there; a pass that runs out fades at its end.
@@ -393,11 +565,11 @@
       run(outL, outR, base, a, b) {
         if (gl && a !== done) {
           if (a < done) done = travelled = 0;
-          for (; done < a; done++) travelled += step * 2 ** (glideAt(gl, done, sr) / 12);
+          for (; done < a; done++) travelled += step * 2 ** (gl(done) / 12);
         }
         for (let i = a, j = at + a - base; i < b; i++, j++) {
           let p = gl ? travelled : i * step;
-          if (gl) travelled += step * 2 ** (glideAt(gl, i, sr) / 12);
+          if (gl) travelled += step * 2 ** (gl(i) / 12);
           if (p >= span - 1 && mode !== 'loop') continue;
           if (mode === 'loop') p %= span - 1;
           const k = Math.floor(p), f = p - k;
@@ -432,17 +604,17 @@
   }
 
   // The notes as the channels of a recording: the granular instrument can be stereo, the rest are mono.
-  function channels(notes, instrument, sr, bpm, offsetS, length, sample) {
+  function channels(notes, instrument, sr, bpm, offsetS, length, sample, drive) {
     if (instrument !== 'Granular') {
-      const out = render(notes, instrument, sr, bpm, offsetS, length, sample);
+      const out = render(notes, instrument, sr, bpm, offsetS, length, sample, drive);
       return out.right ? [out, out.right] : [out];
     }
-    return Granular().render(notes, sample || Granular().fresh(), sr, bpm, offsetS, length);
+    return Granular().render(notes, sample || Granular().fresh(), sr, bpm, offsetS, length, linksOf(drive));
   }
 
   // channels() in slices, for any instrument but the granular one.
-  function* work(notes, instrument, sr, bpm, offsetS, length, sample) {
-    const out = yield* rendering(notes, instrument, sr, bpm, offsetS, length, sample);
+  function* work(notes, instrument, sr, bpm, offsetS, length, sample, drive) {
+    const out = yield* rendering(notes, instrument, sr, bpm, offsetS, length, sample, drive);
     return out.right ? [out, out.right] : [out];
   }
 
@@ -454,31 +626,63 @@
     const at = Math.max(0, Math.round(c.offsetS * c.sr + n.start * (60 / c.bpm) * c.sr));
     const held = Math.round(n.length * (60 / c.bpm) * c.sr);
     if (at >= c.length) return null;
-    const { instrument, sample } = c;
-    if (instrument === 'Sampler') return sample ? samplerVoice(c, at, held, n.pitch, sample, glideOf(c.notes, n)) : null;
-    if (instrument === 'Spectral') return sample && sample.model ? spectralVoice(c, at, held, n.pitch, sample) : null;
-    if (instrument === 'Drum kit') return hitVoice(c, at, kitHit(n.pitch, c.sr), 1);
-    if (instrument === 'Drum synth') {
-      const semis = drumSemis(n), hit = (sample && sample.hits && sample.hits[semis]) || drumHit(sample && sample.voice, semis, c.sr);
-      return hitVoice(c, at, hit, 0.5 + 0.5 * (n.velocity === undefined ? 1 : n.velocity));
+    const links = c.links;
+    const voice = makeVoice(c, n, at, held, links);
+    if (!voice || !links || !links.level) return voice;
+    return levelled(voice, levelOf(links.level, c.sr, { start: at, held }));
+  }
+
+  function makeVoice(c, n, at, held, links) {
+    const { instrument, sr } = c, timing = { start: at, held };
+    let { sample } = c;
+    // The pitch over the note: null when it just stays where it is.
+    const bend = (gl) => {
+      const made = bendOf(gl, links && links.pitch, sr, timing);
+      if (made && links && links.pitch) made.modulated = true;
+      return made;
+    };
+    const taken = (key, base) => once(links && links[key], base, sr, timing);
+    // The instrument's settings as this note takes them.
+    const settings = (of, keys) => {
+      if (!links || !of) return of;
+      const out = { ...of };
+      for (const [key, fallback] of keys) if (links[key]) out[key] = taken(key, of[key] ?? fallback);
+      return out;
+    };
+    if (instrument === 'Sampler') return sample ? samplerVoice(c, at, held, n.pitch, settings(sample, [['attack', 0.002], ['release', 0.05]]), bend(glideOf(c.notes, n))) : null;
+    if (instrument === 'Spectral') {
+      if (!sample || !sample.model) return null;
+      const set = settings(sample, [['position', 0], ['speed', 1], ['blur', 0], ['tilt', 0], ['attack', 0.005], ['release', 0.08]]);
+      return spectralVoice(c, at, held, n.pitch + (links && links.pitch ? sum(links.pitch, at + Math.min(held, Math.round(0.02 * sr)), sr, timing) : 0), set);
     }
-    if (WAVES.includes(instrument)) return waveVoice(c, at, held, n.pitch, instrument, glideOf(c.notes, n));
-    return synthVoice(c, at, held, n.pitch, c.preset || Synth().PRESETS[instrument] || Synth().PRESETS.Pluck, glideOf(c.notes, n));
+    if (instrument === 'Drum kit') return hitVoice(c, at, kitHit(n.pitch, sr), 1, bend(null));
+    if (instrument === 'Drum synth') {
+      const made = drumHitKey(n, links, sample && sample.voice, sr, timing);
+      const hit = (sample && sample.hits && sample.hits[made.key]) || drumHit(made.voice, made.semis, sr);
+      return hitVoice(c, at, hit, 0.5 + 0.5 * (n.velocity === undefined ? 1 : n.velocity), bend(null));
+    }
+    if (WAVES.includes(instrument)) return waveVoice(c, at, held, n.pitch, instrument, bend(glideOf(c.notes, n)));
+    let sound = c.preset || Synth().PRESETS[instrument] || Synth().PRESETS.Pluck, timbre = null;
+    if (links) {
+      sound = settings(sound, [['attack', 0], ['decay', 0], ['sustain', 0], ['release', 0]]);
+      for (const key of ['cutoff', 'res', 'noise']) if (links[key]) (timbre = timbre || {})[key] = moving(links[key], sound[key], sr, timing);
+    }
+    return synthVoice(c, at, held, n.pitch, sound, bend(glideOf(c.notes, n)), timbre);
   }
 
   // An instrument ready to play its notes a stretch at a time: spec is { notes, instrument, bpm,
   // offset (s), length (samples), sample, preset (a synth sound the audio thread may not have) }. mix() adds what sounds in samples `from` to from + n
   // into L and R (cleared by the caller); only L is written unless it is `stereo`.
   function player(spec, sr, changed = false) {
-    const { notes, instrument, bpm, offset, length, sample, preset } = spec;
-    const c = { notes, instrument, bpm, offsetS: offset, length, sample, preset, sr, changed, made: new Map() };
+    const { notes, instrument, bpm, offset, length, sample, preset, drive } = spec;
+    const c = { notes, instrument, bpm, offsetS: offset, length, sample, preset, sr, changed, links: linksOf(drive), made: new Map() };
     // The granular instrument's voices are with the rest of it, in granular.js.
     const grains = instrument === 'Granular';
     const sound = grains && { ...Granular().DEFAULTS, ...sample };
-    const voices = grains ? Granular().voices(notes, sound, sr, bpm, offset, length)
+    const voices = grains ? Granular().voices(notes, sound, sr, bpm, offset, length, linksOf(drive))
       : notes.map((n) => voiceOfNote(c, n)).filter((v) => v && v.from < v.to);
     return {
-      stereo: grains ? sound.stereo > 0 : instrument === 'Sampler' && !!sample && hasPan(sample),
+      stereo: grains ? sound.stereo > 0 || !!(drive && drive.some((l) => l.key === 'stereo')) : instrument === 'Sampler' && !!sample && hasPan(sample),
       mix(L, R, from, n) {
         for (const v of voices) {
           const a = Math.max(from, v.from), b = Math.min(from + n, v.to);
@@ -489,15 +693,15 @@
   }
 
   // The notes as a mono recording of `length` samples (any instrument but the granular one).
-  function render(notes, instrument, sr, bpm, offsetS, length, sample) {
-    const steps = rendering(notes, instrument, sr, bpm, offsetS, length, sample);
+  function render(notes, instrument, sr, bpm, offsetS, length, sample, drive) {
+    const steps = rendering(notes, instrument, sr, bpm, offsetS, length, sample, drive);
     let step;
     do step = steps.next(); while (!step.done);
     return step.value;
   }
 
   // The same a note at a time, for the page to do in slices: yields between notes.
-  function* rendering(notes, instrument, sr, bpm, offsetS, length, sample) {
+  function* rendering(notes, instrument, sr, bpm, offsetS, length, sample, drive) {
     const out = new Float32Array(length), beat = (60 / bpm) * sr;
     if (instrument === 'Sampler' && sample && hasPan(sample)) out.right = new Float32Array(length);
     // What the recording held that is not a note (breath, noise, the hits) stays where it was.
@@ -506,7 +710,7 @@
       for (let i = 0; i < sample.residual.length; i++) { const j = from + i; if (j >= 0 && j < length) out[j] += g * sample.residual[i]; }
     }
     if (instrument !== 'Note edit') {
-      const c = { notes, instrument, bpm, offsetS, length, sample, sr, made: new Map() };
+      const c = { notes, instrument, bpm, offsetS, length, sample, sr, links: linksOf(drive), made: new Map() };
       for (const n of notes) {
         const v = voiceOfNote(c, n);
         if (v && v.from < v.to) v.run(out, out.right || null, 0, v.from - v.at, v.to - v.at);
@@ -523,7 +727,7 @@
     return out;
   }
 
-  const api = { drumHit, drumSemis, player, playable, slicePiece, hasPan, glideOf, DRUMS, SLICE_BASE, instruments, slicesFor, render, channels, work, SLICE_DEFAULTS, sliceSettings };
+  const api = { targets, linksOf, drumHit, drumSemis, drumHitKey, player, playable, slicePiece, hasPan, glideOf, DRUMS, SLICE_BASE, instruments, slicesFor, render, channels, work, SLICE_DEFAULTS, sliceSettings };
   api.source = String(midiModule); // for the audio thread
   if (typeof module !== 'undefined') module.exports = api;
   else root.Midi = api;

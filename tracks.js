@@ -73,10 +73,23 @@ function instrumentDevice(track) {
   const sampler = track.instrument === 'Sampler', spectral = track.instrument === 'Spectral', granular = track.instrument === 'Granular';
   if (track.instrument === 'Note edit') return noteEditDevice(track);
   if (track.instrument === 'Drum synth') return DrumUI.device(track, pick);
-  return make('section', { className: `device${sampler || spectral ? ' sampler' : granular ? ' sampler granular' : ''}` },
+  return withModulators(track, make('section', { className: `device${sampler || spectral ? ' sampler' : granular ? ' sampler granular' : ''}` },
     make('div', { className: 'title', textContent: sampler ? 'Sampler' : spectral ? 'Spectral instrument' : granular ? 'Granular synth' : 'Instrument' }),
     make('div', { className: 'body' }, make('label', {}, 'Sound ', pick), ...(sampler ? samplerControls(track) : spectral ? spectralControls(track) : granular ? granularControls(track) : [
-      make('small', { textContent: 'Double-click in the grid under the tracks to add notes. The effects to the right work on what this plays.' })])));
+      make('small', { textContent: 'Double-click in the grid under the tracks to add notes. The effects to the right work on what this plays.' })]))));
+}
+
+// Gives an instrument's device its modulators: the settings with a control there can have one dropped
+// on it, the others have a chip in the panel.
+function withModulators(track, device) {
+  const targets = ModRack.ofInstrument(track), chips = [];
+  for (const spec of targets) {
+    const row = device.querySelector(`[data-mod="${spec.key}"]`);
+    if (row) ModRack.target(row, { ...spec, holder: track, device: 'instrument' });
+    else chips.push({ ...spec });
+  }
+  device.querySelector('.body').append(ModRack.panel(track, 'instrument', targets, chips));
+  return device;
 }
 
 // --------------------------------------------------------------------- sampler
@@ -291,7 +304,9 @@ function samplerControls(track) {
     const output = make('output', { textContent: show(sample[key]) });
     input.oninput = () => { sample[key] = Number(input.value); output.textContent = show(sample[key]); instrumentMoved(track, sliced(track) ? Midi.SLICE_BASE : sample.root); };
     input.onchange = () => { notesChanged(track); audition(track, sliced(track) ? Midi.SLICE_BASE : sample.root); };
-    return make('label', {}, label, input, output);
+    const made = make('label', {}, label, input, output);
+    made.dataset.mod = key;
+    return made;
   };
   const ms = (v) => `${Math.round(v * 1000)} ms`;
   if (sample.slices) {
@@ -404,6 +419,9 @@ function effectDevice(track, fx, index) {
         addNext('Add an effect after this one', index + 1, 'Add after…')]),
       button('✕', 'Remove', () => { track.fx.splice(index, 1); chainChanged(); })));
   const body = make('div', { className: 'body' });
+  // What of this effect modulators can move.
+  fx.id = fx.id || newId();
+  const targets = track.owner ? [] : ModRack.ofEffect(fx), device = `fx ${fx.id}`;
   for (const [key, label, min, max, step, start, unit] of def.controls) {
     const names = def.choices && def.choices[key];
     if (names) { // a list of names, the value being the place in it
@@ -430,6 +448,8 @@ function effectDevice(track, fx, index) {
     const moved = (fx.mods || []).some((m) => m.key === key);
     const row = make('label', { className: moved ? 'modulated' : '', title: def.stream ? 'Right-click to add an LFO or envelope follower' : '' }, label + (moved ? ' 〰' : ''), input, output);
     if (def.stream) { row.oncontextmenu = (e) => modMenu(e, track, fx, key); row.modRef = { fx, key }; }
+    const movable = !track.owner && targets.find((t) => t.key === key);
+    if (movable) ModRack.target(row, { ...movable, holder: track, device });
     body.append(row);
   }
   if (fx.type === 'graph') body.append(...makeMiniEq(fx));
@@ -443,11 +463,12 @@ function effectDevice(track, fx, index) {
   if (fx.type === 'fshift') typedControls(body, fx);
   const modules = modPanel(track, fx);
   if (modules) body.append(modules);
-  const device = make('section', { className: `device fx${fx.type === 'duck' || fx.type === 'vst' || fx.type === 'flanger' || fx.type === 'bandsplit' || fx.type === 'trash' || fx.type === 'transient' ? ' wide' : fx.type === 'graph' ? ' graphDevice' : ''}${fx.on ? '' : ' off'}` }, title, body);
+  if (targets.length) body.append(ModRack.panel(track, device, targets));
+  const section = make('section', { className: `device fx${fx.type === 'duck' || fx.type === 'vst' || fx.type === 'flanger' || fx.type === 'bandsplit' || fx.type === 'trash' || fx.type === 'transient' ? ' wide' : fx.type === 'graph' ? ' graphDevice' : ''}${fx.on ? '' : ' off'}` }, title, body);
   title.ondragstart = (e) => e.dataTransfer.setData('text/fx', String(index));
-  device.ondragover = (e) => { if (e.dataTransfer.types.includes('text/fx')) e.preventDefault(); };
-  device.ondrop = (e) => { e.preventDefault(); moveEffect(track, Number(e.dataTransfer.getData('text/fx')), index); };
-  return device;
+  section.ondragover = (e) => { if (e.dataTransfer.types.includes('text/fx')) e.preventDefault(); };
+  section.ondrop = (e) => { e.preventDefault(); moveEffect(track, Number(e.dataTransfer.getData('text/fx')), index); };
+  return section;
 }
 
 // The transient designer's pitch envelope: across is the length of a hit, up is how many semitones
@@ -662,12 +683,16 @@ function vstControls(body, fx) {
     note.textContent = 'To use VSTs, run  python vsthost/vsthost.py  in the app\'s folder and open the address it shows (http://127.0.0.1:8766/). See vsthost/README.md.';
   };
   const changed = () => audioChanged();
+  // A plugin playing live hears a knob as it is moved, before the export's copy is worked out.
+  const turn = (key, v) => { fx.params.values = { ...fx.params.values, [key]: v }; syncPlugins(); };
+  const shown = new Map(); // parameter -> shows its value, as the plugin's window changes it
   const setting = (p) => {
     const value = fx.params.values[p.key] ?? p.value;
     const keep = (v) => { fx.params.values = { ...fx.params.values, [p.key]: v }; changed(); };
     if (p.type === 'bool') {
       const tick = make('input', { type: 'checkbox', checked: !!value });
       tick.onchange = () => keep(tick.checked);
+      shown.set(p.key, (v) => { tick.checked = !!v; });
       return make('label', { className: 'check' }, tick, p.name);
     }
     if (p.type === 'choice') {
@@ -675,14 +700,16 @@ function vstControls(body, fx) {
       for (const c of p.choices) pick.add(new Option(c, c));
       pick.value = value;
       pick.onchange = () => keep(pick.value);
+      shown.set(p.key, (v) => { pick.value = v; });
       return make('label', {}, p.name, pick);
     }
     const input = make('input', { type: 'range', min: p.min ?? 0, max: p.max ?? 1, step: p.step || 'any' });
     input.value = value;
     const show = (v) => `${Number(Number(v).toFixed(2))} ${p.unit || ''}`;
     const output = make('output', { textContent: show(value) });
-    input.oninput = () => { output.textContent = show(input.value); };
-    input.onchange = () => keep(Number(input.value)); // worked out when let go
+    input.oninput = () => { output.textContent = show(input.value); turn(p.key, Number(input.value)); };
+    input.onchange = () => keep(Number(input.value)); // the export's copy is worked out when let go
+    shown.set(p.key, (v) => { input.value = v; output.textContent = show(v); });
     return make('label', {}, p.name, input, output);
   };
   const fill = async () => {
@@ -704,7 +731,12 @@ function vstControls(body, fx) {
     open.onclick = async () => {
       open.disabled = true;
       try {
-        fx.params.values = (await VST.editor(fx.params.id, fx.params.values)).params;
+        // The window of the copy that is playing, so that what is changed in it is heard at once.
+        fx.params.values = VSTLive.has(fx.id) ? await VSTLive.editor(fx.id, (values) => {
+          fx.params.values = values;
+          for (const [key, v] of Object.entries(values)) shown.get(key)?.(v);
+          VSTLive.adopt(fx.id, values);
+        }) : (await VST.editor(fx.params.id, fx.params.values)).params;
         chainChanged();
       } catch (e) {
         status(e.message);
@@ -712,6 +744,8 @@ function vstControls(body, fx) {
       }
     };
     body.append(open, ...vstInfo.get(fx.params.id).params.map(setting));
+    const trouble = VSTLive.status(fx.id);
+    if (trouble) body.append(make('small', { textContent: trouble }));
   };
   fill().catch((e) => { absent(); if (location.port === '8766') note.textContent = e.message; });
 }
@@ -935,7 +969,9 @@ function activateSound(track, note) {
 function renderSubs(track, bpm, offset, length) {
   const sound = soundOf(track), noteEdit = track.instrument === 'Note edit';
   // The leftover sound of a recording is not part of any one note.
-  const make1 = (notes, leftover = true) => Midi.channels(notes, track.instrument, state.sr, bpm, offset, length, noteEdit && !leftover ? { ...sound, keepResidual: false } : sound);
+  const drive = noteEdit || typeof ModRack === 'undefined' ? undefined : ModRack.drive(track);
+  if (typeof ModRack !== 'undefined') ModRack.note(track, drive);
+  const make1 = (notes, leftover = true) => Midi.channels(notes, track.instrument, state.sr, bpm, offset, length, noteEdit && !leftover ? { ...sound, keepResidual: false } : sound, drive);
   const subs = subsFor(track) ? Object.entries(track.subs || {}).filter(([, s]) => s.fx.some((f) => f.on)) : [];
   if (!subs.length) return make1(track.notes);
   const own = new Set(subs.map(([k]) => k));
@@ -991,8 +1027,10 @@ function renderMidi(track) {
     return;
   }
   // (A copy of the notes: one added or taken away meanwhile starts again, rather than upsetting this.)
-  const job = grains ? Granular.work(track.notes, soundOf(track), state.sr, bpm, offset, length)
-    : Midi.work(track.notes.slice(), track.instrument, state.sr, bpm, offset, length, soundOf(track));
+  const drive = ModRack.drive(track);
+  ModRack.note(track, drive);
+  const job = grains ? Granular.work(track.notes, soundOf(track), state.sr, bpm, offset, length, Midi.linksOf(drive))
+    : Midi.work(track.notes.slice(), track.instrument, state.sr, bpm, offset, length, soundOf(track), drive);
   let made = null;
   const slice = () => {
     const until = performance.now() + 5;

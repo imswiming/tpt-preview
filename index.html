@@ -129,6 +129,38 @@
   .modMenu button:hover { background: #343a45; }
   .modHead { grid-column: 1 / -1; background: none; border: 0; color: #98a0ab; text-align: left; padding: 4px 0; cursor: pointer; }
   .modPanel { grid-column: 1 / -1; }
+  /* Modulators (modrack.js) */
+  .modRack { flex: none; grid-column: 1 / -1; border-top: 1px solid var(--line); padding-top: 6px; margin-top: 4px; display: flex; flex-direction: column; gap: 6px; min-width: 330px; max-width: 520px; }
+  .modHead { align-self: flex-start; }
+  .modTabs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  .modTab { display: flex; align-items: center; gap: 5px; padding: 3px 8px 3px 4px; border: 1px solid var(--line); border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; font-size: 11px; font-weight: 600; cursor: pointer; }
+  .modTab.on { border-bottom-color: var(--mod); background: #262b34; }
+  .modTab b { background: var(--mod); color: #10131a; border-radius: 8px; padding: 0 5px; font-size: 10px; }
+  .modHandle { color: var(--mod); cursor: grab; touch-action: none; padding: 0 3px; font-size: 15px; }
+  .modAdd { font-size: 11px; padding: 2px 6px; }
+  .modGraph { width: 100%; flex: none; height: 120px; border-radius: 6px; touch-action: none; display: block; }
+  .modKnobs { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
+  .modRack label.modKnob { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 10px; min-width: 58px; }
+  .modRack label.modKnob output { font-size: 11px; }
+  .modOptions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; }
+  .modRack .modOptions label, .modRack .modNumber { display: inline-flex; gap: 4px; align-items: center; }
+  .modOptions small { flex-basis: 100%; }
+  .modWarn { color: var(--accent); }
+  .modAssigns { display: flex; flex-direction: column; gap: 3px; }
+  .modAssign { display: grid; grid-template-columns: 1fr auto auto auto; gap: 6px; align-items: center; font-size: 12px; }
+  .modAssign output { min-width: 48px; }
+  .modRack .modNumber input[type=range], .modRack .modAssign input[type=range] { width: auto; }
+  .modRack .modOptions select { width: auto; }
+  .modRack input[type=checkbox] { width: auto; }
+  .modChips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .modRack label.modChip { border: 1px dashed var(--line); border-radius: 10px; padding: 1px 8px; font-size: 11px; cursor: context-menu; }
+  .modChip.modded, .modTarget.modded > span.knob { border-color: var(--mod); }
+  .modChip.modded { border-style: solid; color: var(--mod); }
+  .modTarget.modded > .knob { filter: drop-shadow(0 0 3px var(--mod)); }
+  .modOver { outline: 2px dashed var(--accent); outline-offset: 2px; border-radius: 6px; }
+  .modGhost { position: fixed; z-index: 60; pointer-events: none; background: #22262d; border: 1px solid; border-radius: 6px; padding: 2px 8px; font-size: 12px; }
+  .knob .linkRange { fill: none; stroke: var(--mod, #4cc2ff); stroke-width: 2.4; }
+  .knob .linkNow { fill: #fff; }
   .mod { border-top: 1px solid #2f343d; padding: 6px 0; display: grid; gap: 4px; }
   .modTitle { display: flex; gap: 10px; align-items: center; justify-content: space-between; font-weight: 600; }
   label.modulated { color: #ffd23c; }
@@ -627,6 +659,7 @@
 <script src="log.js"></script>
 <script src="dsp.js"></script>
 <script src="vst.js"></script>
+<script src="vstlive.js"></script>
 <script src="engine.js"></script>
 <script src="tape.js"></script>
 <script src="pool.js"></script>
@@ -650,8 +683,10 @@
 <script src="clips.js"></script>
 <script src="spectralui.js"></script>
 <script src="granularui.js"></script>
+<script src="keyboardui.js"></script>
 <script src="automation.js"></script>
 <script src="modulation.js"></script>
+<script src="modrack.js"></script>
 <script src="macros.js"></script>
 <script src="layout.js"></script>
 <script src="knobs.js"></script>

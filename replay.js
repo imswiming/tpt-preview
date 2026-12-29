@@ -283,7 +283,8 @@ const Replay = (() => {
     const tapes = [];
     const here = new Set();
     const stems = plan.graph.stems.map((stem) => {
-      if (plan.head !== 'tracks' || stem.id === undefined || !(stem.inst || stem.fx.length)) return stem;
+      // (A plugin playing live keeps state no recording can stand in for: its track is left to run.)
+      if (plan.head !== 'tracks' || stem.id === undefined || !(stem.inst || stem.fx.length) || JSON.stringify(stem.fx).includes('"type":"vst"')) return stem;
       const rec = recordOf(stem.id), changed = look(rec, stem, plan);
       rec.usable = true;
       here.add(stem.id);

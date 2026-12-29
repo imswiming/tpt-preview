@@ -25,14 +25,24 @@ const Instruments = (() => {
   }
 
   // The instrument and its settings, with recordings swapped for names (see Live.pack).
+  // What the player is told about an instrument: its sound and what modulators are assigned to it.
   function sound(track, bpm, buffers, notes, sr) {
+    const drive = typeof ModRack !== 'undefined' ? ModRack.drive(track) : undefined;
+    const out = bare(track, bpm, buffers, notes, sr, drive);
+    if (drive) out.drive = Live.pack(drive, idOf, buffers);
+    return out;
+  }
+  function bare(track, bpm, buffers, notes, sr, drive) {
     const { instrument } = track;
     // A drum synth's hits are worked out here, one for each pitch wanted, and played there.
     if (instrument === 'Drum synth') {
       const voice = (soundOf(track) || {}).voice, hits = {};
+      // (Where modulators move the blocks, a note has the hit they make of it.)
+      const links = Midi.linksOf(drive), beat = (60 / bpm) * sr, start = grid().offset * sr;
       for (const n of notes) {
-        const semis = Midi.drumSemis(n);
-        if (!(semis in hits)) hits[semis] = Midi.drumHit(voice, semis, sr);
+        const timing = { start: Math.max(0, Math.round(start + n.start * beat)), held: Math.round(n.length * beat) };
+        const made = Midi.drumHitKey(n, links, voice, sr, timing);
+        if (!(made.key in hits)) hits[made.key] = Midi.drumHit(made.voice, made.semis, sr);
       }
       return Live.pack({ instrument, bpm, sample: { voice, hits } }, idOf, buffers);
     }

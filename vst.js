@@ -67,7 +67,8 @@
       for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i) & 0xff;
     }
     if (xhr.status !== 200) {
-      let message = `The VST host answered ${xhr.status}`;
+      // (A plain file server, as serve.py is, knows nothing of this address.)
+      let message = xhr.status === 404 || xhr.status === 501 ? 'The VST host is not running (start vsthost/vsthost.py)' : `The VST host answered ${xhr.status}`;
       try { message = JSON.parse(new TextDecoder().decode(bytes)).error || message; } catch (e) { /* not JSON */ }
       throw new Error(message);
     }

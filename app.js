@@ -318,6 +318,7 @@ async function patchAhead() {
 function audioChanged() {
   if (typeof Replay !== 'undefined') Replay.changed();
   if (typeof feedMods === 'function') feedMods();
+  if (typeof ModRack !== 'undefined') { if (!pointerHeld) ModRack.refresh(); ModRack.compile(); }
   if (typeof subsTouched === 'function') subsTouched();
   renderAgain = true;
   updateLive(); // what can be done while playing is heard at once
@@ -433,7 +434,7 @@ function renderJob() {
   const drop = [...held].filter((k) => !used.has(k));
   drop.forEach((k) => { held.delete(k); ownStems.delete(k); });
   return {
-    resend: again, add, drop, tracks: heardTracks, sr: state.sr, total, onsets: state.onsets,
+    resend: again, vstStreams: VSTLive.possible(), add, drop, tracks: heardTracks, sr: state.sr, total, onsets: state.onsets,
     hear: state.hear, wet: Number($('wet').value), mono: $('monoCheck').checked,
     window: curves.region && !$('curvesPanel').hidden ? { start: curves.region.start, end: curves.region.end } : null,
     fx: fxNow(),
@@ -522,10 +523,27 @@ function versioned(list, where, onsets = state.onsets, span = length) {
   });
 }
 
+// Tells the VST bridge which plugin devices there are and how they are set (see vstlive.js).
+function syncPlugins() {
+  const seen = new Set(), list = [];
+  for (const track of [...state.tracks, state.masterTrack]) {
+    for (const fx of track?.fx || []) {
+      if (fx.type !== 'vst' || !fx.params.id) continue;
+      if (!fx.id || seen.has(fx.id)) fx.id = newId(); // (a copied track's devices need their own)
+      seen.add(fx.id);
+      list.push({ slot: fx.id, id: fx.params.id, params: fx.params.values });
+    }
+  }
+  VSTLive.sync(list, state.sr);
+}
+VSTLive.listen(() => audioChanged(), (message) => status(message));
+
 // Splits the work in two: a "head" the engine has to work out first (moving hits about, spectral
 // EQ and so on), and everything after it, which the player does as it plays. `key` names the head.
 function livePlan(quick = false) {
   if (typeof feedMods === 'function') feedMods();
+  if (typeof ModRack !== 'undefined') ModRack.compile();
+  syncPlugins();
   const tracks = active();
   if (!tracks.length || !tracks.every((t) => t.processed) || !made.original) return null;
   const fx = fxNow(), solo = tracks.some((t) => t.solo);
@@ -674,6 +692,8 @@ function livePlayer(from, range, plan) {
       // With "Replay unchanged tracks" on, tracks are marked for it and their recordings go along.
       const plan = Replay.wrap(made, start);
       const pool = corePool(state.sr);
+      const vst = VSTLive.links(); // the plugins' rings, to whichever thread plays each one
+      if (vst) pool?.vst(vst);
       const { graph, buffers, tapes, ...shared } = pool ? pool.update(plan, start) : plan;
       const { rings, bell, epoch } = shared;
       if (start && pool) start = { ...start, epoch };
@@ -681,7 +701,7 @@ function livePlayer(from, range, plan) {
       const drop = [...held].filter((key) => !buffers.has(key));
       add.forEach(([key]) => held.add(key));
       drop.forEach((key) => held.delete(key));
-      node.port.postMessage({ add, start, graph, drop, ...(pool ? { rings, bell } : null), ...(tapes && tapes.length ? { tape: tapes } : null) });
+      node.port.postMessage({ add, start, graph, drop, ...(vst ? { vst } : null), ...(pool ? { rings, bell } : null), ...(tapes && tapes.length ? { tape: tapes } : null) });
     },
     // Recordings for the decks (see replay.js), to whichever thread plays the tracks.
     tape(list) {

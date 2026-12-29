@@ -1731,11 +1731,44 @@
     }
     return points[points.length - 1][1];
   };
+  // The settings of an effect that modulators move (`p.driven`), as functions of the sample of the song.
+  // Worked out every 32 samples of the song, wherever a stretch begins, so the player and the export agree.
+  function driverOf(p, sr) {
+    const links = {};
+    for (const l of p.driven || []) links[l.key] = l;
+    return (key, fallback) => {
+      const link = links[key];
+      if (!link) return null;
+      const base = p[key] ?? fallback;
+      let last = -1, value = base;
+      return (at) => {
+        const k = at >> 5;
+        if (k !== last) { last = k; value = linkValue(link, base, 32 * k + 16, sr); }
+        return value;
+      };
+    };
+  }
+  // The transient designer's settings that may be moved, each as a function of the sample.
+  function transientDrive(p, sr, { mix, attackDb, sustainDb, driveDb, pitchAmount, layerHz, noiseHz }) {
+    const moved = driverOf(p, sr), gain = (db) => 10 ** (db / 20), keepOf = (hz) => Math.min(1, (2 * Math.PI * hz) / sr);
+    const fixed = (v) => () => v;
+    const through = (key, fallback, as) => { const f = moved(key, fallback); if (!f) return fixed(as(fallback)); let raw = null, out = 0; return (at) => { const v = f(at); if (v !== raw) { raw = v; out = as(v); } return out; }; };
+    const same = (v) => v, level = moved('layerDb', -12);
+    return {
+      mixAt: through('mix', mix, same), attAt: through('attackDb', attackDb, gain), susAt: through('sustainDb', sustainDb, gain),
+      driveAt: through('driveDb', driveDb, gain), pitchAt: through('pitchAmount', pitchAmount, same),
+      hzAt: through('layerHz', layerHz, same), keepAt: through('noiseHz', noiseHz, keepOf),
+      levelAt: level && ((at) => gain(level(at))), // null: the added sound's level is fixed
+      sustained: !!moved('sustainDb', 0) || sustainDb !== 0, pitched: !!moved('pitchAmount', 0) || pitchAmount > 0,
+    };
+  }
+
   function transientDesign(track, sr, p = {}, onsets = []) {
     const { mix = 1, hitMs = 80, attackDb = 0, sustainDb = 0, driveDb = 0, pitchAmount = 0, layer = 0, layerDb = -12, layerHz = 55, layerMs = 180, noiseHz = 6000, noiseMs = 25 } = p;
     const pitchEnv = (p.pitchEnv && p.pitchEnv.length ? p.pitchEnv : [[0, 24], [0.2, 0], [1, 0]]).slice().sort((a, b) => a[0] - b[0]);
     const hits = [...onsets].filter((o) => o >= 0).sort((a, b) => a - b), len = Math.max(8, Math.round((hitMs / 1000) * sr));
-    const att = 10 ** (attackDb / 20), sus = 10 ** (sustainDb / 20), drive = 10 ** (driveDb / 20), level = 10 ** (layerDb / 20);
+    const level = 10 ** (layerDb / 20);
+    const { mixAt, attAt, susAt, driveAt, pitchAt, hzAt, keepAt, levelAt, sustained, pitched } = transientDrive(p, sr, { mix, attackDb, sustainDb, driveDb, pitchAmount, layerHz, noiseHz });
     const shape = (i) => 0.5 + 0.5 * Math.cos((Math.PI * i) / len); // 1 at the hit, 0 after hitMs
     const layerOut = Array.from({ length: track.length }, () => null);
     return track.map((ch, c) => {
@@ -1747,58 +1780,58 @@
         for (let i = o; i < end; i++) peak = Math.max(peak, Math.abs(ch[i]));
         // The hit itself: louder or softer, and saturated.
         for (let i = o; i < end; i++) {
-          const w = shape(i - o), x = ch[i], g = 1 + (att - 1) * w;
+          const w = shape(i - o), x = ch[i], g = 1 + (attAt(i) - 1) * w, drive = driveAt(i);
           let y = x * g;
-          if (driveDb > 0) y = y * (1 - w) + (Math.tanh(y * drive) / Math.sqrt(drive)) * w;
+          if (drive > 1) y = y * (1 - w) + (Math.tanh(y * drive) / Math.sqrt(drive)) * w;
           out[i] = y;
         }
         // What rings after it, between this hit's length and the next hit, with a short ramp either side.
-        if (sustainDb !== 0) {
+        if (sustained) {
           const ramp = Math.round(0.01 * sr);
           for (let i = Math.min(end, next); i < next; i++) {
-            const g = 1 + (sus - 1) * Math.min(1, (i - end) / ramp, (next - i) / ramp);
+            const g = 1 + (susAt(i) - 1) * Math.min(1, (i - end) / ramp, (next - i) / ramp);
             out[i] = ch[i] * Math.max(0, g);
           }
         }
         // A copy of the hit played at the pitch the envelope gives (so faster or slower), faded in and out of the hit.
-        if (pitchAmount > 0) {
+        if (pitched) {
           let pos = 0;
           for (let i = 0; i < len && o + i < n; i++) {
             const r = 2 ** (envPoints(pitchEnv, i / len) / 12), at = o + pos, a = Math.floor(at), f = at - a;
             if (a + 1 >= n) break;
             const v = ch[a] * (1 - f) + ch[a + 1] * f, w = shape(i) * Math.min(1, (i + 1) / (0.002 * sr));
-            out[o + i] += (v - ch[o + i]) * pitchAmount * w;
+            out[o + i] += (v - ch[o + i]) * pitchAt(o + i) * w;
             pos += r;
           }
         }
         // New sound on the hit, as loud as the hit was.
         if (layer > 0 && peak > 1e-4) {
-          const strength = Math.min(1, peak) * level;
+          const strength = Math.min(1, peak) * (levelAt ? 1 : level);
           if (layer === 1 || layer === 3) {
             let phase = 0;
             const total = Math.min(n - o, Math.round((layerMs / 1000) * sr * 4));
             for (let i = 0; i < total; i++) {
               const t = i / sr, bend = envPoints(pitchEnv, Math.min(1, (i / sr) / Math.max(0.001, hitMs / 1000)));
-              phase += (2 * Math.PI * layerHz * 2 ** (bend / 12)) / sr;
-              extra[o + i] += strength * Math.sin(phase) * Math.exp(-t / (layerMs / 1000)) * Math.min(1, i / (0.001 * sr));
+              phase += (2 * Math.PI * hzAt(o + i) * 2 ** (bend / 12)) / sr;
+              extra[o + i] += strength * (levelAt ? levelAt(o + i) : 1) * Math.sin(phase) * Math.exp(-t / (layerMs / 1000)) * Math.min(1, i / (0.001 * sr));
             }
           }
           if (layer === 2 || layer === 3) {
-            const noise = ((s) => () => ((s = (s * 48271) % 2147483647) / 2147483647) * 2 - 1)(o % 2147483646 || 1), keep = Math.min(1, (2 * Math.PI * noiseHz) / sr);
+            const noise = ((s) => () => ((s = (s * 48271) % 2147483647) / 2147483647) * 2 - 1)(o % 2147483646 || 1);
             let low = 0, slow = 0;
             const total = Math.min(n - o, Math.round((noiseMs / 1000) * sr * 5));
             for (let i = 0; i < total; i++) {
               const v = noise();
-              low += keep * (v - low);
+              low += keepAt(o + i) * (v - low);
               slow += 0.05 * (low - slow); // the lows of the burst are taken off, leaving a click
-              extra[o + i] += strength * (low - slow) * 1.5 * Math.exp(-(i / sr) / (noiseMs / 1000));
+              extra[o + i] += strength * (levelAt ? levelAt(o + i) : 1) * (low - slow) * 1.5 * Math.exp(-(i / sr) / (noiseMs / 1000));
             }
           }
         }
       });
       void layerOut;
       for (let i = 0; i < n; i++) out[i] += extra[i];
-      for (let i = 0; i < n; i++) out[i] = ch[i] * (1 - mix) + out[i] * mix;
+      for (let i = 0; i < n; i++) { const mix = mixAt(i); out[i] = ch[i] * (1 - mix) + out[i] * mix; }
       return out;
     });
   }
@@ -1810,11 +1843,12 @@
     const { mix = 1, hitMs = 80, attackDb = 0, sustainDb = 0, driveDb = 0, pitchAmount = 0, layer = 0, layerDb = -12, layerHz = 55, layerMs = 180, noiseHz = 6000, noiseMs = 25 } = p;
     const pitchEnv = (p.pitchEnv && p.pitchEnv.length ? p.pitchEnv : [[0, 24], [0.2, 0], [1, 0]]).slice().sort((a, b) => a[0] - b[0]);
     const len = Math.max(8, Math.round((hitMs / 1000) * sr)), ramp = Math.round(0.01 * sr);
-    const att = 10 ** (attackDb / 20), sus = 10 ** (sustainDb / 20), drive = 10 ** (driveDb / 20), level = 10 ** (layerDb / 20);
+    const level = 10 ** (layerDb / 20);
+    const { mixAt, attAt, susAt, driveAt, pitchAt, hzAt, keepAt, levelAt, sustained, pitched } = transientDrive(p, sr, { mix, attackDb, sustainDb, driveDb, pitchAmount, layerHz, noiseHz });
     const shape = (i) => 0.5 + 0.5 * Math.cos((Math.PI * i) / len);
     const places = new Float64Array(len); // where in the hit the pitched copy reads, sample by sample
     let ahead = len;
-    if (pitchAmount > 0) {
+    if (pitched) {
       for (let i = 0, pos = 0; i < len; i++) {
         places[i] = pos;
         ahead = Math.max(ahead, Math.ceil(pos - i) + 2);
@@ -1825,9 +1859,8 @@
     const thumpLength = thumps ? Math.round((layerMs / 1000) * sr * 4) : 0, clickLength = clicks ? Math.round((noiseMs / 1000) * sr * 5) : 0;
     // New sound on a hit, made in order: each keeps its place from one stretch to the next.
     const voice = (o, peak, length) => {
-      const strength = Math.min(1, peak) * level;
+      const strength = Math.min(1, peak) * (levelAt ? 1 : level);
       let phase = 0, seed = o % 2147483646 || 1, low = 0, slow = 0;
-      const keep = Math.min(1, (2 * Math.PI * noiseHz) / sr);
       const thumpEnd = Math.min(length - o, thumpLength), clickEnd = Math.min(length - o, clickLength);
       let i = 0;
       return {
@@ -1838,15 +1871,15 @@
             const at = o + i - from;
             if (i < thumpEnd) {
               const bend = envPoints(pitchEnv, Math.min(1, (i / sr) / Math.max(0.001, hitMs / 1000)));
-              phase += (2 * Math.PI * layerHz * 2 ** (bend / 12)) / sr;
-              const v = strength * Math.sin(phase) * Math.exp(-(i / sr) / (layerMs / 1000)) * Math.min(1, i / (0.001 * sr));
+              phase += (2 * Math.PI * hzAt(o + i) * 2 ** (bend / 12)) / sr;
+              const v = strength * (levelAt ? levelAt(o + i) : 1) * Math.sin(phase) * Math.exp(-(i / sr) / (layerMs / 1000)) * Math.min(1, i / (0.001 * sr));
               if (at >= 0) extra[at] += v;
             }
             if (i < clickEnd) {
               const v = ((seed = (seed * 48271) % 2147483647) / 2147483647) * 2 - 1;
-              low += keep * (v - low);
+              low += keepAt(o + i) * (v - low);
               slow += 0.05 * (low - slow);
-              const click = strength * (low - slow) * 1.5 * Math.exp(-(i / sr) / (noiseMs / 1000));
+              const click = strength * (levelAt ? levelAt(o + i) : 1) * (low - slow) * 1.5 * Math.exp(-(i / sr) / (noiseMs / 1000));
               if (at >= 0) extra[at] += click;
             }
             if (i >= thumpEnd && i >= clickEnd) break;
@@ -1879,23 +1912,23 @@
           for (let c = 0; c < 2; c++) {
             const y = out[c];
             for (let i = Math.max(o, from), stop = Math.min(end, to); i < stop; i++) {
-              const w = shape(i - o), v = sample(c, i), g = 1 + (att - 1) * w;
+              const w = shape(i - o), v = sample(c, i), g = 1 + (attAt(i) - 1) * w, drive = driveAt(i);
               let s = v * g;
-              if (driveDb > 0) s = s * (1 - w) + (Math.tanh(s * drive) / Math.sqrt(drive)) * w;
+              if (drive > 1) s = s * (1 - w) + (Math.tanh(s * drive) / Math.sqrt(drive)) * w;
               y[i - from] = s;
             }
-            if (sustainDb !== 0) {
+            if (sustained) {
               for (let i = Math.max(end, from), stop = Math.min(next, to); i < stop; i++) {
-                const g = 1 + (sus - 1) * Math.min(1, (i - end) / ramp, (next - i) / ramp);
+                const g = 1 + (susAt(i) - 1) * Math.min(1, (i - end) / ramp, (next - i) / ramp);
                 y[i - from] = sample(c, i) * Math.max(0, g);
               }
             }
-            if (pitchAmount > 0) {
+            if (pitched) {
               for (let i = Math.max(0, from - o), stop = Math.min(len, length - o, to - o); i < stop; i++) {
                 const place = o + places[i], a = Math.floor(place), f = place - a;
                 if (a + 1 >= length) break;
                 const v = sample(c, a) * (1 - f) + sample(c, a + 1) * f, w = shape(i) * Math.min(1, (i + 1) / (0.002 * sr));
-                y[o + i - from] += (v - sample(c, o + i)) * pitchAmount * w;
+                y[o + i - from] += (v - sample(c, o + i)) * pitchAt(o + i) * w;
               }
             }
           }
@@ -1906,7 +1939,7 @@
         }
         for (let c = 0; c < 2; c++) {
           for (let i = 0; i < count; i++) out[c][i] += extra[c][i];
-          for (let i = 0; i < count; i++) out[c][i] = sample(c, from + i) * (1 - mix) + out[c][i] * mix;
+          for (let i = 0; i < count; i++) { const mix = mixAt(from + i); out[c][i] = sample(c, from + i) * (1 - mix) + out[c][i] * mix; }
         }
         return out;
       },
@@ -2066,10 +2099,91 @@
     return 1000 / hz;
   }
 
-  function modValues(mods, at, sr) {
+  // ----------------------------------------------------------------- modulators
+  // A track's modulators (envelopes, LFOs, followers), as the page compiles them: plain data, so the
+  // audio thread, the workers and the export all work out the same number for the same sample.
+  //   { type: 'env', a, h, d, s, r (seconds, s 0..1), ca, cd, cr (bends, -1..1), trig: [on, off, on, off...] (samples) }
+  //   { type: 'lfo', points: [[x, y, bend]] or shape, rateHz, beats, beatsCustom, bpm, phase, trig: as above, or null }
+  //   { type: 'follow', levels: one 0..1 value every ENV_BLOCK samples }
+  // A segment's bend: 0 is straight, above it slow to start, below it quick to start.
+  const bendAt = (x, c) => (x <= 0 ? 0 : x >= 1 ? 1 : !c || Math.abs(c) < 1e-3 ? x : Math.expm1(6 * c * x) / Math.expm1(6 * c));
+
+  // The envelope `t` seconds after its trigger, its gate open for `gate` seconds, starting from `from`
+  // (where the one before it had got to).
+  function ahdsr(e, t, gate, from = 0) {
+    const held = (u) => {
+      if (u < e.a) return from + (1 - from) * bendAt(u / e.a, e.ca);
+      u -= e.a;
+      if (u < e.h) return 1;
+      u -= e.h;
+      return u < e.d ? 1 - (1 - e.s) * bendAt(u / e.d, e.cd) : e.s;
+    };
+    if (t < 0) return 0;
+    if (t < gate) return held(t);
+    return t - gate < e.r ? held(gate) * (1 - bendAt((t - gate) / e.r, e.cr)) : 0;
+  }
+
+  // The number of the last trigger at or before sample `at`, or -1.
+  function triggerAt(trig, at) {
+    let lo = 0, hi = trig.length / 2 - 1, found = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (trig[2 * mid] <= at) { found = mid; lo = mid + 1; } else hi = mid - 1; }
+    return found;
+  }
+
+  // An LFO's height (0..1) at `p` of its cycle.
+  function lfoHeight(m, p, cycle) {
+    const list = m.points;
+    if (!list || !list.length) return lfoShape(m, p, cycle);
+    let i = 0;
+    while (i < list.length && list[i][0] <= p) i++;
+    // Round the end of the cycle to its start.
+    const a = i ? list[i - 1] : [list[list.length - 1][0] - 1, list[list.length - 1][1], list[list.length - 1][2]];
+    const b = i < list.length ? list[i] : [list[0][0] + 1, list[0][1]];
+    return b[0] - a[0] < 1e-9 ? b[1] : a[1] + (b[1] - a[1]) * bendAt((p - a[0]) / (b[0] - a[0]), a[2]);
+  }
+
+  // What a modulator says (0..1) at sample `at` of the song. `voice` is a note being played,
+  // { start, held } in samples: envelopes (and retriggered LFOs) then follow that note alone.
+  function sourceValue(m, at, sr, voice) {
+    if (m.type === 'follow') return envAt(m, at);
+    if (m.type === 'env') {
+      if (voice) return ahdsr(m, (at - voice.start) / sr, voice.held / sr);
+      const trig = m.trig || [], k = triggerAt(trig, at);
+      if (k < 0) return 0;
+      const on = trig[2 * k], gate = (trig[2 * k + 1] - on) / sr;
+      const from = k ? ahdsr(m, (on - trig[2 * k - 2]) / sr, (trig[2 * k - 1] - trig[2 * k - 2]) / sr) : 0;
+      return ahdsr(m, (at - on) / sr, gate, from);
+    }
+    let since = at, shift = 0;
+    if (m.trig) {
+      if (voice) since = at - voice.start;
+      else { const k = triggerAt(m.trig, at); if (k >= 0) since = at - m.trig[2 * k]; }
+    }
+    const cycles = lfoCycles(m, since, sr) + shift, cycle = Math.floor(cycles);
+    return lfoHeight(m, cycles - cycle, cycle);
+  }
+
+  // Where a setting is along its range (0..1) and back; wide ones such as frequencies go by ratio.
+  const along = (l, v) => (l.log ? Math.log(v / l.lo) / Math.log(l.hi / l.lo) : (v - l.lo) / (l.hi - l.lo || 1));
+  const back = (l, u) => (l.log ? l.lo * (l.hi / l.lo) ** u : l.lo + (l.hi - l.lo) * u);
+
+  // A setting with its assignments: `link` is { lo, hi, log, base, parts: [{ depth, src }] }. Each
+  // adds `depth` of the whole range, times what its modulator says.
+  function linkValue(link, base, at, sr, voice) {
+    let add = 0;
+    for (const p of link.parts) add += p.depth * sourceValue(p.src, at, sr, voice);
+    if (!add) return base;
+    return back(link, Math.min(1, Math.max(0, along(link, Math.min(link.hi, Math.max(link.lo, base))) + add)));
+  }
+
+  function modValues(mods, at, sr, now) {
     const out = {};
     for (const m of mods || []) {
       if (m.on === false) continue;
+      if (m.kind === 'link') {
+        out[m.key] = linkValue(m, out[m.key] ?? (now && now[m.key]) ?? m.base, at, sr);
+        continue;
+      }
       if (m.kind === 'notes') {
         const ms = noteDelayAt(m, at);
         if (ms !== null) out[m.key] = Math.min(m.max, Math.max(m.min, ms));
@@ -2483,7 +2597,7 @@
   function modulatedBand(out, sr, band) {
     const BLOCK = 256, n = out[0].length, memory = out.map(() => []);
     for (let i = 0; i < n; i += BLOCK) {
-      const len = Math.min(BLOCK, n - i), sections = eqSections({ ...band, ...modValues(band.mods, i + len / 2, sr) }, sr);
+      const len = Math.min(BLOCK, n - i), sections = eqSections({ ...band, ...modValues(band.mods, i + len / 2, sr, band) }, sr);
       out.forEach((ch, c) => {
         sections.forEach(([b0, b1, b2, a1, a2], s) => {
           const z = memory[c][s] || (memory[c][s] = [0, 0]);
@@ -2822,13 +2936,34 @@
     return { lead, body, stretchOf, fades, turns };
   }
 
+  // How each hit is shifted. Where modulators move the times (`params.driven`), each hit takes the
+  // values as they are 20 ms into it; `lead` and `body` cover the furthest they can go.
+  function shiftsOf(sr, params) {
+    const driven = params.driven;
+    if (!driven || !driven.length) { const how = hitShift(sr, params); return { lead: how.lead, body: how.body, of: () => how }; }
+    const far = (end) => hitShift(sr, { ...params, ...Object.fromEntries(driven.map((l) => [l.key, l[end]])) });
+    const made = new Map();
+    return {
+      lead: far('min').lead, body: far('max').body,
+      of(onset) {
+        let how = made.get(onset);
+        if (!how) {
+          const at = onset + Math.round(0.02 * sr);
+          if (made.size > 4000) made.clear();
+          made.set(onset, (how = hitShift(sr, { ...params, ...Object.fromEntries(driven.map((l) => [l.key, linkValue(l, params[l.key] || 0, at, sr)])) })));
+        }
+        return how;
+      },
+    };
+  }
+
   function shiftBands(track, sr, onsets, params = {}) {
     const out = track.map((ch) => Float32Array.from(ch));
     const { lowMs = 0, midMs = 0, highMs = 0 } = params;
-    if (!lowMs && !midMs && !highMs) return out;
-    const len = track[0].length, how = hitShift(sr, params);
+    if (!lowMs && !midMs && !highMs && !params.driven) return out;
+    const len = track[0].length, shifts = shiftsOf(sr, params);
     onsets.forEach((onset, index) => {
-      const part = how.stretchOf(onsets, index, len);
+      const how = shifts.of(onset), part = how.stretchOf(onsets, index, len);
       if (!part) return;
       const { start, end } = part, size = nextPow2((end - start) * 2), half = size / 2;
       const shape = how.fades(part), turn = how.turns(size);
@@ -2853,8 +2988,8 @@
   // The same for the player, a stretch of the song at a time (see transientRun). Both channels go
   // through one transform, which halves the work done at each hit.
   function shiftRun(sr, params = {}) {
-    const how = hitShift(sr, params);
-    const change = (x, at, from, part) => {
+    const shifts = shiftsOf(sr, params);
+    const change = (x, at, from, part, how) => {
       const { start, end } = part, size = nextPow2((end - start) * 2), half = size / 2;
       const shape = how.fades(part), turn = how.turns(size);
       const re = new Float64Array(size), im = new Float64Array(size);
@@ -2879,18 +3014,18 @@
       return [dre.subarray(0, end - start), dim.subarray(0, end - start)];
     };
     return {
-      past: how.lead + how.body,
-      ahead: how.lead + how.body,
+      past: shifts.lead + shifts.body,
+      ahead: shifts.lead + shifts.body,
       block(x, at, from, count, hits, length, state) {
         const to = from + count, kept = state.kept || (state.kept = new Map());
         const out = [new Float32Array(count), new Float32Array(count)];
         for (let c = 0; c < 2; c++) for (let i = 0; i < count; i++) out[c][i] = x[c][at + i] || 0;
         for (let k = 0; k < hits.length; k++) {
-          if (hits[k] - how.lead >= to) break;
-          const part = how.stretchOf(hits, k, length);
+          if (hits[k] - shifts.lead >= to) break;
+          const how = shifts.of(hits[k]), part = how.stretchOf(hits, k, length);
           if (!part || part.end <= from) continue;
           let delta = kept.get(part.start);
-          if (!delta) kept.set(part.start, (delta = change(x, at, from, part)));
+          if (!delta) kept.set(part.start, (delta = change(x, at, from, part, how)));
           for (let t = Math.max(part.start, from), stop = Math.min(part.end, to); t < stop; t++) {
             for (let c = 0; c < 2; c++) out[c][t - from] += delta[c][t - part.start];
           }
@@ -3383,7 +3518,7 @@
     return v.buffer;
   }
 
-  const api = { NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, ENV_BLOCK, envelopeLevels, modValues, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
+  const api = { NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
   api.source = String(dspModule); // for the background worker
   if (typeof module !== 'undefined') module.exports = api;
   else root.DSP = api;
