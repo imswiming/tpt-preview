@@ -133,6 +133,7 @@ const ModRack = (() => {
       src = { type: 'follow', levels };
     } else if (m.type === 'env') {
       src = { type: 'env', a: m.a / 1000, h: m.h / 1000, d: m.d / 1000, s: m.s, r: m.r / 1000, ca: m.ca, cd: m.cd, cr: m.cr, trig: triggers(holder, how, m) };
+      if (m.points) src.points = m.points.map(([ms, v, c]) => [ms / 1000, v, c]);
     } else {
       src = {
         type: 'lfo', shape: m.shape, points: m.points && m.points.map((p) => p.slice()).sort((a, b) => a[0] - b[0]),
@@ -394,30 +395,52 @@ const ModRack = (() => {
 
   // ------------------------------------------------------------ the envelope
   function envelopeEditor(holder, m) {
-    const view = surface('modGraph', 'Drag the dots for attack, hold, decay and sustain, and release. Drag a ring on a slope to bend it; double-click it to straighten.');
+    const view = surface('modGraph', 'Click to add a node. Drag a node to move it, or drag a line up and down to curve it. Right-click or double-click a node to remove it.');
     const { canvas } = view;
     const knobs = [
       knob(holder, m, 'a', 'ATTACK', 0, 10000, 1, time), knob(holder, m, 'h', 'HOLD', 0, 10000, 1, time), knob(holder, m, 'd', 'DECAY', 1, 10000, 1, time),
       knob(holder, m, 's', 'SUSTAIN', 0, 1, 0.001, (v) => `${(v * 100).toFixed(1)}%`), knob(holder, m, 'r', 'RELEASE', 1, 10000, 1, time),
     ];
-    let span = 0, held = null; // seconds across, kept still while dragging
-    const total = () => (m.a + m.h + m.d + m.r) / 1000;
+    let held = null; // ms across when not zoomed, kept still while dragging
+    const total = () => ((m.points ? m.points[m.points.length - 1][0] : m.a + m.h + m.d) + m.r) / 1000;
     const geometry = () => {
-      const w = canvas.clientWidth, h = canvas.clientHeight, pad = 7, seconds = held || Math.max(0.5, total() * 1.12);
-      return { w, h, seconds, X: (s) => pad + (s / seconds) * (w - 2 * pad), Y: (v) => pad + (1 - v) * (h - 2 * pad - 10), S: (x) => ((x - pad) / (w - 2 * pad)) * seconds, V: (y) => 1 - (y - pad) / (h - 2 * pad - 10) };
+      const w = canvas.clientWidth, h = canvas.clientHeight, pad = 7, view_ = CurveView.of(m, whole());
+      const from = view_.from / 1000, seconds = view_.span / 1000;
+      return { w, h, from, seconds, X: (s) => pad + ((s - from) / seconds) * (w - 2 * pad), Y: (v) => pad + (1 - v) * (h - 2 * pad - 10), S: (x) => from + ((x - pad) / (w - 2 * pad)) * seconds, V: (y) => 1 - (y - pad) / (h - 2 * pad - 10) };
     };
-    const a = () => m.a / 1000, h = () => (m.a + m.h) / 1000, d = () => (m.a + m.h + m.d) / 1000, r = () => total();
+    const whole = () => held || Math.max(500, total() * 1120);
+    const tenth = (ms) => Math.round(ms * 10) / 10;
+    const a = () => m.a / 1000, h = () => (m.a + m.h) / 1000, d = () => (m.points ? m.points[m.points.length - 1][0] : m.a + m.h + m.d) / 1000, r = () => total();
+    const top = () => (m.points ? m.points[m.points.length - 1][1] : m.s); // the height held
+    const shapeNow = () => ({ a: a(), h: m.h / 1000, d: m.d / 1000, s: m.s, r: m.r / 1000, ca: m.ca, cd: m.cd, cr: m.cr, points: m.points && m.points.map(([ms, v, c]) => [ms / 1000, v, c]) });
+    // The attack, hold, decay and sustain as nodes, so that more can be put among them.
+    const own = () => {
+      if (m.points) return;
+      m.points = [[0, 0, m.ca], [m.a, 1, m.h ? 0 : m.cd], ...(m.h ? [[m.a + m.h, 1, m.cd]] : []), [m.a + m.h + m.d, m.s, 0]];
+    };
     // The points that can be taken hold of: [x, y] in pixels, and what dragging each does.
+    const release = () => ({ at: [geometry().X(r()), geometry().Y(0)], move: (s) => { m.r = clamp((s - d()) * 1000, 0.1, 10000); } });
     const handles = () => {
+      if (m.points) {
+        const g = geometry();
+        return [...m.points.map(([ms, v], i) => ({
+          at: [g.X(ms / 1000), g.Y(v)], node: i,
+          move: (s, to) => {
+            const low = i ? m.points[i - 1][0] : 0, high = i + 1 < m.points.length ? m.points[i + 1][0] : 20000;
+            m.points[i][0] = i ? tenth(clamp(s * 1000, low, high)) : 0;
+            m.points[i][1] = Math.round(clamp(to, 0, 1) * 1000) / 1000;
+          },
+        })), release()];
+      }
       const g = geometry(), mid = (from, to, v0, v1, c) => [g.X((from + to) / 2), g.Y(v0 + (v1 - v0) * DSP.bendAt(0.5, c))];
       return [
         { at: [g.X(a()), g.Y(1)], move: (s) => { m.a = clamp(s * 1000, 0, 10000); } },
         { at: [g.X(h()), g.Y(1)], move: (s) => { m.h = clamp((s - a()) * 1000, 0, 10000); } },
-        { at: [g.X(d()), g.Y(m.s)], move: (s, v) => { m.d = clamp((s - h()) * 1000, 1, 10000); m.s = Math.round(clamp(v, 0, 1) * 1000) / 1000; } },
+        { at: [g.X(d()), g.Y(m.s)], move: (s, v) => { m.d = clamp((s - h()) * 1000, 0.1, 10000); m.s = Math.round(clamp(v, 0, 1) * 1000) / 1000; } },
         { at: [g.X(r()), g.Y(0)], move: (s) => { m.r = clamp((s - d()) * 1000, 1, 10000); } },
-        { at: mid(0, a(), 0, 1, m.ca), bend: 'ca', dir: -1 },
-        { at: mid(h(), d(), 1, m.s, m.cd), bend: 'cd', dir: 1 },
-        { at: mid(d(), r(), m.s, 0, m.cr), bend: 'cr', dir: 1 },
+        { at: mid(0, a(), 0, 1, m.ca), bend: 'ca', dir: 1 },
+        { at: mid(h(), d(), 1, m.s, m.cd), bend: 'cd', dir: -1 },
+        { at: mid(d(), r(), m.s, 0, m.cr), bend: 'cr', dir: -1 },
       ];
     };
     const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -428,20 +451,20 @@ const ModRack = (() => {
       const q = geometry();
       g.fillStyle = '#12151b';
       g.fillRect(0, 0, q.w, q.h);
-      // The time axis, in seconds.
-      const step = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10].find((s) => q.seconds / s <= 7) || 10;
+      // The time axis.
+      const { step, text } = CurveView.ticks(q.seconds * 1000);
       g.font = '10px system-ui';
-      for (let t = step; t < q.seconds; t += step) {
+      for (let ms = Math.ceil((q.from * 1000) / step) * step; ms < (q.from + q.seconds) * 1000; ms += step) {
         g.fillStyle = '#2a303a';
-        g.fillRect(Math.round(q.X(t)), 0, 1, q.h);
+        g.fillRect(Math.round(q.X(ms / 1000)), 0, 1, q.h);
         g.fillStyle = '#98a0ab';
-        g.fillText(`${+t.toFixed(2)} s`, q.X(t) + 3, q.h - 4);
+        g.fillText(text(ms), q.X(ms / 1000) + 3, q.h - 4);
       }
-      const shape = { a: a(), h: m.h / 1000, d: m.d / 1000, s: m.s, r: m.r / 1000, ca: m.ca, cd: m.cd, cr: m.cr }, gate = d();
+      const shape = shapeNow(), gate = d();
       g.beginPath();
-      g.moveTo(q.X(0), q.Y(0));
-      const last = q.X(r());
-      for (let x = Math.ceil(q.X(0)); x <= last; x++) g.lineTo(x, q.Y(DSP.ahdsr(shape, q.S(x), Math.max(gate, 1e-6))));
+      const left = Math.max(0, Math.floor(q.X(Math.max(0, q.from)))), last = Math.min(q.w, q.X(r()));
+      g.moveTo(left, q.Y(0));
+      for (let x = Math.max(left, Math.ceil(q.X(0))); x <= last; x++) g.lineTo(x, q.Y(DSP.ahdsr(shape, q.S(x), Math.max(gate, 1e-6))));
       g.lineTo(last, q.Y(0));
       g.fillStyle = 'rgba(76, 194, 255, .14)';
       g.fill();
@@ -460,39 +483,92 @@ const ModRack = (() => {
       for (const p of handles()) { const far = Math.hypot(p.at[0] - x, p.at[1] - y); if (far < least) { best = p; least = far; } }
       return best;
     };
+    const redraw = (done) => { knobs.forEach((k) => k.set()); changed(holder, done); view.paint(); };
+    // The segment under a point of the screen: which bend it has, and which way it goes.
+    const segment = (s) => {
+      if (s >= d() && s <= r()) return { get: () => m.cr, set: (c) => { m.cr = c; }, falls: true };
+      if (m.points) {
+        const i = m.points.findIndex((p, k) => k + 1 < m.points.length && s * 1000 >= p[0] && s * 1000 <= m.points[k + 1][0]);
+        return i < 0 ? null : { get: () => m.points[i][2] || 0, set: (c) => { m.points[i][2] = c; }, falls: m.points[i + 1][1] < m.points[i][1] };
+      }
+      if (s <= a()) return { get: () => m.ca, set: (c) => { m.ca = c; }, falls: false };
+      if (s > h() && s <= d()) return { get: () => m.cd, set: (c) => { m.cd = c; }, falls: true };
+      return null;
+    };
+    const addNode = (s, v) => {
+      own();
+      const ms = tenth(clamp(s * 1000, 0, 20000)), at = m.points.findIndex((p) => p[0] > ms);
+      const node = [ms, Math.round(clamp(v, 0, 1) * 1000) / 1000, 0];
+      if (at < 0) m.points.push(node); else m.points.splice(Math.max(1, at), 0, node);
+      redraw(true);
+    };
+    const removeNode = (i) => {
+      if (i === 0 || m.points.length <= 2) return;
+      m.points.splice(i, 1);
+      redraw(true);
+    };
     canvas.onpointerdown = (down) => {
-      const hit = near(down);
-      if (!hit) return;
       down.preventDefault();
+      const hit = near(down);
+      if (down.button === 2) { if (hit && hit.node !== undefined) removeNode(hit.node); return; }
+      if (down.detail >= 2 && hit) { if (hit.node !== undefined) removeNode(hit.node); else if (hit.bend) { m[hit.bend] = 0; redraw(true); } return; }
       canvas.setPointerCapture(down.pointerId);
-      held = geometry().seconds;
-      const from = hit.bend ? m[hit.bend] : 0, y0 = down.clientY;
+      held = whole();
+      const box = canvas.getBoundingClientRect(), q0 = geometry();
+      const s0 = Math.max(0, q0.S(down.clientX - box.left)), y0 = down.clientY;
+      const height = () => DSP.ahdsr(shapeNow(), s0, Math.max(d(), 1e-6));
+      const line = !hit && s0 <= r() && Math.abs(q0.Y(height()) - (down.clientY - box.top)) < 12 ? segment(s0) : null;
+      const from = hit?.bend ? m[hit.bend] : line ? line.get() : 0;
+      let moved = false, panned = down.clientX;
       canvas.onpointermove = (e) => {
+        if (!moved && Math.hypot(e.clientX - down.clientX, e.clientY - y0) < 4) return;
+        moved = true;
         const b = canvas.getBoundingClientRect(), q = geometry();
-        if (hit.bend) m[hit.bend] = Math.round(clamp(from + ((hit.dir * (y0 - e.clientY)) / 60) * -1, -1, 1) * 100) / 100;
-        else {
+        if (hit?.bend) m[hit.bend] = Math.round(clamp(from + (hit.dir * (e.clientY - y0)) / 60, -1, 1) * 100) / 100;
+        else if (hit) {
           hit.move(Math.max(0, q.S(e.clientX - b.left)), q.V(e.clientY - b.top));
-          for (const key of ['a', 'h', 'd', 'r']) m[key] = Math.round(m[key]);
-        }
-        knobs.forEach((k) => k.set());
-        changed(holder, false);
-        view.paint();
+          for (const key of ['a', 'h', 'd', 'r']) m[key] = tenth(m[key]);
+        } else if (!line) {
+          CurveView.pan(m, whole(), ((panned - e.clientX) / Math.max(1, canvas.clientWidth)) * CurveView.of(m, whole()).span);
+          panned = e.clientX;
+          view.paint();
+          return;
+        } else line.set(Math.round(clamp(from + ((e.clientY - y0) / 60) * (line.falls ? -1 : 1), -1, 1) * 100) / 100);
+        redraw(false);
       };
-      canvas.onpointerup = canvas.onpointercancel = () => {
+      canvas.onpointerup = canvas.onpointercancel = (e) => {
         canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
+        const q = geometry(), up = e.clientY - canvas.getBoundingClientRect().top;
         held = null;
-        changed(holder, true);
-        view.paint();
+        if (!moved && !hit && e.type === 'pointerup' && s0 < r()) addNode(s0, line ? height() : q.V(up));
+        else if (!moved && !hit && e.type === 'pointerup') addNode(s0, q.V(up));
+        else if (moved && (hit || line)) redraw(true);
+        else view.paint();
       };
     };
-    canvas.ondblclick = (e) => { const hit = near(e); if (hit && hit.bend) { m[hit.bend] = 0; changed(holder); view.paint(); } };
+    canvas.oncontextmenu = (e) => e.preventDefault();
+    CurveView.wheel(canvas, m, whole, (e) => geometry().S(e.clientX - canvas.getBoundingClientRect().left) * 1000, () => view.paint());
+    // The drawn curve as an LFO, which repeats in Hz or in time with the BPM. Its links are kept.
+    const toLfo = () => {
+      own();
+      const length = Math.max(1, m.points[m.points.length - 1][0] + m.r), seconds = length / 1000;
+      const beats = (seconds * grid().bpm) / 60;
+      const nearest = [0.125, 0.25, 0.5, 1, 2, 4, 8, 16].reduce((best, b) => (Math.abs(Math.log(b / beats)) < Math.abs(Math.log(best / beats)) ? b : best), 1);
+      const points = [...m.points.map(([ms, v, c], i) => [Math.min(0.9999, ms / length), v, i === m.points.length - 1 ? m.cr : c]), [0.9999, 0, 0]];
+      const made = { ...DEFAULTS.lfo(), type: 'lfo', id: m.id, on: m.on, shape: 0, points, beats: nearest, beatsCustom: nearest, rateHz: Math.round(100 / seconds) / 100 };
+      holder.modulators[holder.modulators.indexOf(m)] = made;
+      changed(holder);
+      showChain();
+    };
     const hits = triggerKind(holder, m) === 'hits';
     const row = make('div', { className: 'modOptions' },
+      make('button', { textContent: 'Make it an LFO', title: 'Repeat this curve over and over, at a rate in Hz or in time with the BPM', onclick: toLfo }),
+      ...(m.points ? [make('button', { textContent: 'Back to ADSR', title: 'Forget the extra nodes; the knobs shape it again', onclick: () => { delete m.points; changed(holder); showChain(); } })] : []),
       make('label', { title: 'What starts the envelope for effects. An instrument is always started by its notes.' }, 'Effects start at ',
         pick(holder, m, 'trigger', [['auto', holder.midi ? 'each note (automatic)' : 'each hit (automatic)'], ['notes', 'each note'], ['hits', 'each hit in the sound']], showChain)),
       ...(hits ? [make('label', { title: 'How easily a hit is found' }, 'Sensitivity ', number(holder, m, 'sens', 0.05, 1, 0.05, (v) => `${Math.round(v * 100)}%`)),
         make('label', { title: 'How long each hit holds the envelope open' }, 'Held ', number(holder, m, 'gate', 1, 2000, 1, time))] : []));
-    return [view.canvas, make('div', { className: 'modKnobs' }, ...knobs.map((k) => k.el)), row];
+    return [view.canvas, CurveView.buttons(m, whole, () => view.paint()), make('div', { className: 'modKnobs' }, ...knobs.map((k) => k.el)), row];
   }
   function number(holder, m, key, min, max, step, show) {
     const input = make('input', { type: 'range', min, max, step, value: m[key] });
@@ -504,7 +580,7 @@ const ModRack = (() => {
 
   // ----------------------------------------------------------------- the LFO
   function lfoEditor(holder, m) {
-    const view = surface('modGraph', 'Drag a point to move it, click to add one, right-click (or double-click) one to remove it. Drag between two points to bend the line.');
+    const view = surface('modGraph', 'Click to add a node. Drag a node to move it, or drag a line up and down to curve it. Right-click or double-click a node to remove it.');
     const { canvas } = view;
     const shape = () => (m.points ? { points: m.points.slice().sort((p, q) => p[0] - q[0]) } : { shape: m.shape });
     view.paint = () => {
@@ -568,9 +644,19 @@ const ModRack = (() => {
         view.paint();
       };
       const sorted2 = () => m.points.slice().sort((p, q) => p[0] - q[0]);
-      move(down);
-      canvas.onpointermove = move;
-      canvas.onpointerup = canvas.onpointercancel = () => { canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null; changed(holder, true); };
+      if (!bending) move(down);
+      let moved = false;
+      canvas.onpointermove = (e) => { if (bending && !moved && Math.abs(e.clientY - down.clientY) < 4) return; moved = true; move(e); };
+      canvas.onpointerup = canvas.onpointercancel = (e) => {
+        canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
+        if (bending && !moved && e.type === 'pointerup') {
+          const [x] = place(down), y = DSP.lfoHeight({ points: sorted2() }, x, 0);
+          bending.p[2] = bending.from;
+          m.points.push([x, y, 0]);
+        }
+        changed(holder, true);
+        view.paint();
+      };
     };
     canvas.ondblclick = (e) => { const i = near(e); if (i >= 0) taken(i); };
     canvas.oncontextmenu = (e) => e.preventDefault();

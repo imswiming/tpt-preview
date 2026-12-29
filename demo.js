@@ -267,7 +267,24 @@
     return [['Demo piano', [out]]]; // a track's audio is a list of channels
   }
 
-  const api = { piano, PIANO, dnb, DNB, smear, jitter, drums, stems, bass, claps, cymbal, CYMBAL_PARTIALS, band, single, pair };
+  // Six kits of drum designer sounds, one sound on each of a sampler's sixteen pads, each kit with
+  // a two-bar pattern: [pad, the sixteenth steps it is hit on].
+  const PAD_KITS = [
+    { name: 'Acoustic kit', sounds: ['Studio kick', 'Jazz kick', 'Studio snare', 'Room snare', 'Ghost snare', 'Rimshot', 'Cross stick', 'Studio hat', 'Half open hat', 'Studio open hat', 'Studio ride', 'Ride bell', 'Studio crash', 'Rack tom', 'Floor tom', 'Splash'],
+      pattern: [[0, [0, 10, 16, 23, 26]], [2, [4, 12, 20, 28]], [4, [7, 15, 25]], [7, [0, 2, 4, 6, 8, 10, 12, 16, 18, 20, 22, 24, 26, 28]], [9, [14]], [13, [30]], [14, [31]], [12, [0]]] },
+    { name: '808 kit', sounds: ['808 kick', '808 long kick', '808 snare', '808 clap', '808 rim', '808 hat', '808 open hat', '808 cymbal', '808 cowbell', '808 clave', '808 maracas', '808 low tom', '808 high tom', '808 conga', 'Sub drop', 'Trap hat'],
+      pattern: [[0, [0, 7, 10, 16, 23]], [3, [4, 12, 20, 28]], [5, [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26]], [6, [30]], [8, [14, 27]], [13, [29, 31]]] },
+    { name: '909 kit', sounds: ['909 kick', '909 snare', '909 clap', '909 closed hat', '909 open hat', '909 ride', '909 crash', '909 tom', 'Techno kick', 'House clap', 'Trap kick', 'Big clap', 'Finger snap', 'Dirty kick', 'Tight snare', 'Punch kick'],
+      pattern: [[0, [0, 4, 8, 12, 16, 20, 24, 28]], [2, [4, 12, 20, 28]], [3, [0, 1, 8, 9, 16, 17, 24, 25]], [4, [2, 6, 10, 14, 18, 22, 26, 30]], [1, [31]]] },
+    { name: 'Vintage and effects', sounds: ['CR-78 kick', 'CR-78 snare', 'CR-78 hat', 'CR-78 metal beat', '80s kick', '80s gated snare', '80s synth tom', 'Lo-fi kick', 'Lo-fi snare', 'Vinyl hit', 'Zap', 'Laser', 'Blip', 'Noise sweep', 'Brush snare', 'Soft kick'],
+      pattern: [[4, [0, 8, 11, 16, 24]], [5, [4, 12, 20, 28]], [2, [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30]], [6, [29, 30, 31]]] },
+    { name: 'Percussion', sounds: ['Shaker', 'Cabasa', 'Tambourine', 'Cowbell', 'Agogo', 'Woodblock', 'Clave', 'Triangle', 'Guiro', 'Vibraslap', 'Castanets', 'Sleigh bells', 'Low bongo', 'High bongo', 'Low conga', 'High conga'],
+      pattern: [[0, [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30]], [6, [0, 3, 6, 10, 12, 16, 19, 22, 26, 28]], [12, [3, 11, 19, 27]], [15, [7, 14, 23, 30]], [2, [4, 12, 20, 28]]] },
+    { name: 'Hand drums and world', sounds: ['Djembe bass', 'Djembe slap', 'Cajon bass', 'Cajon slap', 'Tabla', 'Bayan', 'Taiko', 'Frame drum', 'Gong', 'Timbale', 'Deep kick', 'Fat snare', 'Mid tom', 'China', 'Pedal hat', 'Sizzle hat'],
+      pattern: [[0, [0, 6, 16, 22]], [1, [4, 10, 12, 20, 28]], [4, [2, 8, 14, 18, 24]], [5, [7, 23]], [6, [0, 30]]] },
+  ];
+
+  const api = { PAD_KITS, piano, PIANO, dnb, DNB, smear, jitter, drums, stems, bass, claps, cymbal, CYMBAL_PARTIALS, band, single, pair };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Demo = api;
 })(this);

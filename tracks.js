@@ -817,7 +817,7 @@ function showChain() {
     if (fx.type === 'graph') openGraph(fx);
   };
   box.replaceChildren(
-    ...(track.midi ? [instrumentDevice(track)] : (track !== state.masterTrack && track.audio && track.audio[0].length > 1 ? [notesDevice(track), DrumUI.fitDevice(track)] : [])),
+    ...(track.midi ? [instrumentDevice(track), ...(track.instrument === 'Sampler' && track.sample && padded(track.sample) ? [PadUI.device(track)] : [])] : (track !== state.masterTrack && track.audio && track.audio[0].length > 1 ? [notesDevice(track), DrumUI.fitDevice(track)] : [])),
     ...(subsFor(track) ? subsDevices(track) : []),
     ...track.fx.map((fx, i) => effectDevice(track, fx, i)),
     make('section', { className: 'device add' },

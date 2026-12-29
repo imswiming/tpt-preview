@@ -1480,7 +1480,25 @@ const DEMOS = {
   stems: { name: 'Drum kit on separate tracks, with a room mic', mode: 'multi', make: () => Demo.stems(48000) },
   dnb: { name: 'Drum & bass, 174 BPM, with a reese bass', mode: 'multi', make: () => Demo.dnb(48000), bpm: Demo.DNB.bpm },
   piano: { name: 'Piano, chords with a tune (to break into notes)', mode: 'multi', make: () => Demo.piano(48000), bpm: Demo.PIANO.bpm },
+  pads: { name: 'Drum pads: six kits, a sound on every sampler pad', mode: 'multi', build: () => padKitTracks(), bpm: 96 },
 };
+// A sampler track for each kit, its pads filled from the drum designer's sounds. Only the first is
+// unmuted and played by the keyboard, so the kits don't all sound at once.
+function padKitTracks() {
+  return Demo.PAD_KITS.map((kit, k) => {
+    const sample = emptySampler();
+    sample.gainDb = -4;
+    sample.pads = kit.sounds.map((name) => {
+      const data = DrumSynth.render(DrumSynth.voiceOf(name), state.sr);
+      const peak = data.reduce((m, v) => Math.max(m, Math.abs(v)), 1e-9);
+      // Cymbals, hats and shakers sit under the drums.
+      const level = (/hat|ride|crash|splash|china|shaker|cabasa|maracas|tamb|triangle|cymbal|sleigh/i.test(name) ? 0.3 : 0.6) / peak;
+      return { data: data.map((v) => v * level), sr: state.sr, name };
+    });
+    const notes = kit.pattern.flatMap(([pad, steps]) => [0, 8].flatMap((at) => steps.map((step) => ({ pitch: Midi.SLICE_BASE + pad, start: at + step / 4, length: 0.25 }))));
+    return { ...newTrack(kit.name, [new Float32Array(1)]), midi: true, notes, instrument: 'Sampler', sample, mute: k > 0, keys: k === 0 };
+  });
+}
 function loadDemo(id) {
   const demo = DEMOS[id];
   if (!demo) return;
@@ -1490,8 +1508,9 @@ function loadDemo(id) {
   state.reference = 0;
   // Different sounds aren't copies of one performance, so there is nothing to line up.
   if (demo.mode === 'multi') $('auto').checked = false;
-  state.tracks = demo.make().map(([name, audio]) => newTrack(name, audio));
+  state.tracks = demo.build ? demo.build() : demo.make().map(([name, audio]) => newTrack(name, audio));
   loaded();
+  if (demo.build) select(state.tracks[0]);
   if (demo.bpm) {
     $('bpm').value = demo.bpm;
     $('beatOffset').value = 0;

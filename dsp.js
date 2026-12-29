@@ -2112,6 +2112,14 @@
   // (where the one before it had got to).
   function ahdsr(e, t, gate, from = 0) {
     const held = (u) => {
+      if (e.points) { // a drawn envelope: [seconds, height, bend], the last height held
+        const p = e.points;
+        let i = 0;
+        while (i < p.length && p[i][0] <= u) i++;
+        if (i >= p.length) return p[p.length - 1][1];
+        const a = i ? p[i - 1] : [0, p[0][1], 0], v0 = i === 1 ? Math.max(from, a[1]) : a[1];
+        return p[i][0] - a[0] < 1e-9 ? p[i][1] : v0 + (p[i][1] - v0) * bendAt((u - a[0]) / (p[i][0] - a[0]), a[2]);
+      }
       if (u < e.a) return from + (1 - from) * bendAt(u / e.a, e.ca);
       u -= e.a;
       if (u < e.h) return 1;
