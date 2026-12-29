@@ -145,7 +145,15 @@ function process(redetect = false) {
 // A track's own hits, found from its own sound (the first track's still drive the alignment). They
 // are shown on its lane, can be added and removed there with Alt+click, and are what Warp and the
 // track's own effects follow. A track with none found falls back to the shared hits.
-const hitsOf = (track) => (track.hits && track.hits.length ? track.hits : state.onsets);
+// An instrument track's hits are where its notes start: there is no recording to find them in.
+const noteHits = (tracks) => {
+  const { offset } = grid(), beat = beatSamples(), at = new Set();
+  for (const t of tracks) for (const n of t.notes || []) at.add(Math.round(offset * state.sr + n.start * beat));
+  return [...at].sort((a, b) => a - b);
+};
+const hitsOf = (track) => (track.hits && track.hits.length ? track.hits : track.midi ? noteHits([track]) : state.onsets);
+// The whole song's, for the master: those found in the recordings, else every instrument's notes.
+const songHits = () => (state.onsets.length ? state.onsets : noteHits(active().filter((t) => t.midi)));
 
 async function detectTrackHits() {
   const options = { sensitivity: Number($('sensitivity').value), minGapMs: Number($('minGapMs').value) };
@@ -255,12 +263,12 @@ async function patchAhead() {
       const to = Math.min(total, Math.round(shown ? state.view.start + state.view.length : at + 8 * sr));
       if (to <= from) return;
       const start = Math.max(0, from - sr / 2), end = Math.min(total, to + sr / 2);
-      const onsets = state.onsets.map((o) => o - start);
+      const onsets = songHits().map((o) => o - start);
       const solo = tracks.some((t) => t.solo);
       const mix = [new Float32Array(end - start), new Float32Array(end - start)];
       for (const t of tracks.filter((x) => !(x.mute || (solo && !x.solo)))) {
         const ducks = ducksFor(t).map((d) => ({ ...d, regions: d.regions.map(([a, b]) => [a - start, b - start]) }));
-        const out = await previewEngine('chain', { track: t.processed.map((ch) => ch.slice(start, end)), sr, fx: chainOf(t), onsets, ducks });
+        const out = await previewEngine('chain', { track: t.processed.map((ch) => ch.slice(start, end)), sr, fx: chainOf(t), onsets: hitsOf(t).map((o) => o - start), ducks });
         mix.forEach((ch, c) => {
           const src = out[Math.min(c, out.length - 1)];
           for (let i = 0; i < src.length && i < ch.length; i++) ch[i] += src[i] * t.gain;
@@ -428,13 +436,13 @@ function renderJob() {
   // ending a solo doesn't have to work them all out again.
   tracks.forEach((t) => { key(original(t)); key(t.processed); });
   const heardTracks = tracks.filter((t) => !(t.mute || (solo && !t.solo)))
-    .map((t) => ({ original: key(original(t)), processed: key(t.processed), gain: t.gain, fx: chainOf(t), ducks: ducksFor(t), onsets: t.hits }));
+    .map((t) => ({ original: key(original(t)), processed: key(t.processed), gain: t.gain, fx: chainOf(t), ducks: ducksFor(t), onsets: hitsOf(t) }));
   const again = resend;
   resend = false;
   const drop = [...held].filter((k) => !used.has(k));
   drop.forEach((k) => { held.delete(k); ownStems.delete(k); });
   return {
-    resend: again, vstStreams: VSTLive.possible(), add, drop, tracks: heardTracks, sr: state.sr, total, onsets: state.onsets,
+    resend: again, vstStreams: VSTLive.possible(), add, drop, tracks: heardTracks, sr: state.sr, total, onsets: songHits(),
     hear: state.hear, wet: Number($('wet').value), mono: $('monoCheck').checked,
     window: curves.region && !$('curvesPanel').hidden ? { start: curves.region.start, end: curves.region.end } : null,
     fx: fxNow(),
@@ -507,7 +515,7 @@ function addedLevel(band, n) {
 
 // The effects that work from the hit markers are given those, and the length of the song.
 // `span` gives how much of the song the export works this chain over (asked only if it matters).
-function versioned(list, where, onsets = state.onsets, span = length) {
+function versioned(list, where, onsets = songHits(), span = length) {
   const nth = {};
   return list.map((s) => {
     if (s.type === 'map') return { ...s, nodes: s.nodes.map((node) => ({ ...node, stages: versioned(node.stages, where, onsets, span) })) };
@@ -579,7 +587,7 @@ function livePlan(quick = false) {
   const head = !eqLive || !masterLive ? 'equalised' : !earlier && heard.every((t) => chainLive(t) || finished(t)) ? 'tracks' : 'processed';
   const headHasEq = head === 'equalised';
 
-  const key = head === 'tracks' ? 'tracks' : `${head} ${versionOf(`head ${head}`, [length(), state.onsets,
+  const key = head === 'tracks' ? 'tracks' : `${head} ${versionOf(`head ${head}`, [length(), songHits(), heard.map(hitsOf),
     heard.map((t) => [idOf(t.processed), t.gain, chainOf(t).filter((f) => f.on), ducksFor(t)]),
     fx.deflange, fx.quantize, fx.lab && { ...fx.lab, sample: fx.lab.sample && idOf(fx.lab.sample) }, fx.shift, fx.regions, fx.master, headHasEq && fx.eq])}`;
 

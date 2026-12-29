@@ -6,14 +6,14 @@ const fxViews = new Map(); // canvas -> { track, fx, key, result, busy }
 const fxPieces = new Map(); // one piece through one list of effects, shared by the pictures that need it
 
 // Effects that are off change nothing, so are left out: two pictures then ask for the same work once.
-function fxPiece(input, list, from, lead, length) {
+function fxPiece(input, list, from, lead, length, hits) {
   const on = list.filter((f) => f.on);
   const piece = () => input.map((ch) => ch.slice(from - lead, from + length));
   if (!on.length) return Promise.resolve(piece());
-  const key = JSON.stringify([on, from, length, input[0].length, state.onsets.length]);
+  const key = JSON.stringify([on, from, length, input[0].length, hits]);
   let kept = fxPieces.get(key);
   if (!kept || kept.input !== input) {
-    const onsets = state.onsets.map((o) => o - (from - lead));
+    const onsets = hits.map((o) => o - (from - lead));
     kept = { input, value: previewEngine('chain', { track: piece(), sr: state.sr, fx: on, onsets }) };
     kept.value.catch(() => fxPieces.delete(key));
     fxPieces.set(key, kept);
@@ -65,12 +65,48 @@ function bandSolo(fx) {
   return bar;
 }
 
+// The multiband compressor's two splits: drag one along the spectrum to move it.
+function multibandHandles(canvas, fx) {
+  const xOf = (f) => (Math.log(f / 20) / Math.log(1000)) * canvas.clientWidth;
+  canvas.title = 'Drag a white line to move a split. Coloured lines: what each band is turned up or down right now.';
+  canvas.style.cursor = 'ew-resize';
+  canvas.onpointerdown = (down) => {
+    const p = fx.params, left = canvas.getBoundingClientRect().left, width = canvas.clientWidth;
+    const which = ['lowHz', 'highHz'].find((key) => Math.abs(xOf(p[key]) - (down.clientX - left)) < 16);
+    if (!which) return;
+    canvas.setPointerCapture(down.pointerId);
+    canvas.onpointermove = (e) => {
+      const f = 20 * 1000 ** Math.min(1, Math.max(0, (e.clientX - left) / width));
+      p[which] = which === 'lowHz' ? Math.round(Math.max(40, Math.min(1000, f)) / 5) * 5 : Math.round(Math.max(1000, Math.min(12000, f)) / 50) * 50;
+      audioChanged();
+      drawFxViews();
+    };
+    canvas.onpointerup = canvas.onpointercancel = () => { canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null; showChain(); };
+  };
+}
+
+// How far each band is turned down all through the piece shown, a value every 256 samples.
+function multibandMoves(view, into) {
+  const key = JSON.stringify(view.fx.params);
+  if (view.movesOf !== into || view.movesKey !== key) {
+    const unit = DSP.multibandStream(state.sr), step = 256, left = into[0], right = into[1] || left;
+    const out = [new Float32Array(step), new Float32Array(step)], moves = [[], [], []];
+    for (let i = 0; i + step <= left.length; i += step) {
+      unit.process(view.fx.params, left.subarray(i, i + step), right.subarray(i, i + step), out);
+      unit.reduction.forEach((db, b) => moves[b].push(db));
+    }
+    Object.assign(view, { moves, movesOf: into, movesKey: key });
+  }
+  return view.moves;
+}
+
 function makeFxView(track, fx) {
   const canvas = document.createElement('canvas');
   canvas.className = 'fxView';
   canvas.title = 'Grey: what goes into this effect. Blue: what comes out.';
   fxViews.set(canvas, { track, fx });
   if (fx.type === 'bandsplit') bandSplitHandles(canvas, track, fx);
+  if (fx.type === 'multiband') multibandHandles(canvas, fx);
   drawFxViews();
   return canvas;
 }
@@ -87,11 +123,11 @@ function fxWindow(view) {
   const tap = (to) => [{ type: 'map', on: true, params: { nodes: track.fx, wires: [...track.wires.filter((w) => w.to !== 'out'), ...to] } }];
   const before = track.wires ? tap(track.wires.filter((w) => w.to === fx.id).map((w) => ({ ...w, to: 'out' }))) : track.fx.slice(0, index);
   const after = track.wires ? tap([{ from: fx.id, to: 'out', level: 0 }]) : [...before, fx];
-  const key = JSON.stringify([before, fx, from, input[0].length, state.onsets.length]);
+  const hits = hitsOf(track), key = JSON.stringify([before, fx, from, input[0].length, hits]);
   if (view.key !== key && !view.busy && !patching) { // the change being heard comes first
     view.busy = true;
     const lead = Math.min(from, Math.round(0.25 * sr)); // for filters and envelopes to settle
-    const run = (list) => fxPiece(input, list, from, lead, length);
+    const run = (list) => fxPiece(input, list, from, lead, length, hits);
     Promise.all([run(before), run(after)])
       .then(([into, out]) => {
         view.result = { from, into: into.map((ch) => ch.subarray(lead)), out: out.map((ch) => ch.subarray(lead)) };
@@ -227,6 +263,40 @@ function fxViewNow(canvas, view) {
       g.fillText(['Low', 'Mid', 'High'][count === 3 ? i : i * 2], a + 4 * ratio, 22 * ratio);
     }
     for (const f of edges.slice(1, -1)) {
+      g.fillStyle = '#fff';
+      g.fillRect(xOf(f) - ratio, 0, 2 * ratio, spec);
+      g.textAlign = 'right';
+      g.fillText(`${hz(f)} Hz`, xOf(f) - 4 * ratio, spec - 4 * ratio);
+      g.textAlign = 'left';
+    }
+  }
+  if (view.fx.type === 'multiband') {
+    const p = view.fx.params, edges = [20, p.lowHz, p.highHz, 20000], moves = multibandMoves(view, seen.into);
+    const now = Math.max(0, Math.min(moves[0].length - 1, Math.floor(at / 256)));
+    const zero = spec / 2, yGain = (db) => zero - (Math.max(-24, Math.min(24, db)) / 24) * (spec * 0.45);
+    g.fillStyle = '#6b7380';
+    for (let x = 0; x < w; x += 8 * ratio) g.fillRect(x, zero, 4 * ratio, ratio); // no change
+    ['low', 'mid', 'high'].forEach((band, b) => {
+      const a = xOf(edges[b]), z = xOf(edges[b + 1]), colour = view.fx.on ? BAND_COLOURS[b] : '#6b7380';
+      const down = moves[b][now] || 0, gain = (p[`${band}Gain`] - down) * p.mix, y = yGain(gain);
+      g.fillStyle = colour;
+      g.globalAlpha = 0.25;
+      g.fillRect(a, Math.min(y, zero), z - a, Math.abs(y - zero));
+      g.globalAlpha = 1;
+      g.fillRect(a, y - ratio, z - a, 2.5 * ratio);
+      g.fillText(`${['Low', 'Mid', 'High'][b]} ${gain > 0.05 ? '+' : ''}${gain.toFixed(1)} dB`, a + 4 * ratio, 23 * ratio);
+      // Over the waveform: how far down it has been through this second, hanging from the top.
+      g.strokeStyle = colour;
+      g.lineWidth = 1.5 * ratio;
+      g.beginPath();
+      for (let x = 0; x < w; x++) {
+        const v = moves[b][Math.min(moves[b].length - 1, Math.floor((x / w) * (length / 256)))] * p.mix;
+        const line = spec + 2 * ratio + Math.min(1, v / 18) * (tall - 4 * ratio);
+        if (x) g.lineTo(x, line); else g.moveTo(x, line);
+      }
+      g.stroke();
+    });
+    for (const f of [p.lowHz, p.highHz]) {
       g.fillStyle = '#fff';
       g.fillRect(xOf(f) - ratio, 0, 2 * ratio, spec);
       g.textAlign = 'right';

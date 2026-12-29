@@ -464,7 +464,7 @@ function effectDevice(track, fx, index) {
   const modules = modPanel(track, fx);
   if (modules) body.append(modules);
   if (targets.length) body.append(ModRack.panel(track, device, targets));
-  const section = make('section', { className: `device fx${fx.type === 'duck' || fx.type === 'vst' || fx.type === 'flanger' || fx.type === 'bandsplit' || fx.type === 'trash' || fx.type === 'transient' ? ' wide' : fx.type === 'graph' ? ' graphDevice' : ''}${fx.on ? '' : ' off'}` }, title, body);
+  const section = make('section', { className: `device fx${fx.type === 'duck' || fx.type === 'vst' || fx.type === 'flanger' || fx.type === 'bandsplit' || fx.type === 'trash' || fx.type === 'transient' || fx.type === 'multiband' ? ' wide' : fx.type === 'graph' ? ' graphDevice' : ''}${fx.on ? '' : ' off'}` }, title, body);
   title.ondragstart = (e) => e.dataTransfer.setData('text/fx', String(index));
   section.ondragover = (e) => { if (e.dataTransfer.types.includes('text/fx')) e.preventDefault(); };
   section.ondrop = (e) => { e.preventDefault(); moveEffect(track, Number(e.dataTransfer.getData('text/fx')), index); };

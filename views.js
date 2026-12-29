@@ -971,9 +971,8 @@ for (const [id, key] of [['bandType', 'type'], ['bandSlope', 'slope'], ['bandFre
       else if ($(id).value === 'distort') Object.assign(band, { gain: 0, drive: band.drive === undefined ? 12 : band.drive, shaper: band.shaper || 'tube' });
       else if ((band.mode === 'compress' || band.mode === 'distort') && Math.abs(band.gain) < 1) band.gain = -12;
       // A hit dies away in moments, and needs less of a rise than a peak needs to stand out.
-      // It starts as a shelf from the very bottom, so the whole of each hit is taken: a narrow range
-      // leaves a muffled thud of it.
-      if ($(id).value === 'transient') Object.assign(band, { type: 'highshelf', freq: 20, q: 0.71, slope: 12, release: 30, threshold: 0, sharpness: 0, gated: true });
+      // The band keeps its shape and place: only how it reacts changes.
+      if ($(id).value === 'transient') Object.assign(band, { release: 30, threshold: 0, sharpness: 0, gated: true });
       else if (band.mode === 'transient') Object.assign(band, { release: 100, threshold: 6 });
       band.mode = $(id).value;
       // Noise is turned down gently and released at once; peaks the other way round.

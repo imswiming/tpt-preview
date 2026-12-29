@@ -5,17 +5,28 @@
 const PadUI = (() => {
   let view = 0; // ms shown across the waveforms; 0: the whole sound
   const openEnv = new WeakMap(); // layer -> which envelope is being drawn
+  let heardAt = 0; // when a change was last played to the listener
+  const chosen = new WeakMap(); // sampler -> the recording of the layer whose settings are shown
 
   const style = document.head.appendChild(document.createElement('style'));
   style.textContent = `
     .device.stack { min-width: 520px; max-width: 640px; }
     .device.stack .body { overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
     .stack canvas { display: block; width: 100%; height: 54px; background: #111317; border-radius: 3px; }
-    .stack canvas.sum { height: 70px; }
+    .stack canvas.sum { height: 46px; }
+    .stack .body > * { flex: none; }
+    .stack .waves { display: flex; flex-direction: column; gap: 2px; }
+    .stack .wave { position: relative; cursor: pointer; border: 1px solid transparent; border-radius: 4px; }
+    .stack .wave.on { border-color: #ff9d2e; }
+    .stack .wave canvas { height: 34px; }
+    .stack .wave.total canvas { height: 46px; }
+    .stack .wave span { position: absolute; left: 4px; top: 1px; max-width: 80%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: #ddd; text-shadow: 0 0 3px #000, 0 0 3px #000; pointer-events: none; }
     .stack canvas.env { height: 90px; cursor: crosshair; touch-action: none; }
     .stack .layer { border-top: 1px solid var(--line); padding-top: 4px; display: flex; flex-direction: column; gap: 3px; }
     .stack .row { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: 12px; }
     .stack .row input[type=number] { width: 58px; }
+    .stack .row label { display: inline-flex; gap: 4px; align-items: center; }
+    .stack .row select { width: auto; }
     .stack .row button { font-size: 12px; padding: 0 8px; }
     .stack b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
   `;
@@ -51,18 +62,50 @@ const PadUI = (() => {
     const section = make('section', { className: 'device stack' }, make('div', { className: 'title', textContent: `Pad ${i + 1} layers` }), body);
     const sr = state.sr;
 
+    const put = (layers, data) => (sample.pads[i] = { data, sr, name: layers.length > 1 ? `${layers[0].name} +${layers.length - 1}` : layers[0].name, layers });
+    // With the song stopped a change is heard by playing the pad (while it plays, the next hit has it).
+    const hear = (now) => {
+      if (source || !sample.pads[i] || (!now && performance.now() - heardAt < 350)) return;
+      heardAt = performance.now();
+      hitPad(track, i);
+    };
+
+    // While something is being dragged or typed: the pad's sound and its pictures are remade, and the
+    // panel is left as it is, so that what is held stays held. A slow mix is remade less often.
+    let timer = 0, last = 0, cost = 0, sum = null;
+    const waves = [];
+    const remake = () => {
+      clearTimeout(timer);
+      timer = 0;
+      const began = performance.now(), made = PadMix.mix(layers, sr, bpmNow()), across = view || (made.data.length * 1000) / sr;
+      put(layers, made.data);
+      paint(sum, made.data, sr, across, '#ff9d2e');
+      made.placed.forEach((data, n) => paint(waves[n], data, sr, across, '#59b4e6'));
+      notesChanged(track);
+      last = performance.now();
+      cost = last - began;
+    };
+    const live = () => {
+      if (!timer) timer = setTimeout(() => { remake(); hear(); }, Math.max(0, Math.max(60, 3 * cost) - (performance.now() - last)));
+    };
+
     // Keeps the layers, remakes the pad's sound and draws the panel again.
     const keep = (layers) => {
+      clearTimeout(timer);
       if (!layers.length) sample.pads[i] = null;
-      else sample.pads[i] = { data: PadMix.mix(layers, sr, bpmNow()).data, sr, name: layers.length > 1 ? `${layers[0].name} +${layers.length - 1}` : layers[0].name, layers };
-      const at = body.scrollTop;
+      else put(layers, PadMix.mix(layers, sr, bpmNow()).data);
       notesChanged(track);
-      showChain();
+      redraw();
       showRoll();
+    };
+    const redraw = () => {
+      const at = body.scrollTop;
+      showChain();
       const again = document.querySelector('.device.stack .body');
       if (again) again.scrollTop = at;
     };
-    const add = (data, rate, name) => keep([...(sample.pads[i] ? layersOf(sample.pads[i]) : []), PadMix.newLayer(data, rate, name)]);
+    // A layer just added is the one whose settings are shown.
+    const add = (data, rate, name) => { chosen.set(sample, data); keep([...(sample.pads[i] ? layersOf(sample.pads[i]) : []), PadMix.newLayer(data, rate, name)]); };
     const addFiles = async (files) => {
       for (const file of files) {
         try { const read = await readAudio(file); add(mono(read.track), read.sr, baseName(file.name)); }
@@ -91,19 +134,29 @@ const PadUI = (() => {
       zoom));
     if (!pad) { body.append(make('small', { textContent: 'This pad is empty. Add samples or drum sounds, or drop files here; each one stacks on the last.' })); return section; }
 
-    const sum = make('canvas', { className: 'sum' });
-    body.append(make('div', { className: 'row' }, make('b', { textContent: 'Sum' })), sum);
+    sum = make('canvas', { className: 'sum' });
+    // The sum on top, each layer under it on the same time scale; a click on one shows its settings.
+    const picked = Math.max(0, layers.findIndex((l) => l.data === chosen.get(sample)));
+    body.append(make('div', { className: 'waves' },
+      make('div', { className: 'wave total' }, sum, make('span', { textContent: 'Sum' })),
+      ...layers.map((layer, n) => {
+        const wave = (waves[n] = make('canvas'));
+        paint(wave, made.placed[n], sr, span, '#59b4e6');
+        return make('div', { className: `wave${n === picked ? ' on' : ''}`, title: `${layer.name}: click for its settings`, onclick: () => { chosen.set(sample, layer.data); redraw(); } },
+          wave, make('span', { textContent: `${n + 1}. ${layer.name}` }));
+      })));
     paint(sum, made.data, sr, span, '#ff9d2e');
 
-    layers.forEach((layer, n) => {
+    [[layers[picked], picked]].forEach(([layer, n]) => {
       const number = (key, label, step, min, max, title, blank) => {
         const input = make('input', { type: 'number', step, min, max, value: layer[key] ?? '', placeholder: blank || '', title });
-        input.onchange = () => { layer[key] = input.value === '' && blank ? null : Math.max(min, Math.min(max, Number(input.value) || 0)); keep(layers); };
+        const take = () => { layer[key] = input.value === '' && blank ? null : Math.max(min, Math.min(max, Number(input.value) || 0)); };
+        // (A number half typed reads as empty: it waits.)
+        input.oninput = () => { if (input.value !== '') { take(); live(); } };
+        input.onchange = () => { take(); input.value = layer[key] ?? ''; remake(); hear(true); };
         return make('label', { title }, `${label} `, input);
       };
       const nudge = (ms, text) => make('button', { textContent: text, title: `Shift ${ms > 0 ? 'right' : 'left'} 1 ms (with Shift held, 0.1 ms)`, onclick: (e) => { layer.shift = Math.round(((layer.shift || 0) + (e.shiftKey ? ms / 10 : ms)) * 100) / 100; keep(layers); } });
-      const wave = make('canvas');
-      paint(wave, made.placed[n], sr, span, '#59b4e6');
       const envAdd = make('select', { title: 'Draw an envelope for this layer' }, new Option('+ Envelope…', ''),
         ...Object.entries(PadMix.TARGETS).filter(([k]) => !layer.envs.some((e) => e.target === k)).map(([k, t]) => new Option(t.name, k)));
       envAdd.onchange = () => {
@@ -116,7 +169,6 @@ const PadUI = (() => {
         make('div', { className: 'row' }, make('b', { textContent: `${n + 1}. ${layer.name}`, title: layer.name }),
           nudge(-1, '◀'), number('shift', 'Shift ms', 0.1, -5000, 5000, 'Later (right) if positive, earlier (left) if negative: what moves before the start is cut off'), nudge(1, '▶'),
           make('button', { textContent: '×', title: 'Take this layer off the pad', onclick: () => keep(layers.filter((_, k) => k !== n)) })),
-        wave,
         make('div', { className: 'row' },
           number('fadeIn', 'Fade in ms', 1, 0, 10000, 'How long it takes to reach full level'),
           number('hold', 'Hold ms', 1, 0, 20000, 'How long it stays at full level before fading out; empty: to the end', 'to end'),
@@ -130,10 +182,12 @@ const PadUI = (() => {
         const tabs = layer.envs.map((e) => make('button', { textContent: PadMix.TARGETS[e.target].name, className: e === env ? 'on' : '', onclick: () => { openEnv.set(layer.data, e.target); showChain(); } }));
         const info = PadMix.TARGETS[env.target];
         const amount = make('input', { type: 'number', step: 1, min: -48, max: 48, value: env.amount });
-        amount.onchange = () => { env.amount = Math.max(-48, Math.min(48, Number(amount.value) || 0)); keep(layers); };
+        const turn = () => { env.amount = Math.max(-48, Math.min(48, Number(amount.value) || 0)); };
+        amount.oninput = () => { if (amount.value !== '') { turn(); live(); } };
+        amount.onchange = () => { turn(); amount.value = env.amount; remake(); hear(true); };
         box.append(make('div', { className: 'row' }, ...tabs, ...(info.amount ? [make('label', {}, 'Top of the curve, semitones ', amount)] : []),
           make('button', { textContent: 'Remove envelope', onclick: () => { layer.envs.splice(layer.envs.indexOf(env), 1); keep(layers); } })),
-        ...curve(env, () => Math.max(env.points[env.points.length - 1][0] * 1.15, span, 1), () => keep(layers)),
+        ...curve(env, () => Math.max(env.points[env.points.length - 1][0] * 1.15, span, 1), () => { keep(layers); hear(true); }, live),
         make('small', { textContent: 'Click to add a node. Drag a node to move it, or drag a line up and down to curve it. Double-click or right-click removes a node. Wheel zooms; drag empty space to pan.' }));
         const mode = make('select', { title: 'Play the curve once, or over and over as an LFO' }, new Option('Once', ''), new Option('Repeat, in Hz', 'hz'), new Option('Repeat, in time (BPM)', 'beats'));
         mode.value = env.loop?.mode || '';
@@ -141,7 +195,9 @@ const PadUI = (() => {
         const rate = [];
         if (env.loop?.mode === 'hz') {
           const hz = make('input', { type: 'number', min: 0.01, max: 2000, step: 0.1, value: env.loop.hz });
-          hz.onchange = () => { env.loop.hz = Math.max(0.01, Math.min(2000, Number(hz.value) || 1)); keep(layers); };
+          const spin = () => { env.loop.hz = Math.max(0.01, Math.min(2000, Number(hz.value) || 1)); };
+          hz.oninput = () => { if (hz.value !== '') { spin(); live(); } };
+          hz.onchange = () => { spin(); hz.value = env.loop.hz; remake(); hear(true); };
           rate.push(make('label', {}, hz, ' Hz'));
         } else if (env.loop) {
           const beats = make('select', {}, ...[['1/64', 1 / 16], ['1/32', 1 / 8], ['1/16 triplet', 1 / 6], ['1/16', 1 / 4], ['1/8 triplet', 1 / 3], ['1/8', 1 / 2], ['1/4', 1], ['1/2', 2], ['1 bar', 4], ['2 bars', 8]].map(([t, v]) => new Option(t, v)));
@@ -157,7 +213,8 @@ const PadUI = (() => {
   }
 
   // The envelope's points, drawn, bent and dragged. Returns the graph and its zoom buttons.
-  function curve(env, whole, done) {
+  // `moving` is told of each step of a drag that changes the curve, `done` of the change that is left.
+  function curve(env, whole, done, moving) {
     const canvas = make('canvas', { className: 'env' });
     const view = () => CurveView.of(env, whole());
     const size = () => canvas.getBoundingClientRect();
@@ -216,6 +273,7 @@ const PadUI = (() => {
           panned = e.clientX;
         }
         draw();
+        if (k >= 0 || seg >= 0) moving();
       };
       canvas.onpointerup = canvas.onpointercancel = (e) => {
         canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
