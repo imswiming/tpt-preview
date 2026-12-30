@@ -1255,6 +1255,14 @@ function lanes() {
     const hitCount = track.hits && track.hits.length ? `${track.hits.length} hits. ` : '';
     info.textContent = moved + after + hitCount + (track.info || (multi && index === state.reference ? 'Reference' : ''));
     head.append(name, row, gain, info);
+    head.oncontextmenu = (event) => {
+      if (!event.target.closest('.knob') && event.target !== gain) return;
+      event.preventDefault();
+      closeModMenu();
+      modMenuBox = make('div', { className: 'modMenu' }, make('button', { textContent: 'Create automation', onclick: () => { closeModMenu(); automateVolume(track); } }));
+      Object.assign(modMenuBox.style, { left: `${event.clientX}px`, top: `${event.clientY}px` });
+      document.body.append(modMenuBox);
+    };
     Replay.head(track, head);
 
     const canvas = document.createElement('canvas');

@@ -319,6 +319,7 @@ const ModRack = (() => {
     if (older && spec.fx && Engine.FX[spec.fx.type]?.stream) items.push(item('Transient modulator on this (ducking style)', () => addMod(spec.fx, effectInfo(spec.fx), key, 'hits', chainChanged)));
     if (older && spec.fx && Engine.FX[spec.fx.type]?.stream) items.push(item('Pitch modulator on this (notes or heard pitch)', () => addMod(spec.fx, effectInfo(spec.fx), key, 'pitch', chainChanged)));
     if (older) items.push(item('This effect’s own LFO or follower (from and to)…', older));
+    if (spec.where === 'fx' && automatable(holder, spec.fx, key)) items.unshift(item('Create automation', () => createAutomation(holder, spec.fx, key)));
     box = make('div', { className: 'modMenu' }, ...items);
     Object.assign(box.style, { left: `${Math.min(event.clientX, innerWidth - 270)}px`, top: `${Math.min(event.clientY, innerHeight - 30 * items.length - 12)}px` });
     document.body.append(box);

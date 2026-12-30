@@ -25,10 +25,30 @@ function curveFor(fx, key) {
   return entry;
 }
 
+// Whether a curve can be drawn in the arrangement for this setting of an effect on a track.
+const automatable = (track, fx, key) => !!(fx && state.tracks.includes(track) && track.fx.includes(fx) && streamable(fx) && Engine.FX[fx.type].controls.some((c) => c[0] === key));
+
+// "Create automation": the curve's lane under the track, opened and brought into view.
+function createAutomation(track, fx, key) {
+  const entry = curveFor(fx, key);
+  track.autoOpen = true;
+  entry.folded = false;
+  lanes();
+  for (const [canvas, drawn] of autoCanvases) if (canvas.isConnected && drawn.entry === entry) canvas.scrollIntoView({ block: 'nearest' });
+  status(`Automation for ${entry.label} is under ${track.name}: click the line to add points.`);
+}
+
+// The track's volume knob is automated with a Gain effect at the end of its chain.
+function automateVolume(track) {
+  let fx = track.fx.find((f) => f.type === 'gain' && (f.auto || []).some((a) => a.key === 'db'));
+  if (!fx) { fx = newEffect('gain'); track.fx.push(fx); chainChanged(); }
+  createAutomation(track, fx, 'db');
+}
+
 function autoPanel(track) {
   const open = !!track.autoOpen, curves = curvesOf(track);
   const panel = make('div', { className: 'autoPanel' });
-  const fold = make('button', { textContent: `${open ? '▾' : '▸'} Modulation${curves.length ? ` (${curves.length})` : ''}`, title: 'Fold the modulation curves open or shut' });
+  const fold = make('button', { textContent: `${open ? '▾' : '▸'} Automation${curves.length ? ` (${curves.length})` : ''}`, title: 'Fold the automation curves open or shut' });
   fold.onclick = () => { track.autoOpen = !track.autoOpen; lanes(); };
   const bar = make('div', { className: 'autoBar' }, fold);
   panel.append(bar);
@@ -58,7 +78,12 @@ function autoPanel(track) {
       lanes();
       audioChanged();
     } });
-    const what = make('div', { className: 'what' }, make('b', { textContent: `${Engine.FX[fx.type].name} · ${entry.label}` }), readout, remove);
+    // Each curve also folds on its own, to just its name.
+    const folded = !!entry.folded;
+    const one = make('button', { textContent: folded ? '▸' : '▾', title: folded ? 'Show this curve' : 'Fold this curve away', onclick: () => { entry.folded = !folded; lanes(); } });
+    const title = make('b', {}, one, ` ${Engine.FX[fx.type].name} · ${entry.label}`);
+    if (folded) { panel.append(make('div', { className: 'autoRow folded' }, make('div', { className: 'what' }, title))); continue; }
+    const what = make('div', { className: 'what' }, title, readout, remove);
     const canvas = make('canvas', { title: 'Time runs along the same scale as the track above' });
     canvas.dataset.auto = '1';
     autoCanvases.set(canvas, { track, fx, entry, readout });
