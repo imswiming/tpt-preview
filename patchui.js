@@ -178,6 +178,56 @@ const PatchUI = (() => {
     return make('label', {}, c.label, input, output);
   }
 
+  // The game of life's grid: click or drag to draw what it starts as; "Watch" runs the rules here
+  // (a look ahead at them, not in step with what is playing).
+  function lifeGrid(m) {
+    const canvas = make('canvas', { width: 160, height: 160, className: 'lifeGrid', title: 'Click or drag to draw the starting cells' });
+    const p = { ...defaults('life'), ...m.params };
+    let rows = Modular.lifeSeed(p), timer = null;
+    const paint = () => {
+      const g = canvas.getContext('2d');
+      g.fillStyle = '#111';
+      g.fillRect(0, 0, 160, 160);
+      g.fillStyle = hue('life');
+      rows.forEach((row, y) => { for (let x = 0; x < 16; x++) if ((row >> x) & 1) g.fillRect(x * 10 + 1, y * 10 + 1, 8, 8); });
+    };
+    const stopWatching = () => { clearInterval(timer); timer = null; watch.textContent = 'Watch'; };
+    const watch = make('button', { textContent: 'Watch', onclick: () => {
+      if (timer) { stopWatching(); rows = Modular.lifeSeed({ ...defaults('life'), ...open.patch().modules.find((x) => x.id === m.id)?.params }); paint(); return; }
+      watch.textContent = 'Back to start';
+      timer = setInterval(() => {
+        if (!canvas.isConnected || panel.hidden) return stopWatching();
+        const now = open.patch().modules.find((x) => x.id === m.id).params;
+        rows = Modular.lifeStep(rows, Modular.bits(Modular.BIRTHS[now.birth || 0]), Modular.bits(Modular.SURVIVES[now.survive || 0]));
+        paint();
+      }, 120);
+    } });
+    canvas.onpointerdown = (e) => {
+      e.preventDefault();
+      if (timer) stopWatching();
+      const now = open.patch().modules.find((x) => x.id === m.id).params;
+      rows = Modular.lifeSeed({ ...defaults('life'), ...now });
+      const at = (ev) => { const b = canvas.getBoundingClientRect(); return [Math.floor(((ev.clientX - b.left) / b.width) * 16), Math.floor(((ev.clientY - b.top) / b.height) * 16)]; };
+      const [fx, fy] = at(e), on = !((rows[fy] >> fx) & 1);
+      const set = (ev) => {
+        const [x, y] = at(ev);
+        if (x < 0 || y < 0 || x > 15 || y > 15) return;
+        rows[y] = on ? rows[y] | (1 << x) : rows[y] & ~(1 << x);
+        paint();
+      };
+      set(e);
+      const up = (ev) => {
+        window.removeEventListener('pointermove', set);
+        window.removeEventListener('pointerup', up);
+        edit((patch) => { Object.assign(patch.modules.find((x) => x.id === m.id).params, { seed: 6, cells: rows.slice() }); }, true);
+      };
+      window.addEventListener('pointermove', set);
+      window.addEventListener('pointerup', up);
+    };
+    paint();
+    return make('div', { className: 'life' }, canvas, watch);
+  }
+
   function show() {
     const patch = open.patch();
     strip();
@@ -193,6 +243,7 @@ const PatchUI = (() => {
           make('div', {}, ...def.inputs.map(([, label], i) => port(m.id, false, i, label))),
           make('div', {}, ...def.outputs.map((label, i) => port(m.id, true, i, label)))),
         make('div', { className: 'params' }, ...def.params.map((c) => control(m, c))));
+      if (m.type === 'life') box.append(lifeGrid(m));
       Object.assign(box.style, { left: `${m.x}px`, top: `${m.y}px` });
       box.style.setProperty('--hue', hue(m.type));
       name.onpointerdown = (e) => {

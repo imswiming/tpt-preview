@@ -213,6 +213,8 @@
   .patchModule .params label { display: flex; flex-direction: column; align-items: center; gap: 1px; text-align: center; margin: 0; }
   .patchModule .params select { width: 100%; font-size: 11px; }
   .patchModule .params output { color: var(--accent); }
+  .patchModule .life { display: flex; flex-direction: column; align-items: center; gap: 4px; padding-bottom: 6px; }
+  .patchModule .lifeGrid { width: 160px; height: 160px; cursor: crosshair; touch-action: none; }
   .autoRow .what b button { padding: 0 4px; font-size: 10px; }
   .autoRow canvas { height: 70px; background: #101317; cursor: crosshair; touch-action: none; }
   #dock:not(.devices) > .device { display: none; }
@@ -380,6 +382,14 @@
         <option value="bandpass">Band pass</option>
         <option value="tilt">Tilt</option>
         <option value="allpass">All pass (timing only)</option>
+        <option value="comb">Comb (every multiple)</option>
+        <option value="combodd">Comb (between multiples)</option>
+        <option value="flange">Flanger</option>
+        <option value="phaser">Phaser</option>
+        <option value="vowela">Vowel A</option>
+        <option value="vowele">Vowel E</option>
+        <option value="voweli">Vowel I</option>
+        <option value="vowelo">Vowel O</option>
         <option value="full">Whole range (spectral)</option>
       </select>
     </label>

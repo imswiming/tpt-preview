@@ -475,7 +475,9 @@ const eqColours = ['#ff7a7a', '#ffb454', '#f2e35c', '#7ee28a', '#4cd6d0', '#6aa8
 const eqX = (f, w) => (Math.log(f / 20) / Math.log(1000)) * w;
 const eqF = (x, w) => 20 * 1000 ** (x / w);
 const eqY = (db, h) => h / 2 - (db / eqRange) * (h / 2);
-const hasGain = (type) => ['bell', 'lowshelf', 'highshelf', 'tilt'].includes(type);
+// What a node turned into one of these starts at, if it had no gain to show the shape with.
+const SHAPE_GAIN = { comb: 9, combodd: 9, flange: -12, phaser: -18, vowela: 12, vowele: 12, voweli: 12, vowelo: 12 };
+const hasGain = (type) => ['bell', 'lowshelf', 'highshelf', 'tilt'].includes(type) || type in SHAPE_GAIN;
 // A spectral band uses its gain as the most it may move, whatever its shape.
 const adds = (band) => !!band.add && band.add !== 'off';
 // A distortion band's gain is how loud its harmonics are, not a lift: its range is drawn at a fixed height.
@@ -972,6 +974,7 @@ for (const [id, key] of [['bandType', 'type'], ['bandSlope', 'slope'], ['bandFre
     } else if (key === 'type') {
       band.type = $(id).value;
       if (band.type === 'allpass') band.spectral = false; // it moves timing, not level
+      if (band.type in SHAPE_GAIN && Math.abs(band.gain) < 1) band.gain = SHAPE_GAIN[band.type];
     } else if (key === 'mode') {
       // A compressor's gain is make-up, so it starts at nothing; the others need a range to work in.
       if ($(id).value === 'compress') setCompressor(band, true);

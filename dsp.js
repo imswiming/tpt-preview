@@ -1074,6 +1074,22 @@
     });
   }
 
+  // Shapes made of many bells: each returns its teeth as [frequency, gain, Q]. The band's frequency
+  // places them, its gain is how far each goes, Q how sharp, and the steepness how many there are.
+  const comb = (ratio, sign) => ({ freq, gain, q }, count) => Array.from({ length: count }, (_, i) => {
+    const r = ratio(i);
+    // (The same width in Hz for every tooth, as a delay line gives.)
+    return [freq * r, gain * sign(i), Math.max(0.5, q) * 6 * Math.max(0.5, r)];
+  });
+  const vowel = (formants) => ({ freq, gain, q }) => formants.map((hz, i) => [(hz * freq) / 500, gain * [1, 0.85, 0.6][i], Math.max(0.5, q) * [4, 6, 8][i]]);
+  const TEETH = {
+    comb: comb((i) => i + 1, () => 1), // every multiple of the frequency
+    combodd: comb((i) => i + 0.5, () => 1), // and between them, as a comb that subtracts
+    flange: comb((i) => (i + 1) / 2, (i) => (i % 2 ? -1 : 1)), // up and down by turns
+    phaser: ({ freq, gain, q }, count) => { const n = 2 + Math.round(count / 4); return Array.from({ length: n }, (_, i) => [freq * 2.2 ** (i - (n - 1) / 2), gain, Math.max(0.5, q) * 2]); },
+    vowela: vowel([730, 1090, 2440]), vowele: vowel([530, 1840, 2480]), voweli: vowel([270, 2290, 3010]), vowelo: vowel([570, 840, 2410]),
+  };
+
   // The sections that make up one band. `slope` is 6, 12, 24, 48, 96 or 192 dB per octave.
   // A compressor on an ordinary (not spectral) band: its shape moves with the sound.
   const isDynamic = (band) => band.mode === 'compress' && !band.spectral;
@@ -1088,6 +1104,10 @@
   function eqSections({ type, freq, gain = 0, q = 0.71, slope = 12, mode, spectral }, sr) {
     if (isDynamic({ mode, spectral })) return []; // see dynamicBand
     if (type === 'full') return []; // the whole range: no filter of its own, only for spectral bands
+    if (TEETH[type]) {
+      const count = slope <= 12 ? 8 : slope <= 24 ? 16 : 24;
+      return TEETH[type]({ freq, gain, q }, count).filter(([f]) => f >= 10 && f < sr * 0.45).map(([f, g, width]) => biquad('bell', f, width, g, sr));
+    }
     if (type === 'lowcut' || type === 'highcut') {
       if (slope === 6) return [onePole(type, freq, sr)];
       const order = slope / 6;
@@ -1121,7 +1141,7 @@
     return 20 * Math.log10((top + 1e-12) / (bottom + 1e-12));
   }
 
-  const HAS_GAIN = ['bell', 'lowshelf', 'highshelf', 'tilt'];
+  const HAS_GAIN = ['bell', 'lowshelf', 'highshelf', 'tilt', ...Object.keys(TEETH)];
 
   // What the bands do at frequency `f`, in dB.
   function eqResponse(bands, sr, f) {

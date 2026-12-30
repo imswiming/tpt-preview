@@ -88,6 +88,204 @@
   // The partials of struck things: ratios to the lowest.
   const BODIES = [['String', [1, 2, 3, 4, 5, 6, 7, 8]], ['Bar', [1, 2.756, 5.404, 8.933, 13.34, 18.64]], ['Bell', [0.5, 1, 1.183, 1.506, 2, 2.514, 2.662, 3.011]], ['Drum head', [1, 1.594, 2.136, 2.296, 2.653, 2.918, 3.156, 3.501]], ['Glass', [1, 2.32, 4.25, 6.63, 9.38]]];
 
+  // ----------------------------------------------------------- the many-typed filter
+  // [name, how it is worked, poles or stages or sign]
+  const FILTERS = [
+    ...[6, 12, 18, 24, 48].map((db) => [`Low ${db}`, 'low', db / 6]), ...[6, 12, 18, 24, 48].map((db) => [`High ${db}`, 'high', db / 6]),
+    ['Band 12', 'band', 1], ['Band 24', 'band', 2], ['Peak', 'peak', 1], ['Notch 12', 'notch', 1], ['Notch 24', 'notch', 2], ['All-pass', 'all', 1],
+    ['Ladder 12', 'ladder', 2], ['Ladder 18', 'ladder', 3], ['Ladder 24', 'ladder', 4], ['Acid ladder', 'acid', 4],
+    ['Low → High', 'morph', 0], ['Low → Band', 'morph', 1], ['Band → Notch', 'morph', 2],
+    ['Comb +', 'comb', 1], ['Comb −', 'comb', -1], ['Flange +', 'flange', 1], ['Flange −', 'flange', -1],
+    ['Phaser 4', 'phaser', 4], ['Phaser 8', 'phaser', 8], ['Phaser 12', 'phaser', 12], ['Vowels', 'vowel', 3], ['Diffuser', 'diffuse', 4],
+    ['Ring mod', 'ring', 1], ['Sample & hold', 'hold', 1],
+  ];
+  const VOWELS = [[730, 1090, 2440], [530, 1840, 2480], [270, 2290, 3010], [570, 840, 2410], [300, 870, 2240]];
+  // What Var does, for the types that use it: morph, damping (comb), spread (phaser), vowel, size.
+  function multiFilter(x, s) {
+    const z = (s.z = s.z || new Float64Array(16)), buf = (s.buf = s.buf || new Float32Array(Math.ceil(x.sr / 15)));
+    s.w = s.w || 0; s.p = s.p || 0;
+    let low = 0, band = 0, high = 0;
+    // One two-pole stage, its state at z[n] and z[n + 1].
+    const two = (v, g, q, n) => {
+      const a1 = 1 / (1 + g * (g + q)), v3 = v - z[n + 1];
+      band = a1 * z[n] + a1 * g * v3;
+      low = z[n + 1] + g * band;
+      z[n] = 2 * band - z[n];
+      z[n + 1] = 2 * low - z[n + 1];
+      high = v - q * band - low;
+    };
+    const one = (v, g, n) => { const d = ((v - z[n]) * g) / (1 + g), y = d + z[n]; z[n] = y + d; return y; };
+    const delayed = (d) => { let at = s.w - d; while (at < 0) at += buf.length; const n = Math.floor(at), f = at - n; return buf[n % buf.length] * (1 - f) + buf[(n + 1) % buf.length] * f; };
+    const keep = (v) => { buf[s.w] = v; s.w = (s.w + 1) % buf.length; };
+    return (i, out) => {
+      const p = x.p, [, kind, many] = FILTERS[p.type];
+      const dry = i(0), res = clamp(p.res + i(2) * p.resIn, 0, 1), vary = clamp(p.vary + i(3) * p.varIn, 0, 1);
+      const f = clamp(p.cutoff * 2 ** (i(1) * p.amount), 16, Math.min(x.sr * 0.45, 22000));
+      const v = p.drive > 1 ? Math.tanh(dry * p.drive) : dry * p.drive;
+      let y = v;
+      if (kind === 'low' || kind === 'high' || kind === 'band' || kind === 'peak' || kind === 'notch' || kind === 'all' || kind === 'morph') {
+        const g = Math.tan((Math.PI * f) / x.sr), q = 2 - 1.96 * res;
+        if (kind === 'low' || kind === 'high') {
+          if (many % 2) { const l = one(y, g, 14); y = kind === 'low' ? l : y - l; }
+          for (let n = 0, stages = many >> 1; n < stages; n++) { two(y, g, n === stages - 1 ? q : 1.414, n * 2); y = kind === 'low' ? low : high; }
+        } else if (kind === 'band') for (let n = 0; n < many; n++) { two(y, g, q, n * 2); y = band * q; } else if (kind === 'notch') for (let n = 0; n < many; n++) { two(y, g, q, n * 2); y -= q * band; } else {
+          two(v, g, kind === 'peak' ? 0.5 : q, 0);
+          if (kind === 'peak') y = v + band * res * 4;
+          else if (kind === 'all') y = v - 2 * q * band;
+          else {
+            const from = many === 2 ? band * q : low, to = many === 0 ? high : many === 1 ? band * q : v - q * band;
+            y = from + (to - from) * vary;
+          }
+        }
+      } else if (kind === 'ladder' || kind === 'acid') {
+        const g = 1 - Math.exp((-TAU * f) / x.sr), acid = kind === 'acid';
+        let u = Math.tanh(v - (acid ? 4.6 : 3.8) * res * z[3]);
+        for (let n = 0; n < 4; n++) { z[n] += g * (u - z[n]); u = acid ? Math.tanh(z[n] * 1.2) : z[n]; }
+        y = (acid ? Math.tanh(z[3] * 1.5) : z[many - 1]) * (1 + res);
+      } else if (kind === 'comb' || kind === 'flange') {
+        const heard = delayed(clamp(x.sr / f, 2, buf.length - 2));
+        z[0] += (heard - z[0]) * (1 - vary * 0.9);
+        const fb = many * res * 0.98;
+        keep(v + z[0] * fb);
+        y = kind === 'comb' ? (v + z[0] * fb) * (1 - res * 0.5) : (v + many * z[0]) * 0.6;
+      } else if (kind === 'phaser') {
+        let u = v + z[15] * res * 0.93;
+        for (let n = 0; n < many; n++) {
+          const at = Math.min(f * 2 ** (vary * 4 * (n / many - 0.5)), x.sr * 0.45), g = Math.tan((Math.PI * at) / x.sr);
+          u = 2 * one(u, g, n) - u;
+        }
+        z[15] = u;
+        y = (v + u) * 0.6;
+      } else if (kind === 'vowel') {
+        const at = vary * (VOWELS.length - 1), a = Math.min(VOWELS.length - 2, at | 0), t = at - a, q = 0.35 - 0.31 * res;
+        let sum = 0;
+        for (let n = 0; n < 3; n++) {
+          const centre = (VOWELS[a][n] + (VOWELS[a + 1][n] - VOWELS[a][n]) * t) * (f / 1000);
+          two(v, Math.tan((Math.PI * Math.min(centre, x.sr * 0.45)) / x.sr), q, n * 2);
+          sum += band * q * [2.6, 1.8, 0.9][n];
+        }
+        y = sum;
+      } else if (kind === 'diffuse') {
+        // Short all-passes one after another, sharing one delay line.
+        const part = Math.floor(buf.length / many);
+        let u = v;
+        for (let n = 0; n < many; n++) {
+          const d = clamp(Math.round((x.sr / f) * (1 + n * (0.37 + vary))), 2, part - 2);
+          const at = n * part + ((s.w - d + part) % part), heard = buf[at], g = 0.3 + 0.6 * res, store = u + g * heard;
+          u = heard - g * store;
+          buf[n * part + s.w] = store;
+        }
+        s.w = (s.w + 1) % part;
+        y = u;
+      } else if (kind === 'ring') {
+        s.p = frac(s.p + f / x.sr);
+        y = v * Math.sin(TAU * s.p) * (1 + res);
+      } else { // sample and hold
+        s.p += (f * 2) / x.sr;
+        if (s.p >= 1) { s.p = frac(s.p); z[0] = v + (z[0] - v) * res * 0.6; }
+        y = z[0];
+      }
+      out[0] = dry + (clamp(y, -8, 8) - dry) * p.mix;
+    };
+  }
+
+  // ------------------------------------------------------------ the game of life
+  // Sixteen by sixteen, the edges joined. A grid is sixteen rows, each a number with a bit a cell.
+  const BIRTHS = ['3', '36', '2', '3678', '1357', '34', '35'], SURVIVES = ['23', '125', '', '34678', '1357', '12345', '45678'];
+  const SEEDS = ['Glider', 'R-pentomino', 'Acorn', 'Spaceship', 'Pentadecathlon', 'Random', 'Drawn'];
+  const SHAPED = [['.#.', '..#', '###'], ['.##', '##.', '.#.'], ['.#.....', '...#...', '##..###'], ['.#..#', '#....', '#...#', '####.'], ['########', '#.####.#', '########']];
+  const bits = (digits) => [...digits].reduce((m, d) => m | (1 << Number(d)), 0);
+  function lifeSeed(p) {
+    if (p.seed === 6 && p.cells) return p.cells.slice();
+    const rows = new Array(16).fill(0);
+    if (p.seed >= 5) {
+      for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) if ((hash(Math.round(p.variation) + 101, y * 16 + x) + 1) / 2 < p.density) rows[y] |= 1 << x;
+      return rows;
+    }
+    const shape = SHAPED[p.seed], top = 8 - (shape.length >> 1), left = 8 - (shape[0].length >> 1);
+    shape.forEach((line, y) => [...line].forEach((c, x) => { if (c === '#') rows[top + y] |= 1 << (left + x); }));
+    return rows;
+  }
+  // The next generation. `born` is filled with the cells that have just come to life.
+  function lifeStep(rows, birth, survive, born) {
+    const next = new Array(16).fill(0);
+    for (let y = 0; y < 16; y++) {
+      const near = [rows[(y + 15) % 16], rows[y], rows[(y + 1) % 16]];
+      for (let x = 0; x < 16; x++) {
+        let n = 0;
+        for (let r = 0; r < 3; r++) for (let d = 15; d <= 17; d++) if (r !== 1 || d !== 16) n += (near[r] >> ((x + d) % 16)) & 1;
+        const alive = (rows[y] >> x) & 1;
+        if (((alive ? survive : birth) >> n) & 1) next[y] |= 1 << x;
+      }
+      if (born) born[y] = next[y] & ~rows[y];
+    }
+    return next;
+  }
+  const PENTA = [0, 3, 5, 7, 10];
+  function lifeModule(x, s) {
+    const born = new Array(16).fill(0);
+    s.phase = s.phase || new Float64Array(16); s.amp = s.amp || new Float64Array(16); s.want = s.want || new Float64Array(16); s.pan = s.pan || new Float64Array(16);
+    s.clock = s.clock || 0; s.wp = s.wp || 0; s.pulse = s.pulse || 0; s.still = s.still || 0;
+    const read = (rows) => {
+      let total = 0, sx = 0, sy = 0;
+      for (let y = 0; y < 16; y++) {
+        let count = 0, at = 0;
+        for (let c = 0; c < 16; c++) if ((rows[y] >> c) & 1) { count++; at += c; }
+        s.want[y] = Math.min(1, count / 4);
+        s.pan[y] = count ? at / count / 7.5 - 1 : 0;
+        total += count; sx += at; sy += y * count;
+      }
+      s.density = total / 256;
+      s.pitch = total ? (PENTA[Math.round(sy / total) % 5] + 12 * Math.floor(Math.round(sy / total) / 5) + Math.round(sx / total / 4)) / 12 - 1 : 0;
+    };
+    const fresh = () => { s.rows = lifeSeed(x.p); s.from = JSON.stringify([x.p.seed, x.p.variation, x.p.density, x.p.cells]); s.old = s.rows; s.fade = 1; s.still = 0; read(s.rows); };
+    if (!s.rows || s.from !== JSON.stringify([x.p.seed, x.p.variation, x.p.density, x.p.cells])) fresh();
+    const advance = () => {
+      const next = lifeStep(s.rows, bits(BIRTHS[x.p.birth]), bits(SURVIVES[x.p.survive]), born);
+      s.still = next.every((r, y) => r === s.rows[y]) ? s.still + 1 : 0;
+      s.old = s.rows;
+      s.rows = next;
+      s.fade = 0;
+      read(next);
+      if (born.some((r) => r)) s.pulse = Math.round(x.sr * 0.005);
+      if (x.p.revive && (s.density === 0 || s.still > 3)) fresh();
+    };
+    return (i, out) => {
+      const p = x.p, clock = i(0), reset = i(1);
+      if (reset > 0.5 && !(s.r > 0.5)) fresh();
+      s.r = reset;
+      if (x.wired(0)) { if (clock > 0.5 && !(s.was > 0.5)) advance(); s.was = clock; } else {
+        s.clock += p.rate / x.sr;
+        if (s.clock >= 1) { s.clock = frac(s.clock); advance(); }
+      }
+      // Each row is a note: up the pentatonic scale from the key, to the side its cells are on.
+      const glide = 1 - Math.exp(-1 / (0.004 * x.sr)), base = C4 * 2 ** ((x.pitch() - 72 + p.semi) / 12);
+      let l = 0, r = 0;
+      for (let y = 0; y < 16; y++) {
+        const a = (s.amp[y] += (s.want[y] - s.amp[y]) * glide);
+        const note = 15 - y, f = base * 2 ** ((PENTA[note % 5] + 12 * Math.floor(note / 5)) / 12);
+        s.phase[y] = frac(s.phase[y] + f / x.sr);
+        if (a < 1e-4 || f > 18000) continue;
+        const v = a * Math.sin(TAU * s.phase[y]) / (1 + note * 0.12);
+        l += v * (1 - s.pan[y] * 0.8);
+        r += v * (1 + s.pan[y] * 0.8);
+      }
+      out[0] = l * 0.45;
+      out[1] = r * 0.45;
+      // The whole grid read row by row as one cycle of a wave, crossfaded between generations.
+      s.wp = frac(s.wp + clamp((C4 * 2 ** ((x.pitch() - 60 + p.semi) / 12)) / x.sr, 0, 0.49));
+      const at = s.wp * 256, n = at | 0, t = at - n;
+      const cell = (rows, k) => ((rows[(k >> 4) & 15] >> (k & 15)) & 1 ? 1 : -1);
+      const wavetone = (rows) => cell(rows, n) * (1 - t) + cell(rows, (n + 1) & 255) * t;
+      s.fade = Math.min(1, s.fade + 1 / (0.01 * x.sr));
+      out[2] = (wavetone(s.old) * (1 - s.fade) + wavetone(s.rows) * s.fade) * 0.5;
+      out[3] = s.pulse > 0 ? 1 : 0;
+      if (s.pulse > 0) s.pulse--;
+      out[4] = s.pitch;
+      out[5] = Math.min(1, s.density * 4);
+    };
+  }
+
   // Each module: inputs [key, label, what it takes when nothing is plugged in], outputs (names), params,
   // and make(), which returns the function worked once a sample: (in, out) with in(i) reading input i.
   const MODULES = {
@@ -262,6 +460,14 @@
           out[1] = clock > 0.5 ? 1 : 0;
         };
       } },
+    multi: { name: 'Multi filter', group: 'Filters', inputs: [['in', 'in'], ['cutoff', 'cutoff'], ['res', 'res'], ['vary', 'var']], outputs: ['out'],
+      params: [list('type', 'Type', FILTERS.map((f) => f[0]), 3), k('cutoff', 'Cutoff', 20, 20000, 1000, hz, true), k('res', 'Resonance', 0, 1, 0.3), k('drive', 'Drive', 0.2, 10, 1),
+        k('vary', 'Var', 0, 1, 0.3), k('mix', 'Mix', 0, 1, 1), amount('Cutoff in × oct', 0, 8), k('resIn', 'Res in ×', -1, 1, 0.5), k('varIn', 'Var in ×', -1, 1, 0.5)],
+      make: multiFilter },
+    life: { name: 'Game of life', group: 'Triggers and chance', inputs: [['clock', 'clock'], ['reset', 'reset']], outputs: ['notes L', 'notes R', 'grid wave', 'births', 'pitch', 'crowd'],
+      params: [list('seed', 'Starts as', SEEDS), list('birth', 'Born with', BIRTHS), list('survive', 'Lives on', SURVIVES.map((d) => d || 'none')), k('rate', 'Generations', 0.5, 200, 8, hz, true),
+        k('variation', 'Variation', 0, 99, 1, show('')), k('density', 'Density', 0.05, 0.9, 0.35), k('semi', 'Semitones', -36, 36, 0, show(' st')), list('revive', 'When it stops', ['Stay', 'Start again'], 1)],
+      make: lifeModule },
     resonator: { name: 'Resonator', group: 'Filters', inputs: [['in', 'hit'], ['pitch', 'pitch']], outputs: ['out'],
       params: [list('body', 'Body', BODIES.map((b) => b[0]), 2), k('semi', 'Semitones', -36, 48, 0, show(' st')), k('decay', 'Decay', 0.05, 12, 1.5, show(' s'), true),
         k('bright', 'Brightness', 0, 1, 0.6), list('track', 'Follows keys', ['No', 'Yes'], 1)],
@@ -795,6 +1001,14 @@
       'Modal bells': () => build([['noise', 0, 0], ['ad', 1, 0, { a: 0.2, d: 4 }], ['resonator', 2, 0, { body: 2, decay: 3 }], ['out', 3, 0, { gain: 0.35 }]], [[0, 0, 1, 1], [1, 1, 2, 0], [2, 0, 3, 0]]),
       'Arpeggiator (hold a note)': () => build([['clock', 0, 0, { per: 5 }], ['arp', 1, 0, { chord: 3, order: 2 }], ['slew', 2, 0, { time: 8 }], ['wavetable', 3, 0, { table: 3, position: 0.4, track: 0, depth: 12 }], ['ad', 3, 4, { d: 160 }], ['vca', 4, 0], ['delay', 5, 0, { time: 250, fb: 0.4 }], ['out', 6, 0]],
         [[0, 0, 1, 0], [1, 0, 2, 0], [2, 0, 3, 0], [1, 1, 4, 0], [3, 0, 5, 0], [4, 0, 5, 1], [5, 0, 6, 0], [6, 0, 7, 0]]),
+      'Talking bass (multi filter)': () => build([['union', 0, 0, { semi: -24 }], ['lfo', 0, 4, { rate: 2.5, shape: 1 }], ['multi', 1, 0, { type: 30, cutoff: 1000, res: 0.6, vary: 0.4, varIn: 0.5 }], ['adsr', 2, 0, { a: 3, d: 400, s: 0.8, r: 150 }], ['out', 3, 0, { gain: 1.3 }]],
+        [[0, 0, 2, 0], [1, 0, 2, 3], [2, 0, 3, 1], [3, 1, 4, 0]]),
+      'Life: glider chimes (hold a note)': () => ({ ...build([['life', 0, 0, { seed: 0, rate: 8 }], ['delay', 1, 0, { time: 330, fb: 0.4 }], ['delay', 1, 2, { time: 250, fb: 0.4 }], ['adsr', 2, 0, { a: 20, s: 1, r: 800 }], ['adsr', 2, 2, { a: 20, s: 1, r: 800 }], ['out', 3, 1, { gain: 1.3 }]],
+        [[0, 0, 1, 0], [0, 1, 2, 0], [1, 0, 3, 1], [2, 0, 4, 1], [3, 1, 5, 0], [4, 1, 5, 1]]), quality: 2 }),
+      'Life: acorn drone (hold a note)': () => ({ ...build([['life', 0, 0, { seed: 2, rate: 12, semi: -12 }], ['ladder', 1, 0, { cutoff: 250, res: 0.5, amount: 4 }], ['slew', 1, 3, { time: 120 }], ['adsr', 2, 0, { a: 300, s: 1, r: 900 }], ['out', 3, 0]],
+        [[0, 2, 1, 0], [0, 5, 2, 0], [2, 0, 1, 1], [1, 0, 3, 1], [3, 1, 4, 0]]), quality: 2 }),
+      'Life: births play a string (hold a note)': () => ({ ...build([['life', 0, 0, { seed: 1, rate: 7 }], ['noise', 0, 4], ['ad', 1, 0, { a: 0.2, d: 6 }], ['slew', 1, 3, { time: 0.5 }], ['comb', 2, 0, { fb: 0.97, damp: 0.4 }], ['out', 3, 0, { gain: 0.6 }]],
+        [[0, 3, 2, 0], [1, 0, 2, 1], [0, 4, 3, 0], [2, 1, 4, 0], [3, 0, 4, 1], [4, 0, 5, 0]]), quality: 2 }),
       'Phase bend lead': () => build([['phasor', 0, 0], ['lfo', 0, 2, { rate: 0.6 }], ['bend', 1, 0, { bend: 0.3, amount: 0.6 }], ['reader', 2, 0], ['adsr', 3, 0], ['chorus', 4, 0], ['out', 5, 0]],
         [[0, 0, 2, 0], [1, 0, 2, 1], [2, 0, 3, 0], [3, 0, 4, 1], [4, 1, 5, 0], [5, 0, 6, 0], [5, 1, 6, 1]]),
     },
@@ -806,11 +1020,12 @@
         [[2, 0, 1, 0], [0, 0, 3, 0], [1, 0, 3, 1], [3, 0, 4, 0]]),
       'Stutter gate': () => build([['audioin', 0, 0], ['clock', 0, 2, { per: 5 }], ['seq', 1, 2, { s1: 1, s2: 0, s3: 1, s4: 1, s5: 0, s6: 1, s7: 0, s8: 1 }], ['math', 2, 2], ['slew', 3, 2, { time: 2 }],
         ['vca', 4, 0], ['delay', 5, 0, { time: 180, mix: 0.25 }], ['out', 6, 0]], [[1, 0, 2, 0], [2, 0, 3, 0], [2, 1, 3, 1], [3, 0, 4, 0], [0, 0, 5, 0], [4, 0, 5, 1], [5, 0, 6, 0], [6, 0, 7, 0]]),
+      'Sweeping phaser (multi filter)': () => build([['audioin', 0, 0], ['lfo', 0, 2, { rate: 0.3 }], ['multi', 1, 0, { type: 28, cutoff: 900, res: 0.6, amount: 2.5 }], ['out', 2, 0]], [[0, 0, 2, 0], [1, 0, 2, 1], [2, 0, 3, 0]]),
       'Lo-fi space': () => build([['audioin', 0, 0], ['crush', 1, 0, { bits: 9, rate: 9000 }], ['chorus', 2, 0], ['out', 3, 0]], [[0, 0, 1, 0], [1, 0, 2, 0], [2, 0, 3, 0], [2, 1, 3, 1]]),
     },
   };
 
-  const api = { MODULES, PRESETS, defaults, compile, voice, stream, stereo, tail };
+  const api = { lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, defaults, compile, voice, stream, stereo, tail };
   api.source = String(modularModule); // for the audio thread and the workers
   if (typeof module !== 'undefined') module.exports = api;
   else root.Modular = api;
