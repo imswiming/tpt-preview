@@ -1093,7 +1093,8 @@
     const smoothed = (level, state) => {
       const total = new Float64Array(n + 1);
       for (let k = 0; k < n; k++) total[k + 1] = total[k] + Math.max(-100, level[k]);
-      const near = level.map((_, k) => { const lo = Math.max(0, k - 4), hi = Math.min(n, k + 5); return (total[hi] - total[lo]) / (hi - lo); });
+      const near = new Float64Array(n);
+      for (let k = 0; k < n; k++) { const lo = k > 4 ? k - 4 : 0, hi = k + 5 < n ? k + 5 : n; near[k] = (total[hi] - total[lo]) / (hi - lo); }
       const held = state.held || (state.held = Float64Array.from(near));
       for (let k = 0; k < n; k++) held[k] = near[k] > held[k] ? near[k] : held[k] + (near[k] - held[k]) * 0.15;
       return held;
@@ -1113,10 +1114,17 @@
     };
     const noiseMargin = Math.min(...bands.filter((b) => b.mode === 'noise').map((b) => (b.threshold === undefined ? 6 : b.threshold)));
     // 0 to 1: how much each frequency is a narrow peak standing out of the noise around it.
-    const peakiness = (level, around) => Float64Array.from(level, (_, k) => {
-      const peak = Math.max(level[Math.max(0, k - 1)], level[k], level[Math.min(n - 1, k + 1)]);
-      return Math.max(0, Math.min(1, (peak - around[k] - noiseMargin - 5) / 6));
-    });
+    const peakiness = (level, around) => {
+      const out = new Float64Array(n);
+      for (let k = 0; k < n; k++) {
+        let peak = level[k];
+        if (k > 0 && level[k - 1] > peak) peak = level[k - 1];
+        if (k < n - 1 && level[k + 1] > peak) peak = level[k + 1];
+        const by = (peak - around[k] - noiseMargin - 5) / 6;
+        out[k] = by > 1 ? 1 : by > 0 ? by : 0;
+      }
+      return out;
+    };
     let ahead = null, tonalAhead = null, loudAhead = null, frameNo = 0;
     if (anyNoise && !(probe && probe.live)) { // live playback can't look ahead: close, not exact
       const len = track[0].length, total = Math.max(1, Math.ceil((len - (HOP - SIZE)) / HOP));
@@ -1268,22 +1276,72 @@
     // ahead of the one it is making (`measure`) and looks back over them (`look`), as above.
     if (anyNoise && probe && probe.live) {
       const state = {};
-      gainsFor.measure = (level, silent) => ({
-        level, silent,
-        quiet: Int8Array.from(smoothed(level, state), (v) => Math.max(-127, Math.min(127, Math.round(v)))),
-        tones: Uint8Array.from(peakiness(level, aroundOf(level)), (v) => Math.round(v * 255)),
-      });
+      gainsFor.measure = (level, silent) => {
+        const near = smoothed(level, state), peaks = peakiness(level, aroundOf(level));
+        const quiet = new Int8Array(n), tones = new Uint8Array(n);
+        for (let k = 0; k < n; k++) {
+          const v = Math.round(near[k]);
+          quiet[k] = v > 127 ? 127 : v < -127 ? -127 : v;
+          tones[k] = Math.round(peaks[k] * 255);
+        }
+        return { level, silent, quiet, tones };
+      };
+      // The quietest each frequency gets over the frames ahead, a dB higher for every frame further
+      // off that isn't silence. Kept up as frames come and go rather than gone through at every frame:
+      // `old` has the earlier ones with the least from each to the end of them, `fresh` those since.
+      const INF = 1 << 30;
+      let old = [], fresh = [], freshLeast = new Int32Array(n).fill(INF), counted = 0;
+      const spare = []; // arrays of frames gone, to be used again
+      const lower = (into, from) => { for (let k = 0; k < n; k++) if (from[k] < into[k]) into[k] = from[k]; };
+      const quietAhead = (frames) => {
+        const held = old.length + fresh.length, window = frames.length - 1;
+        const head = old.length ? old[old.length - 1].frame : fresh[0];
+        if (held && head !== frames[0]) { // the first has been made and gone
+          if (!old.length) {
+            let least = null;
+            for (let i = fresh.length - 1; i >= 0; i--) { // worked into each frame's own: no copies
+              const own = fresh[i].rising;
+              if (least) lower(own, least);
+              old.push({ frame: fresh[i], least: (least = own) });
+            }
+            fresh = [];
+            freshLeast.fill(INF);
+          }
+          spare.push(old.pop().least);
+        }
+        for (let j = old.length + fresh.length; j < window; j++) {
+          const frame = frames[j], rising = spare.pop() || new Int32Array(n);
+          frame.before = counted;
+          if (frame.silent) rising.fill(INF);
+          else { for (let k = 0; k < n; k++) rising[k] = frame.quiet[k] + counted; counted++; }
+          frame.rising = rising;
+          fresh.push(frame);
+          lower(freshLeast, rising);
+        }
+        const last = frames[window], quiet = new Int8Array(n);
+        if (!window) { quiet.set(last.quiet); return quiet; }
+        const first = frames[0].before, least = old.length ? old[old.length - 1].least : freshLeast;
+        for (let k = 0; k < n; k++) {
+          let v = last.quiet[k] + counted;
+          if (least[k] < v) v = least[k];
+          if (freshLeast[k] < v) v = freshLeast[k];
+          quiet[k] = v - first;
+        }
+        return quiet;
+      };
       // `frames` are this one and those after it.
       gainsFor.look = (frames) => {
         const last = frames[frames.length - 1];
         // (A tone's protection dies away within 40 frames, so none further off counts.)
         const near = Math.min(frames.length - 1, 40);
-        const quiet = Int8Array.from(last.quiet), tones = Uint8Array.from(frames[near].tones), loud = Int8Array.from(frames[0].quiet);
-        for (let j = frames.length - 2; j >= 0; j--) {
-          const { quiet: q, tones: t, silent } = frames[j];
-          if (!silent) for (let k = 0; k < n; k++) quiet[k] = q[k] < quiet[k] + 1 ? q[k] : quiet[k] + 1;
-          if (j < near) for (let k = 0; k < n; k++) tones[k] = Math.max(t[k], Math.floor(tones[k] * 0.85));
-          if (j > 0 && j <= 4) for (let k = 0; k < n; k++) if (q[k] > loud[k]) loud[k] = q[k];
+        const quiet = quietAhead(frames), tones = Uint8Array.from(frames[near].tones), loud = Int8Array.from(frames[0].quiet);
+        for (let j = near - 1; j >= 0; j--) {
+          const t = frames[j].tones;
+          for (let k = 0; k < n; k++) { const faded = (tones[k] * 0.85) | 0; tones[k] = t[k] > faded ? t[k] : faded; }
+        }
+        for (let j = Math.min(4, frames.length - 2); j > 0; j--) {
+          const q = frames[j].quiet;
+          for (let k = 0; k < n; k++) if (q[k] > loud[k]) loud[k] = q[k];
         }
         return [quiet, loud, tones];
       };

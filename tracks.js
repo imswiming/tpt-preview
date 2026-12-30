@@ -225,24 +225,36 @@ function drumPads(track) {
   const sample = track.sample, multi = padded(sample);
   const count = multi ? PADS : sample.slices.length - 1;
   const grid = make('div', { className: `pads${count > 16 ? ' many' : ''}` });
+  // The pad or slice last clicked is the one whose settings are shown. The panel is made again for
+  // it, left scrolled where it was.
+  const choose = (i) => {
+    if ((sample.sel || 0) === i) return false;
+    const at = grid.closest('.body')?.scrollTop;
+    sample.sel = i;
+    showChain();
+    const body = document.querySelector('.device.sampler .body');
+    if (body) body.scrollTop = at;
+    return true;
+  };
   for (let i = 0; i < count; i++) {
     const held = multi ? sample.pads[i] : true;
     const pick = make('input', { type: 'file', accept: 'audio/*,.wav', multiple: true, hidden: true });
     const load = async (files) => { for (const [n, f] of [...files].entries()) await loadSample(track, f, n ? undefined : i); };
     pick.onchange = () => load(pick.files);
-    const pad = make('button', { className: (held ? 'pad' : 'pad empty') + (!multi && (sample.sel || 0) === i ? ' picked' : '') },
+    const pad = make('button', { className: (held ? 'pad' : 'pad empty') + ((sample.sel || 0) === i ? ' picked' : '') },
       make('b', { textContent: i + 1 }), multi ? make('span', { textContent: held ? held.name : '+' }) : '');
     pad.title = !multi ? `Plays slice ${i + 1}` : held ? `${held.name}. Click to play, drop a sound to replace it, right-click to empty it.` : 'Click to load a sound, or drop one here';
     // Sounds as it goes down, like a real pad.
     pad.onpointerdown = (e) => {
       if (e.button || !held) return;
-      if (!multi && (sample.sel || 0) !== i) { sample.sel = i; showChain(); }
+      const made = choose(i) ? document.querySelectorAll('.device.sampler .pads .pad')[i] || pad : pad;
       hitPad(track, i);
-      pad.classList.add('hit');
-      setTimeout(() => pad.classList.remove('hit'), 120);
+      made.classList.add('hit');
+      setTimeout(() => made.classList.remove('hit'), 120);
     };
     if (multi) {
-      pad.onclick = () => { if (!held) pick.click(); };
+      // (An empty pad is picked on the click, not the press: remaking the panel would lose the click.)
+      pad.onclick = () => { if (!held) { choose(i); pick.click(); } };
       pad.oncontextmenu = (e) => { e.preventDefault(); if (held) { sample.pads[i] = null; notesChanged(track); showChain(); showRoll(); } };
       pad.ondragover = (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); };
       pad.ondrop = (e) => { if (e.dataTransfer.files.length) { e.preventDefault(); e.stopPropagation(); load(e.dataTransfer.files); } };

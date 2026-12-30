@@ -969,6 +969,7 @@
         let lead = SIZE - HOP + (at % HOP); // of the output, what lies before the sound starts
         input.push([new Float32Array(lead), new Float32Array(lead)]);
         const measured = []; // this frame and those after it, when looking ahead
+        const used = []; // spectra of frames already made, to be written over
         // Written over at every frame.
         const spectra = [0, 1].map(() => ({ re: new Float64Array(SIZE), im: new Float64Array(SIZE) }));
         const level = new Float64Array(SIZE / 2 + 1), ready = scratch();
@@ -979,24 +980,28 @@
             const from = measured.length * HOP, begins = next + from;
             if (measured.length && graph && begins >= graph.length) break; // the recording is over
             while (input.count < from + SIZE) input.push(pull(BLOCK));
-            const spectra = input.data.map((ch) => frame(ch, from));
+            const again = used.pop();
+            const spectra = input.data.map((ch, c) => frame(ch, from, again && again[c]));
             const silent = input.data.every((ch) => {
               for (let i = from; i < from + HOP; i++) if (Math.abs(ch[i]) >= 1e-5) return false;
               return true;
             });
-            measured.push(ahead.measure(levels(spectra), silent));
+            // (The spectra are kept for when the frame is made: it is the same sound then.)
+            measured.push(Object.assign(ahead.measure(levels(spectra), silent), { spectra }));
           }
           return ahead.look(measured);
         };
         const step = () => {
           while (input.count < SIZE) input.push(pull(BLOCK));
           const looked = ahead ? look() : undefined;
-          for (let c = 0; c < 2; c++) frame(input.data[c], 0, spectra[c]);
-          const gains = gainsFor(levels(spectra, level), looked);
-          if (ahead) measured.shift();
+          const known = ahead && measured[0];
+          if (!known) for (let c = 0; c < 2; c++) frame(input.data[c], 0, spectra[c]);
+          const own = known ? known.spectra : spectra;
+          const gains = gainsFor(known ? known.level : levels(spectra, level), looked);
+          if (ahead) used.push(measured.shift().spectra); // (written over only when next measured)
           next += HOP;
           for (let c = 0; c < 2; c++) {
-            const { re, im } = spectra[c];
+            const { re, im } = own[c];
             for (let k = 0; k <= SIZE / 2; k++) {
               re[k] *= gains[k]; im[k] *= gains[k];
               if (k > 0 && k < SIZE / 2) { re[SIZE - k] = re[k]; im[SIZE - k] = -im[k]; }
