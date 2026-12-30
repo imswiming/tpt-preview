@@ -1834,6 +1834,217 @@
     return track.length > 1 || (p.phase ?? 180) % 360 > 0 ? out : [out[0]];
   }
 
+  // ----------------------------------------------------------------- instrument modelling
+  // Resonators (strings and pipes), the ringing bodies of instruments, and the vowels of a mouth.
+  // The first two are tuned: to a note (with a chord on it), or to the notes a MIDI track is
+  // playing, which arrive as `held`.
+  const CHORDS = [['Single note', [0]], ['Octaves', [0, 12, -12]], ['Fifths', [0, 7, 12]], ['Major', [0, 4, 7, 12]], ['Minor', [0, 3, 7, 12]], ['Sus 4', [0, 5, 7, 12]], ['Major 7th', [0, 4, 7, 11]], ['Minor 7th', [0, 3, 7, 10]]];
+  const RESONATOR_KINDS = ['String', 'Closed pipe (odd harmonics)'];
+  // For each body: how far each way of ringing lies above the note.
+  const BODIES = [
+    ['Drum skin', [1, 1.59, 2.14, 2.3, 2.65, 2.92, 3.16, 3.5, 3.6, 4.06]],
+    ['Marimba bar', [1, 3.93, 9.2, 16.2]],
+    ['Glockenspiel bar', [1, 2.756, 5.404, 8.933, 13.34]],
+    ['Metal plate', [1, 1.73, 2.33, 3.91, 4.11, 6.3, 6.71, 8.8, 10.2, 12.4]],
+    ['Bell', [0.5, 1, 1.19, 1.5, 2, 2.51, 2.66, 3.01, 4.17]],
+    ['Wine glass', [1, 2.32, 4.25, 6.63, 9.38]],
+    ['Wood block', [1, 2.57, 4.8, 7.1]],
+    ['Guitar body', [1, 1.96, 2.33, 2.9, 3.93, 4.62, 5.51, 7.2]],
+  ];
+  const VOICES = 8;
+  const hzOfNote = (note) => 440 * 2 ** ((note - 69) / 12);
+  // What is to ring now: [{ id, note }]. A followed note keeps its own voice; a tuned one keeps its
+  // place in the chord, so turning the knob bends it rather than starting another.
+  function tunedNotes(p) {
+    const chord = (CHORDS[Math.round(p.chord || 0)] || CHORDS[0])[1], out = [], seen = new Set();
+    const add = (id, note) => { if (out.length < VOICES && !seen.has(id)) { seen.add(id); out.push({ id, note: Math.max(12, Math.min(120, note)) }); } };
+    if (p.held) { for (let i = p.held.length - 1; i >= 0; i--) for (const up of chord) add(p.held[i] + up, p.held[i] + up); }
+    else chord.forEach((up, i) => add(`at ${i}`, (p.note ?? 48) + up));
+    return out;
+  }
+  // Gives each note a voice: its own if it has one, else the one let go longest ago.
+  function voicing(voices, fresh) {
+    let clock = 0;
+    return (want, samples, ringSeconds, sr) => {
+      clock += samples;
+      const wanted = new Set(want.map((w) => w.id));
+      for (const v of voices) {
+        if (v.on && !wanted.has(v.id)) { v.on = false; v.since = clock; }
+        else if (!v.on && v.id !== null && clock - v.since > (ringSeconds * 1.5 + 0.1) * sr) v.id = null; // rung out
+      }
+      for (const w of want) {
+        let v = voices.find((x) => x.id === w.id);
+        if (!v) {
+          v = voices.find((x) => x.id === null) || voices.filter((x) => !x.on).sort((a, b) => a.since - b.since)[0];
+          if (!v) continue;
+          fresh(v);
+          v.id = w.id;
+        }
+        v.on = true;
+        v.note = w.note;
+      }
+    };
+  }
+  // (Kept inside full scale, however long the ringing builds up.)
+  const softened = (x) => (x > 0.8 ? 0.8 + 0.2 * Math.tanh((x - 0.8) / 0.2) : x < -0.8 ? -0.8 + 0.2 * Math.tanh((x + 0.8) / 0.2) : x);
+
+  // Strings and pipes: a delay as long as one cycle, fed back and dulled a little on every pass.
+  function resonatorStream(sr) {
+    const size = Math.ceil(sr / 6) + 8;
+    const voices = Array.from({ length: VOICES }, () => ({ id: null, note: 0, on: false, since: 0, buf: null, low: new Float64Array(2), delay: new Float64Array(2), feed: new Float64Array(2), w: 0 }));
+    const assign = voicing(voices, (v) => { if (!v.buf) v.buf = [new Float32Array(size), new Float32Array(size)]; else { v.buf[0].fill(0); v.buf[1].fill(0); } v.low.fill(0); v.delay.fill(0); v.feed.fill(0); });
+    let was = null;
+    return {
+      process(p, left, right, out) {
+        const { decay = 1.5, bright = 0.6, spread = 6, mix = 0.6, kind = 0 } = p;
+        const n = left.length;
+        if (!out) out = [new Float32Array(n), new Float32Array(n)];
+        assign(tunedNotes(p), n, decay, sr);
+        const closed = Math.round(kind) === 1, damp = 0.02 + (1 - bright) * 0.9, lag = damp / (1 - damp);
+        const wet = [new Float64Array(n), new Float64Array(n)];
+        for (const v of voices) {
+          if (v.id === null) continue;
+          for (let c = 0; c < 2; c++) {
+            const hz = hzOfNote(v.note + (c ? spread : -spread) / 200);
+            const cycle = sr / hz / (closed ? 2 : 1), to = Math.max(1, Math.min(size - 3, cycle - lag));
+            const from = v.delay[c] || to;
+            const g = 10 ** ((-3 * cycle) / (Math.max(0.02, decay) * sr)), back = closed ? -g : g;
+            const feed = v.on ? Math.sqrt(1 - g * g) : 0;
+            const buf = v.buf[c], x = c ? right : left, sum = wet[c];
+            let low = v.low[c], w = v.w;
+            for (let i = 0; i < n; i++, w = w + 1 === size ? 0 : w + 1) {
+              const t = (i + 1) / n;
+              let at = w - (from + (to - from) * t);
+              if (at < 0) at += size;
+              const i0 = at | 0, i1 = i0 + 1 === size ? 0 : i0 + 1, fr = at - i0;
+              low += (1 - damp) * (buf[i0] * (1 - fr) + buf[i1] * fr - low);
+              const y = x[i] * (v.feed[c] + (feed - v.feed[c]) * (i < 63 ? (i + 1) / 64 : 1)) + back * low;
+              buf[w] = y < 1e-20 && y > -1e-20 ? 0 : y;
+              sum[i] += y;
+            }
+            v.low[c] = low < 1e-20 && low > -1e-20 ? 0 : low;
+            v.delay[c] = to;
+            v.feed[c] = feed;
+          }
+          v.w = (v.w + n) % size;
+        }
+        const mix0 = was === null ? mix : was;
+        for (let c = 0; c < 2; c++) {
+          const x = c ? right : left, y = out[c];
+          for (let i = 0; i < n; i++) { const m = mix0 + (mix - mix0) * ((i + 1) / n); y[i] = x[i] * (1 - m) + softened(wet[c][i] * 1.8) * m; }
+        }
+        was = mix;
+        return out;
+      },
+    };
+  }
+
+  // The body of an instrument: a set of narrow resonances, one for each way it can ring. Where it
+  // is struck decides how much each is heard; the higher ones die sooner the duller it is.
+  function bodyModes(p, note, side = 0) {
+    const { decay = 1.2, bright = 0.6, position = 0.2, spread = 6 } = p;
+    const ratios = (BODIES[Math.round(p.kind || 0)] || BODIES[0])[1], base = hzOfNote(note + (side ? spread : -spread) / 200);
+    return ratios.map((ratio, i) => ({
+      hz: base * ratio,
+      level: (0.15 + Math.abs(Math.sin(Math.PI * (i + 1) * position))) / (i + 1) ** (1.1 - bright),
+      seconds: Math.max(0.01, decay) / (1 + i * (1 - bright) * 1.2),
+    }));
+  }
+  function bodyStream(sr) {
+    const voices = Array.from({ length: VOICES }, () => ({ id: null, note: 0, on: false, since: 0, state: [new Float64Array(20), new Float64Array(20)], feed: 0 }));
+    const assign = voicing(voices, (v) => { v.state[0].fill(0); v.state[1].fill(0); v.feed = 0; });
+    let was = null;
+    return {
+      process(p, left, right, out) {
+        const { decay = 1.2, mix = 0.6 } = p;
+        const n = left.length;
+        if (!out) out = [new Float32Array(n), new Float32Array(n)];
+        assign(tunedNotes(p), n, decay, sr);
+        const wet = [new Float64Array(n), new Float64Array(n)];
+        for (const v of voices) {
+          if (v.id === null) continue;
+          const feed = v.on ? 1 : 0;
+          for (let c = 0; c < 2; c++) {
+            const x = c ? right : left, sum = wet[c], state = v.state[c];
+            bodyModes(p, v.note, c).forEach((m, k) => {
+              if (m.hz > sr * 0.45 || k >= 10) return;
+              const r = Math.exp(-6.91 / (sr * m.seconds)), turn = (2 * Math.PI * m.hz) / sr;
+              const a1 = 2 * r * Math.cos(turn), a2 = -r * r, g = Math.sin(turn) * Math.sqrt(1 - r * r) * m.level;
+              let y1 = state[2 * k], y2 = state[2 * k + 1];
+              for (let i = 0; i < n; i++) {
+                const y = g * x[i] * (v.feed + (feed - v.feed) * (i < 63 ? (i + 1) / 64 : 1)) + a1 * y1 + a2 * y2;
+                y2 = y1;
+                y1 = y;
+                sum[i] += y;
+              }
+              state[2 * k] = y1 < 1e-20 && y1 > -1e-20 ? 0 : y1;
+              state[2 * k + 1] = y2 < 1e-20 && y2 > -1e-20 ? 0 : y2;
+            });
+          }
+          v.feed = feed;
+        }
+        const mix0 = was === null ? mix : was;
+        for (let c = 0; c < 2; c++) {
+          const x = c ? right : left, y = out[c];
+          for (let i = 0; i < n; i++) { const m = mix0 + (mix - mix0) * ((i + 1) / n); y[i] = x[i] * (1 - m) + softened(wet[c][i] * 0.8) * m; }
+        }
+        was = mix;
+        return out;
+      },
+    };
+  }
+
+  // A mouth: the three resonances that make a vowel, morphing from A through E, I, O to U. `shift`
+  // moves them all (a bigger or smaller head), `sharp` narrows them.
+  const VOWELS = [[800, 1150, 2900], [400, 1700, 2600], [280, 2250, 2900], [450, 800, 2830], [325, 700, 2530]];
+  function vowelFormants({ vowel = 0, shift = 0 }) {
+    const at = Math.max(0, Math.min(4, vowel)), i = Math.min(3, Math.floor(at)), t = at - i;
+    return VOWELS[i].map((hz, k) => hz * (VOWELS[i + 1][k] / hz) ** t * 2 ** (shift / 12));
+  }
+  function formantStream(sr) {
+    const state = [new Float64Array(6), new Float64Array(6)];
+    let was = null;
+    return {
+      process(p, left, right, out) {
+        const { sharp = 0.5, mix = 1 } = p;
+        const n = left.length, Q = 4 + sharp * 16;
+        if (!out) out = [new Float32Array(n), new Float32Array(n)];
+        const to = vowelFormants(p).map((hz) => Math.tan((Math.PI * Math.min(hz, sr * 0.45)) / sr));
+        const from = was || { g: to, mix };
+        const k = 1 / Q;
+        for (let c = 0; c < 2; c++) {
+          const x = c ? right : left, y = out[c], s = state[c];
+          for (let i = 0; i < n; i++) {
+            const t = (i + 1) / n;
+            let wet = 0;
+            for (let f = 0; f < 3; f++) {
+              const g = from.g[f] + (to[f] - from.g[f]) * t;
+              const a1 = 1 / (1 + g * (g + k)), a2 = g * a1, v3 = x[i] - s[2 * f + 1];
+              const v1 = a1 * s[2 * f] + a2 * v3, v2 = s[2 * f + 1] + a2 * s[2 * f] + g * a2 * v3;
+              s[2 * f] = 2 * v1 - s[2 * f];
+              s[2 * f + 1] = 2 * v2 - s[2 * f + 1];
+              wet += v1 * k * [1, 0.6, 0.35][f];
+            }
+            const m = from.mix + (mix - from.mix) * t;
+            y[i] = x[i] * (1 - m) + softened(wet * Math.sqrt(Q) * 2) * m;
+          }
+        }
+        was = { g: to, mix };
+        return out;
+      },
+    };
+  }
+  const throughStream = (make) => (track, sr, p = {}) => {
+    const left = track[0], right = track[Math.min(1, track.length - 1)];
+    const stream = make(sr), out = [new Float32Array(left.length), new Float32Array(left.length)];
+    for (let i = 0; i < left.length; i += 256) {
+      const done = stream.process(p, left.subarray(i, i + 256), right.subarray(i, i + 256));
+      out[0].set(done[0], i);
+      out[1].set(done[1], i);
+    }
+    return out;
+  };
+
   // A transient designer, working on the hits already found in the recording (`onsets`, sample
   // positions). Around each hit, for `hitMs`:
   //   attackDb / sustainDb  turn the hit itself and what rings after it up or down
@@ -2206,6 +2417,18 @@
   // The delay, in ms, whose resonance is the pitch of the note sounding at sample `at`: the period of
   // that note (1 / frequency). `m.notes` is [[start, end, MIDI pitch]] in samples, by start. With nothing
   // sounding, the last note goes on if `m.hold` is set, or null is given (the setting is left as it is).
+  // The notes sounding at `at`, oldest first; with none, the last few played if they are held.
+  function notesAt(m, at) {
+    const list = m.notes || [], up = 12 * (m.octave || 0);
+    let lo = 0, hi = list.length - 1, found = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (list[mid][0] <= at) { found = mid; lo = mid + 1; } else hi = mid - 1; }
+    const out = [];
+    if (found < 0) return out;
+    for (let k = Math.max(0, found - 24); k <= found; k++) if (list[k][1] > at) out.push(list[k][2] + up);
+    if (out.length || !m.hold) return out;
+    for (let k = found; k >= 0 && list[found][0] - list[k][0] < 64; k--) out.unshift(list[k][2] + up); // (the last chord)
+    return out;
+  }
   function noteDelayAt(m, at) {
     const list = m.notes || [];
     let lo = 0, hi = list.length - 1, found = -1;
@@ -2312,6 +2535,7 @@
         continue;
       }
       if (m.kind === 'notes') {
+        if (m.poly) { out[m.key] = notesAt(m, at); continue; }
         const ms = noteDelayAt(m, at);
         if (ms !== null) out[m.key] = Math.min(m.max, Math.max(m.min, ms));
         continue;
@@ -3645,7 +3869,7 @@
     return v.buffer;
   }
 
-  const api = { NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
+  const api = { CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
   api.source = String(dspModule); // for the background worker
   if (typeof module !== 'undefined') module.exports = api;
   else root.DSP = api;

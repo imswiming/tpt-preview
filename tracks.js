@@ -467,6 +467,7 @@ function effectDevice(track, fx, index) {
   if (fx.type === 'graph') body.append(...makeMiniEq(fx));
   else body.prepend(makeFxView(track, fx));
   if (fx.type === 'flanger') { body.prepend(flangerPad(track, fx)); body.append(flangerFollow(track, fx)); }
+  if (fx.type === 'resonator' || fx.type === 'body') body.append(flangerFollow(track, fx));
   if (fx.type === 'bandsplit') body.prepend(bandSolo(fx));
   if (fx.type === 'trash') body.prepend(trashShape(track, fx));
   if (fx.type === 'transient') body.prepend(pitchEnvelope(fx));
@@ -538,9 +539,9 @@ function pitchEnvelope(fx) {
 // The flanger's delay can follow the notes of a MIDI track: each note's pitch becomes a delay time (its
 // period, 1 / frequency), so with feedback the flanger rings at the pitch of the notes played.
 function flangerFollow(track, fx) {
-  const p = fx.params;
-  const from = make('select', { title: 'A MIDI track whose notes set the delay time' });
-  from.add(new Option('Off: use the delay time above', 0));
+  const p = fx.params, tuned = fx.type !== 'flanger';
+  const from = make('select', { title: tuned ? 'A MIDI track whose notes it is tuned to' : 'A MIDI track whose notes set the delay time' });
+  from.add(new Option(tuned ? 'Off: use the tuning above' : 'Off: use the delay time above', 0));
   for (const t of state.tracks) if (t.midi && t.instrument !== 'Drum kit' && !(t.instrument === 'Sampler' && t.sample && (t.sample.slices || t.sample.slicing === 'pads'))) from.add(new Option(t.name, t.id));
   from.value = p.followTrack || 0;
   const octave = make('select', { title: 'Shift the pitch it rings at' });
@@ -554,10 +555,10 @@ function flangerFollow(track, fx) {
   octave.onchange = () => { p.followOctave = Number(octave.value); changed(); };
   hold.onchange = () => { p.followHold = hold.checked ? 1 : 0; changed(); };
   const picked = Number(p.followTrack) > 0;
-  return make('div', { className: 'flangeFollow' }, make('label', { title: 'Each note sets the delay to the length of one cycle of its pitch' }, 'Follow the notes of ', from),
+  return make('div', { className: 'flangeFollow' }, make('label', { title: tuned ? 'It rings at the notes being played, chords included' : 'Each note sets the delay to the length of one cycle of its pitch' }, 'Follow the notes of ', from),
     ...(picked ? [make('label', {}, 'Rings ', octave), make('label', { title: 'When no note is sounding, the last one goes on' }, hold, 'Hold the last note'),
-      make('label', { title: 'Only the notes marked with the Flanger button on the piano roll set the delay' }, marked, 'Only notes marked on the roll'),
-      make('small', { textContent: 'The delay time follows the notes while they play. Turn the feedback up to hear the pitch.' })] : []));
+      make('label', { title: 'Only the notes marked with the Flanger button on the piano roll count' }, marked, 'Only notes marked on the roll'),
+      make('small', { textContent: tuned ? 'Every note being played has a voice of its own, up to eight, with the chord above added to each.' : 'The delay time follows the notes while they play. Turn the feedback up to hear the pitch.' })] : []));
 }
 
 // Trash's waveshape: what comes out (up) for each level that goes in (across), after the drive. The

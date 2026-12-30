@@ -768,6 +768,11 @@ function showBand() {
   for (const [id, key] of [['bandThreshold', 'threshold'], ['bandAttack', 'attack'], ['bandRelease', 'release']]) $(id).value = band[key];
   showSpectralBand(band);
   showBandMods(band);
+  // Only the master's bands can be handed to a track.
+  const to = state.selected;
+  $('bandToTrack').hidden = !!eq.fx;
+  $('bandToTrack').disabled = !to;
+  $('bandToTrack').textContent = to ? `Make on track: ${to.name}` : 'Make on track (select one first)';
 }
 
 // LFOs and envelope followers on the band's frequency, gain and Q: right-click one of them.
@@ -993,6 +998,26 @@ for (const [id, key] of [['bandType', 'type'], ['bandSlope', 'slope'], ['bandFre
   };
 }
 $('bandRemove').onclick = removeBand;
+$('bandToTrack').onclick = () => {
+  const band = eq.bands[eq.selected], track = state.selected;
+  if (!band || eq.fx || !track) return;
+  masterEq.bands.splice(eq.selected, 1);
+  masterEq.selected = -1;
+  // The equalizer at the end of the chain takes it; if something else is last, one is added there.
+  let fx = track.fx[track.fx.length - 1];
+  if (!fx || fx.type !== 'graph') track.fx.push((fx = newEffect('graph')));
+  fx.on = true;
+  openedEq = fx;
+  const holder = holderFor(track, fx);
+  holder.bands.push(band);
+  holder.selected = holder.bands.length - 1;
+  if (allEqs) eqPick = track;
+  chainChanged();
+  showEq();
+  showBand();
+  drawEq();
+  status(`Band moved to the end of ${track.name}’s effects.`);
+};
 $('bandComp').onchange = () => {
   const band = eq.bands[eq.selected];
   if (!band) return;

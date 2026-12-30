@@ -401,6 +401,7 @@
     <label class="spectralOnly timing"><span id="releaseName">Release</span> <input id="bandRelease" type="number" min="0" max="2000" step="10"> ms</label>
     <label class="transientOnly" title="How narrow a stretch of frequencies each hit is picked out in: low is broad and smooth, high is precise">Sharpness <input id="bandSharpness" type="number" min="0" max="10" step="0.5"></label>
     <label class="transientOnly" title="Hear only the transients this node is picking out. Exports are not affected."><input id="bandSolo" type="checkbox"> Solo transients</label>
+    <button id="bandToTrack" title="Takes this band off the master and puts it in an equalizer at the end of the selected track’s effects">Make on track</button>
     <button id="bandRemove">Delete band</button>
   </div>
 </div>

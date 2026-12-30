@@ -91,6 +91,9 @@
     delayfx: (s) => 0.2 + (passes(most(s, 'feedback', 0.4)) * most(s, 'timeMs', 375)) / 1000,
     // Its longest comb (36.7 ms) goes round at 0.7 + 0.28 * size.
     reverb: (s) => 0.5 + most(s, 'preMs', 20) / 1000 + 0.0367 * passes(0.7 + 0.28 * most(s, 'size', 0.6)),
+    resonator: (s) => 0.5 + 1.7 * most(s, 'decay', 1.5),
+    body: (s) => 0.5 + 1.7 * most(s, 'decay', 1.2),
+    formant: () => 0.2,
     duck: () => 0.5,
     echo: (s) => s.ms / 1000,
   };

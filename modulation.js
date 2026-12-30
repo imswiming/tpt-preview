@@ -39,7 +39,9 @@ function feedMods() {
 // feedback rings at that pitch. This is kept as a hidden modulator (kind 'notes') on the delay time,
 // made again whenever the notes move, so the offline render and the live player both use it.
 function followNotes(fx) {
-  if (fx.type !== 'flanger') return;
+  // (The resonators are tuned to every note sounding: `held`, rather than one delay time.)
+  const tuned = fx.type === 'resonator' || fx.type === 'body';
+  if (fx.type !== 'flanger' && !tuned) return;
   const mods = (fx.mods || []).filter((m) => m.kind !== 'notes');
   const from = fx.params.followTrack ? state.tracks.find((t) => t.id === Number(fx.params.followTrack) && t.midi) : null;
   if (!from) { if (mods.length !== (fx.mods || []).length) fx.mods = mods; return; }
@@ -47,9 +49,9 @@ function followNotes(fx) {
   const marked = fx.params.followMarked === 1;
   const notes = from.notes.filter((n) => !marked || n.follow).map((n) => [Math.round(start + n.start * beat), Math.round(start + (n.start + n.length) * beat), n.pitch + (n.fine || 0)]).sort((a, b) => a[0] - b[0]);
   const octave = Number(fx.params.followOctave || 0), hold = fx.params.followHold !== 0;
-  const key = JSON.stringify([notes, octave, hold]), have = (fx.mods || []).find((m) => m.kind === 'notes');
+  const key = JSON.stringify([notes, octave, hold, tuned]), have = (fx.mods || []).find((m) => m.kind === 'notes');
   if (have && have.key2 === key) return;
-  fx.mods = [...mods, { key: 'delayMs', kind: 'notes', hidden: true, on: true, min: 0.1, max: 43, notes, octave, hold, key2: key, rev: (have ? have.rev || 0 : 0) + 1 }];
+  fx.mods = [...mods, { ...(tuned ? { key: 'held', poly: true } : { key: 'delayMs', min: 0.1, max: 43 }), kind: 'notes', hidden: true, on: true, notes, octave, hold, key2: key, rev: (have ? have.rev || 0 : 0) + 1 }];
 }
 
 // What an effect's setting looks like: [label, min, max, step, unit].

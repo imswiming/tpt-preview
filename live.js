@@ -783,6 +783,9 @@
 
       // Echo and room: the same code as the export, worked through a block at a time.
       flanger: (pull) => streamed(DSP.flangerStream(sr), ['hiPassHz'])(pull),
+      resonator: (pull) => streamed(DSP.resonatorStream(sr), [])(pull),
+      body: (pull) => streamed(DSP.bodyStream(sr), [])(pull),
+      formant: (pull) => streamed(DSP.formantStream(sr), [])(pull),
       sublevel: (pull) => streamed(DSP.subLevelStream(sr), ['freqHz'])(pull),
       clipper(pull) {
         let was = null;

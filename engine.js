@@ -152,6 +152,29 @@
       live: (p) => ({ type: 'flanger', ...p }),
       apply: (DSP, t, sr, p) => DSP.flanger(p.phase % 360 ? stereo(t) : t, sr, p),
     },
+    resonator: {
+      name: 'Resonator', controls: [['kind', 'Model', 0, 1, 1, 0, ''], ['note', 'Tune (MIDI note)', 24, 96, 1, 48, ''], ['chord', 'Chord', 0, 7, 1, 0, ''], ['decay', 'Decay', 0.05, 10, 0.05, 1.5, ' s'], ['bright', 'Brightness', 0, 1, 0.01, 0.6, ''], ['spread', 'Stereo detune', 0, 50, 1, 6, ' cents'], ['mix', 'Dry/wet', 0, 1, 0.01, 0.6, '']],
+      params: () => ({ kind: 0, note: 48, chord: 0, decay: 1.5, bright: 0.6, spread: 6, mix: 0.6, followTrack: 0, followOctave: 0, followHold: 1, followMarked: 0 }),
+      get choices() { return { kind: (root.DSP && root.DSP.RESONATOR_KINDS) || [], chord: ((root.DSP && root.DSP.CHORDS) || []).map((c) => c[0]) }; },
+      stream: (DSP, sr) => { const s = DSP.resonatorStream(sr); return { process: (p, l, r) => s.process(p, l, r) }; },
+      live: (p) => ({ type: 'resonator', ...p }),
+      apply: (DSP, t, sr, p) => DSP.throughStream(DSP.resonatorStream)(t, sr, p).slice(0, p.spread > 0 ? 2 : t.length),
+    },
+    body: {
+      name: 'Instrument body', controls: [['kind', 'Body', 0, 7, 1, 0, ''], ['note', 'Tune (MIDI note)', 24, 96, 1, 48, ''], ['chord', 'Chord', 0, 7, 1, 0, ''], ['decay', 'Decay', 0.05, 8, 0.05, 1.2, ' s'], ['bright', 'Brightness', 0, 1, 0.01, 0.6, ''], ['position', 'Strike position', 0.02, 0.5, 0.01, 0.2, ''], ['spread', 'Stereo detune', 0, 50, 1, 6, ' cents'], ['mix', 'Dry/wet', 0, 1, 0.01, 0.6, '']],
+      params: () => ({ kind: 0, note: 48, chord: 0, decay: 1.2, bright: 0.6, position: 0.2, spread: 6, mix: 0.6, followTrack: 0, followOctave: 0, followHold: 1, followMarked: 0 }),
+      get choices() { return { kind: ((root.DSP && root.DSP.BODIES) || []).map((b) => b[0]), chord: ((root.DSP && root.DSP.CHORDS) || []).map((c) => c[0]) }; },
+      stream: (DSP, sr) => { const s = DSP.bodyStream(sr); return { process: (p, l, r) => s.process(p, l, r) }; },
+      live: (p) => ({ type: 'body', ...p }),
+      apply: (DSP, t, sr, p) => DSP.throughStream(DSP.bodyStream)(t, sr, p).slice(0, p.spread > 0 ? 2 : t.length),
+    },
+    formant: {
+      name: 'Vowel', controls: [['vowel', 'Vowel: A E I O U', 0, 4, 0.01, 0, ''], ['shift', 'Head size', -12, 12, 0.5, 0, ' st'], ['sharp', 'Sharpness', 0, 1, 0.01, 0.5, ''], ['mix', 'Dry/wet', 0, 1, 0.01, 1, '']],
+      params: () => ({ vowel: 0, shift: 0, sharp: 0.5, mix: 1 }),
+      stream: (DSP, sr) => { const s = DSP.formantStream(sr); return { process: (p, l, r) => s.process(p, l, r) }; },
+      live: (p) => ({ type: 'formant', ...p }),
+      apply: (DSP, t, sr, p) => DSP.throughStream(DSP.formantStream)(t, sr, p).slice(0, t.length),
+    },
     bandsplit: {
       name: 'Band split', controls: [['bands', 'Bands', 2, 3, 1, 2, ''], ['hz', 'Crossover', 20, 20000, 1, 200, ' Hz'], ['hz2', 'Upper crossover', 20, 20000, 1, 3000, ' Hz'], ['band', 'Output', 0, 3, 1, 3, '']],
       // In a chain it passes one band (Output). In the chain map it has an output for every band, so
@@ -456,7 +479,9 @@
     // Echoes going round a loop ring on after the sound.
     const ringing = on.flatMap((f) => (f.type === 'map' ? f.params.wires.filter((w) => w.back) : []))
       .reduce((ms, w) => ms + rounds(w) * (w.delayMs || 0), 0);
-    end += Math.round((2 + ringing / 1000) * sr);
+    // Resonators ring for their decay after it.
+    const rung = inside(on).reduce((s, f) => s + (f.type === 'resonator' || f.type === 'body' ? f.params.decay || 0 : 0), 0);
+    end += Math.round((2 + rung + ringing / 1000) * sr);
     return end > 0.8 * total ? total : end;
   }
   function applyChain(DSP, track, sr, chain, onsets) {

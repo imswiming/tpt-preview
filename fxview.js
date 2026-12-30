@@ -304,6 +304,15 @@ function fxViewNow(canvas, view) {
       g.textAlign = 'left';
     }
   }
+  if (view.fx.type === 'resonator' || view.fx.type === 'body' || view.fx.type === 'formant') {
+    // Ticks along the bottom where it rings.
+    const p = { ...view.fx.params }, follow = (view.fx.mods || []).find((m) => m.kind === 'notes');
+    if (follow) p.held = DSP.notesAt(follow, position());
+    const at = view.fx.type === 'formant' ? DSP.vowelFormants(p)
+      : DSP.tunedNotes(p).flatMap((v) => (view.fx.type === 'body' ? DSP.bodyModes(p, v.note).map((m) => m.hz) : [1, 2, 3, 4, 5, 6].map((k) => DSP.hzOfNote(v.note) * (Math.round(p.kind) === 1 ? 2 * k - 1 : k))));
+    g.fillStyle = view.fx.on ? '#ffcd28' : '#6b7380';
+    for (const f of at) if (f < 20000) g.fillRect(xOf(f) - ratio / 2, spec - 9 * ratio, ratio, 9 * ratio);
+  }
   g.fillStyle = '#c8cdd6';
   g.fillText(`peak ${peakDb(seen.into)} → ${peakDb(seen.out)} dB${view.fx.on ? '' : ' (off)'}`, 4, 11 * ratio);
   bar(seen.from);
