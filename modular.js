@@ -286,6 +286,49 @@
     };
   }
 
+  // ------------------------------------------------------------ drawn shapes
+  // A shape is points [across 0..1, height 0..1, bend], as in the drum layers' envelopes: a bend
+  // above 0 starts slowly. Lengths and snapping are in beats.
+  const BEATS = [['1/64', 1 / 16], ['1/32', 1 / 8], ['1/16 triplet', 1 / 6], ['1/16', 1 / 4], ['1/8 triplet', 1 / 3], ['1/8', 1 / 2], ['1/4 triplet', 2 / 3], ['1/4', 1], ['1/2', 2], ['1 bar', 4], ['2 bars', 8], ['4 bars', 16]];
+  const SNAPS = [['Off', 0], ['1/4', 1], ['1/8', 1 / 2], ['1/8 triplet', 1 / 3], ['1/16', 1 / 4], ['1/16 triplet', 1 / 6], ['1/32', 1 / 8], ['1/64', 1 / 16]];
+  const PLUCK = [[0, 0, 0], [0.02, 1, 0], [1, 0, -0.6]];
+  const bendAt = (v, c) => (v <= 0 ? 0 : v >= 1 ? 1 : !c || Math.abs(c) < 1e-3 ? v : Math.expm1(6 * c * v) / Math.expm1(6 * c));
+  function shapeAt(points, u) {
+    const last = points.length - 1;
+    if (u <= points[0][0]) return points[0][1];
+    for (let n = 1; n <= last; n++) {
+      if (u < points[n][0]) {
+        const a = points[n - 1], b = points[n];
+        return a[1] + (b[1] - a[1]) * bendAt((u - a[0]) / (b[0] - a[0]), a[2]);
+      }
+    }
+    return points[last][1];
+  }
+  // How long one pass of a Shape module lasts, in ms.
+  const shapeMs = (p, bpm) => (p.timing === 1 ? (60000 / Math.max(1, bpm)) * BEATS[p.beats][1] : p.time);
+  function shapeModule(x, s) {
+    s.pos = s.pos || 0; s.pulse = s.pulse || 0;
+    return (i, out) => {
+      const p = x.p, trig = i(0), points = p.points && p.points.length > 1 ? p.points : PLUCK;
+      if (trig > 0.5 && !(s.was > 0.5)) { s.pos = 0; s.done = false; }
+      s.was = trig;
+      // Something plugged into "at" reads the shape there instead: a phasor makes it a wave.
+      let u;
+      if (x.wired(2)) u = i(2) === 1 ? 1 : frac(i(2)); else u = s.pos;
+      const v = shapeAt(points, u);
+      out[0] = v;
+      out[1] = v * 2 - 1;
+      out[2] = s.pulse > 0 ? 1 : 0;
+      if (s.pulse > 0) s.pulse--;
+      if (s.done && p.mode === 0) return;
+      s.pos += (1000 / (Math.max(0.05, shapeMs(p, x.bpm)) * x.sr)) * (x.wired(1) ? 2 ** (i(1) * p.amount) : 1);
+      if (s.pos >= 1) {
+        s.pulse = Math.round(x.sr * 0.002);
+        if (p.mode === 1) s.pos = frac(s.pos); else { s.pos = 1; s.done = true; }
+      }
+    };
+  }
+
   // Each module: inputs [key, label, what it takes when nothing is plugged in], outputs (names), params,
   // and make(), which returns the function worked once a sample: (in, out) with in(i) reading input i.
   const MODULES = {
@@ -388,6 +431,10 @@
           s.at = Math.max(0, s.at + (sr / x.sr) * 2 ** ((p.semi + i(0) * p.depth + (p.track ? x.pitch() - 60 : 0)) / 12));
         };
       } },
+    shape: { name: 'Shape', group: 'LFO and time', inputs: [['trig', 'restart'], ['rate', 'rate'], ['at', 'at']], outputs: ['out', '± out', 'end'],
+      params: [list('mode', 'Play', ['Once', 'Loop']), list('timing', 'Length in', ['Time', 'BPM']), k('time', 'Time', 1, 20000, 500, ms, true), list('beats', 'Note value', BEATS.map((b) => b[0]), 7),
+        list('snap', 'Snap', SNAPS.map((n) => n[0]), 4), amount('Rate in × oct', 0, 6)],
+      make: shapeModule },
     slope: { name: 'Slope', group: 'LFO and time', inputs: [['trig', 'trig'], ['rate', 'rate']], outputs: ['slope', 'end'],
       params: [k('rise', 'Rise', 0.2, 5000, 80, ms, true), k('fall', 'Fall', 0.2, 5000, 300, ms, true), k('curve', 'Curve', -1, 1, 0.3), list('loop', 'Free-runs', ['No', 'Yes'], 1), amount('Rate in × oct', 0, 6)],
       make(x, s) {
@@ -741,6 +788,181 @@
       make: (x) => (i, out) => { const a = ((clamp(x.p.pan + i(1) * x.p.amount, -1, 1) + 1) * Math.PI) / 4, v = i(0) * Math.SQRT2; out[0] = v * Math.cos(a); out[1] = v * Math.sin(a); } },
   };
 
+  // ------------------------------------------------------------ the app's own effects
+  // The same code as on a track, worked through a little block at a time (a third of a millisecond at
+  // 4×, so that much late). Two inputs can each move one of its controls.
+  const dsp = () => root.DSP || require('./dsp.js');
+  const BLOCK = 64;
+  const APP = { flanger: 'flangerStream', resonator: 'resonatorStream', body: 'bodyStream', formant: 'formantStream', sublevel: 'subLevelStream', compressor: 'compressorStream',
+    multiband: 'multibandStream', trash: 'trashStream', delayfx: 'delayStream', reverb: 'reverbStream', clipper: 'clipper' };
+  // Takes samples in and gives the last block's back; `work(in, out)` is called each time one is full.
+  function blocked(x, s, work) {
+    if (!s.in) { s.in = [new Float32Array(BLOCK), new Float32Array(BLOCK)]; s.out = [new Float32Array(BLOCK), new Float32Array(BLOCK)]; s.at = 0; }
+    return (i, out) => {
+      const l = i(0);
+      out[0] = s.out[0][s.at];
+      out[1] = s.out[1][s.at];
+      s.in[0][s.at] = l;
+      s.in[1][s.at] = x.wired(1) ? i(1) : l;
+      if (++s.at === BLOCK) { s.at = 0; work(i, s.in, s.out); }
+    };
+  }
+  const appEffect = (type) => (x, s) => {
+    let made = null;
+    return blocked(x, s, (i, from, to) => {
+      const p = { ...x.p };
+      for (const [n, side] of [[2, 'A'], [3, 'B']]) {
+        const key = p[`key${side}`];
+        if (key && x.wired(n)) p[key] = clamp((p[key] ?? 0) + i(n) * p[`by${side}`] * (p[`hi${side}`] - p[`lo${side}`]), p[`lo${side}`], p[`hi${side}`]);
+      }
+      if (type === 'clipper') {
+        const ceiling = 10 ** ((p.thresholdDb ?? -6) / 20), gain = (p.makeup ? 1 / ceiling : 1) * 10 ** ((p.outDb || 0) / 20);
+        for (let c = 0; c < 2; c++) for (let n = 0; n < BLOCK; n++) to[c][n] = dsp().clipOne(from[c][n], ceiling, p.softness || 0) * gain;
+        return;
+      }
+      made = made || (s.effect = s.effect || dsp()[APP[type]](x.sr));
+      const res = made.process(p, from[0], from[1]);
+      to[0].set(res[0]);
+      to[1].set(res[1] || res[0]);
+    });
+  };
+  // The graph equaliser: its fixed bands (not the spectral or compressing ones), all swept together.
+  const EQ_START = [{ type: 'lowshelf', freq: 120, gain: 0, q: 0.71, slope: 12 }, { type: 'bell', freq: 1000, gain: 0, q: 1, slope: 12 }, { type: 'highshelf', freq: 6000, gain: 0, q: 0.71, slope: 12 }];
+  function graphEq(x, s) {
+    let bands = null, sweep = null, sections = [];
+    s.z = s.z || [[], []];
+    return blocked(x, s, (i, from, to) => {
+      const now = x.p.bands || EQ_START, moved = x.wired(2) ? Math.round(i(2) * x.p.sweep * 96) / 96 : 0;
+      if (now !== bands || moved !== sweep) {
+        bands = now;
+        sweep = moved;
+        sections = bands.flatMap((b) => dsp().eqSections({ ...b, freq: clamp(b.freq * 2 ** moved, 10, x.sr * 0.45) }, x.sr));
+      }
+      for (let c = 0; c < 2; c++) {
+        to[c].set(from[c]);
+        sections.forEach(([b0, b1, b2, a1, a2], n) => {
+          const z = s.z[c][n] || (s.z[c][n] = [0, 0]), data = to[c];
+          for (let k = 0; k < BLOCK; k++) {
+            const v = data[k], y = b0 * v + z[0];
+            z[0] = b1 * v - a1 * y + z[1];
+            z[1] = b2 * v - a2 * y;
+            data[k] = y;
+          }
+        });
+      }
+    });
+  }
+  MODULES.fx_graph = { name: 'Equalizer (graph)', group: 'App effects', inputs: [['left', 'left'], ['right', 'right'], ['sweep', 'sweep']], outputs: ['left', 'right'],
+    params: [k('sweep', 'Sweep in × oct', -5, 5, 2)], make: graphEq };
+  // Their controls are the ones the effects have on a track (only the page needs them).
+  const trackFx = root.Engine ? root.Engine.FX : typeof require !== 'undefined' && typeof module !== 'undefined' ? require('./engine.js').FX : null;
+  for (const type of Object.keys(APP)) {
+    const def = trackFx && trackFx[type];
+    const params = [], targets = [];
+    if (def) {
+      const starts = def.params ? def.params() : {};
+      for (const [key, label, min, max, step, start, unit] of def.controls) {
+        const names = def.choices && def.choices[key], first = starts[key] ?? start;
+        if (names && names.length) params.push({ ...list(key, label, names, first), min: 0 });
+        else { params.push(k(key, label, min, max, first, show(unit || '', step >= 1 ? 0 : step >= 0.1 ? 1 : 2))); targets.push({ key, label, min, max }); }
+      }
+      for (const side of ['A', 'B']) params.push({ ...list(`to${side}`, `Mod ${side} moves`, ['nothing', ...targets.map((t) => t.label)]), targets, side }, k(`by${side}`, `Mod ${side} ×`, -1, 1, 0.5));
+    }
+    MODULES[`fx_${type}`] = { name: def ? def.name : type, group: 'App effects', inputs: [['left', 'left'], ['right', 'right'], ['modA', 'mod A'], ['modB', 'mod B']], outputs: ['left', 'right'], params, make: appEffect(type) };
+  }
+
+  // ------------------------------------------------------------ listening
+  // A hit's shape: up over `attack`, held, then down over `release` (all ms).
+  const hitShape = (since, p) => (since < 0 ? 0 : since < p.attack ? since / (p.attack || 1) : since < p.attack + p.hold ? 1 : Math.max(0, 1 - (since - p.attack - p.hold) / (p.release || 1)));
+  const hitParams = [k('attack', 'Attack', 0, 500, 1, ms), k('hold', 'Hold', 0, 1000, 20, ms), k('release', 'Release', 1, 2000, 150, ms)];
+
+  MODULES.transient = { name: 'Transient detector', group: 'Envelopes', inputs: [['in', 'in']], outputs: ['trig', 'envelope'],
+    params: [k('sens', 'Sensitivity', 0, 1, 0.6), ...hitParams],
+    make(x, s) {
+      s.fast = s.fast || 0; s.slow = s.slow || 0; s.since = s.since === undefined ? 1e9 : s.since;
+      return (i, out) => {
+        const v = Math.abs(i(0)), sr = x.sr;
+        s.fast += (v - s.fast) * (1 - Math.exp(-1 / ((v > s.fast ? 0.0002 : 0.012) * sr)));
+        s.slow += (s.fast - s.slow) * (1 - Math.exp(-1 / (0.03 * sr)));
+        s.since++;
+        // A hit: suddenly well above what it has been lately, and not just after another.
+        if (s.fast > s.slow * (1.25 + 2.5 * (1 - x.p.sens)) + 0.01 && s.since > 0.04 * sr) s.since = 0;
+        const after = (s.since * 1000) / sr;
+        out[0] = after < 2 ? 1 : 0;
+        out[1] = hitShape(after, x.p);
+      };
+    } };
+
+  // The pitch of what is wired in, as octaves from middle C (what the Note module gives).
+  MODULES.pitch = { name: 'Pitch detector', group: 'Data', inputs: [['in', 'in']], outputs: ['pitch', 'gate'],
+    params: [k('glide', 'Glide', 0, 500, 5, ms), k('floor', 'Quietest', -60, -12, -40, show(' dB', 0))],
+    make(x, s) {
+      const SIZE = 1024, HALF_SIZE = 512;
+      s.ring = s.ring || new Float32Array(SIZE); s.at = s.at || 0; s.sum = 0; s.n = 0; s.since = 0;
+      s.want = s.want || 0; s.v = s.v || 0; s.gate = s.gate || 0;
+      const work = new Float32Array(SIZE), score = new Float64Array(HALF_SIZE + 1);
+      const listen = (rate) => {
+        for (let n = 0; n < SIZE; n++) work[n] = s.ring[(s.at + n) % SIZE];
+        let power = 0;
+        for (let n = HALF_SIZE; n < SIZE; n++) power += work[n] * work[n];
+        if (10 * Math.log10(power / HALF_SIZE + 1e-12) < x.p.floor) { s.gate = 0; return; }
+        // YIN: the shortest delay at which the sound matches itself.
+        let running = 0, best = 0;
+        for (let lag = 1; lag <= HALF_SIZE; lag++) {
+          let d = 0;
+          for (let n = 0; n < HALF_SIZE; n++) { const e = work[n] - work[n + lag]; d += e * e; }
+          running += d;
+          score[lag] = (d * lag) / (running || 1);
+          if (lag > 8 && !best && score[lag - 1] < 0.15 && score[lag] >= score[lag - 1]) { best = lag - 1; break; }
+        }
+        if (!best) { s.gate = 0; return; }
+        const a = score[best - 1], b = score[best], c = score[best + 1], bend = a - 2 * b + c;
+        const lag = best + (bend ? (0.5 * (a - c)) / bend : 0);
+        s.want = Math.log2(rate / lag / C4);
+        if (!s.gate) s.v = s.want; // no slide into the first note heard
+        s.gate = 1;
+      };
+      return (i, out) => {
+        // Listened to at about 12 kHz, every few milliseconds.
+        const every = Math.max(1, Math.round(x.sr / 12000));
+        s.sum += i(0);
+        if (++s.n >= every) {
+          s.ring[s.at] = s.sum / every;
+          s.at = (s.at + 1) % SIZE;
+          s.sum = s.n = 0;
+          if (++s.since >= 96) { s.since = 0; listen(x.sr / every); }
+        }
+        s.v += (s.want - s.v) * (x.p.glide < 1 ? 1 : 1 - Math.exp(-3 / ((x.p.glide / 1000) * x.sr)));
+        out[0] = s.v;
+        out[1] = s.gate;
+      };
+    } };
+
+  // Another track, known ahead of time (the page works it out: see feedPatches in modulation.js), so it can
+  // be answered before it happens: `shift` earlier or later.
+  MODULES.track = { name: 'Other track', group: 'In / out', inputs: [], outputs: ['level', 'hit', 'trig', 'pitch', 'gate'],
+    params: [{ ...list('source', 'Track', ['none']), tracks: true, max: 1e9 }, k('shift', 'Shift', -500, 500, 0, ms), ...hitParams, k('glide', 'Glide', 0, 500, 0, ms), k('gain', 'Level gain', 0.25, 8, 1)],
+    make(x, s) {
+      s.level = s.level || 0; s.v = s.v || 0;
+      // The last place in a rising list that is no later than `t`.
+      const last = (a, t, step) => { let lo = 0, hi = a.length / step - 1, found = -1; while (lo <= hi) { const mid = (lo + hi) >> 1; if (a[step * mid] <= t) { found = mid; lo = mid + 1; } else hi = mid - 1; } return found; };
+      return (i, out) => {
+        const d = x.p.data;
+        if (!d) { out[0] = out[1] = out[2] = out[3] = out[4] = 0; return; }
+        const t = x.time() - x.p.shift / 1000;
+        const at = t / d.step, k0 = Math.floor(at);
+        const level = k0 < 0 || k0 + 1 >= d.levels.length ? 0 : d.levels[k0] + (d.levels[k0 + 1] - d.levels[k0]) * (at - k0);
+        out[0] = Math.min(1, level * x.p.gain);
+        const h = last(d.hits, t, 1), since = h < 0 ? 1e9 : (t - d.hits[h]) * 1000;
+        out[1] = hitShape(since, x.p);
+        out[2] = since < 2 ? 1 : 0;
+        const n = d.steps.length ? Math.max(0, last(d.steps, t, 2)) : -1, want = n < 0 ? 0 : (d.steps[2 * n + 1] - 60) / 12;
+        s.v += (want - s.v) * (x.p.glide < 1 ? 1 : 1 - Math.exp(-3 / ((x.p.glide / 1000) * x.sr)));
+        out[3] = s.v;
+        out[4] = level > 0.05 ? 1 : 0;
+      };
+    } };
+
   const defaults = (type) => Object.fromEntries(MODULES[type].params.map((p) => [p.key, p.start]));
 
   // A patch ready to run. `env` is what the modules can ask: sr, bpm, pitch(), gate(), velocity(),
@@ -770,7 +992,7 @@
       const m = modules[n], def = MODULES[m.type], wires = into[n];
       const x = {
         p: { ...defaults(m.type), ...m.params },
-        get sr() { return env.sr; }, get over() { return env.over || 1; }, sample: () => (patch.sample && patch.sample.data && patch.sample.data.length > 1 ? patch.sample : defaultSample()), get bpm() { return env.bpm; }, get seed() { return env.seed + n * 101; },
+        get sr() { return env.sr; }, get over() { return env.over || 1; }, sample: () => (patch.sample && patch.sample.data && patch.sample.data.length > 1 ? patch.sample : defaultSample()), get bpm() { return env.bpm; }, time: () => (env.time ? env.time() : 0), get seed() { return env.seed + n * 101; },
         pitch: () => env.pitch(), gate: () => env.gate(), velocity: () => env.velocity(), left: () => env.left(), right: () => env.right(), macro: (w) => env.macro(w),
         wired: (i) => wires[i].length > 0,
         emit: (l, r) => { left += l; right += r; },
@@ -800,10 +1022,15 @@
   const stereo = (patch) => uses(patch, 'out').some((o) => (patch.cables || []).some((c) => c.to[0] === o.id && c.to[1] === 1));
 
   // How long (seconds) a note goes on after its key is let go.
-  function tail(patch) {
+  function tail(patch, bpm = 120) {
     const of = (m) => ({ ...defaults(m.type), ...m.params });
     let t = 0.01;
     for (const m of uses(patch, 'adsr')) t = Math.max(t, (of(m).r / 1000) * 1.8);
+    for (const m of uses(patch, 'shape')) {
+      const level = (patch.cables || []).some((c) => c.from[0] === m.id && c.to[1] === 1 && uses(patch, 'vca').some((v) => v.id === c.to[0]));
+      if (level && of(m).mode === 0) t = Math.max(t, shapeMs(of(m), bpm) / 1000);
+    }
+    for (const type of ['fx_delayfx', 'fx_reverb', 'fx_resonator', 'fx_body']) if (uses(patch, type).length) t = Math.max(t, 4);
     for (const m of uses(patch, 'ad')) t = Math.max(t, ((of(m).a + of(m).d * 1.8) / 1000));
     for (const m of [...uses(patch, 'delay'), ...uses(patch, 'comb')]) {
       const p = of(m), round = m.type === 'comb' ? 0.01 : p.time / 1000;
@@ -854,7 +1081,7 @@
   // One note of the instrument: `at` and `held` in samples of the track, `c` what the notes share.
   function voice(patch, c, at, held, n) {
     if (!patch || !patch.modules || !patch.modules.length) return null;
-    const end = held + Math.round(tail(patch) * c.sr);
+    const end = held + Math.round(tail(patch, c.bpm) * c.sr);
     const declick = Math.round(0.004 * c.sr), over = overOf(patch);
     const lead = over === 1 ? 0 : HALF * over - (over - 1); // fast samples run ahead for the filter
     const velocity = n.velocity === undefined ? 1 : n.velocity, pitch = n.pitch + (n.fine || 0) / 100;
@@ -864,6 +1091,7 @@
       sr: c.sr * over, over, bpm: c.bpm, seed: (n.pitch * 977 + Math.round(n.start * 96)) | 0,
       pitch: () => pitch, gate: () => (k < held * over ? 1 : 0), velocity: () => velocity, left: () => 0, right: () => 0,
       macro: (w) => (patch.macros || [])[w] || 0,
+      time: () => (at + k / over) / c.sr,
     };
     const fast = () => { const s = run(); low.push(s[0], s[1]); k++; };
     const start = (a) => {
@@ -904,17 +1132,20 @@
   function stream(sr) {
     const states = new Map(), dry = [new Float32Array(HALF), new Float32Array(HALF)];
     let run = null, made = null, last = null, was = null, over = 4, low = null, w = 0, al = 0, ar = 0, bl = 0, br = 0, f = 0;
+    let clock = 0; // samples into the song: counted, unless the player says
     const env = {
       sr: sr * 4, over: 4, bpm: 120, seed: 1,
       pitch: () => 60, gate: () => 1, velocity: () => 1,
       // (The input climbs from the sample before to this one.)
       left: () => al + ((bl - al) * (f + 1)) / over, right: () => ar + ((br - ar) * (f + 1)) / over,
       macro: (m) => (last ? last[`m${m + 1}`] || 0 : 0),
+      time: () => (clock + f / over) / sr,
     };
     return {
       process(p, left, right, out) {
         last = p;
         env.bpm = p.bpm || 120;
+        if (p.time !== undefined) clock = p.time * sr;
         if (p.patch !== was) {
           was = p.patch;
           const text = JSON.stringify(p.patch, (key, v) => (key === 'data' ? v && v.length : v));
@@ -927,6 +1158,7 @@
         }
         const size = left.length, res = out || [new Float32Array(size), new Float32Array(size)], mix = p.mix === undefined ? 1 : p.mix;
         for (let n = 0; n < size; n++) {
+          if (n) clock++;
           al = bl; ar = br;
           bl = left[n]; br = right[n];
           for (f = 0; f < over; f++) { const s = run(); low.push(s[0], s[1]); }
@@ -936,6 +1168,7 @@
           res[0][n] = dl * (1 - mix) + s[0] * mix;
           res[1][n] = dr * (1 - mix) + s[1] * mix;
         }
+        clock++;
         return res;
       },
     };
@@ -945,7 +1178,8 @@
 
   // Written as [type, column, row, params] and [from, output, to, input] by place in the list.
   // (Modules in a column are stacked in row order, by about how tall each is drawn.)
-  const tall = (type) => 40 + 19 * Math.max(MODULES[type].inputs.length, MODULES[type].outputs.length) + 56 * Math.ceil(MODULES[type].params.length / 2);
+  const DRAWN = { shape: 190, fx_graph: 180 }, WIDTH = { shape: 340, fx_graph: 340 };
+  const tall = (type) => 40 + 19 * Math.max(MODULES[type].inputs.length, MODULES[type].outputs.length) + 56 * Math.ceil(MODULES[type].params.length / 2) + (DRAWN[type] || 0);
   function build(modules, cables) {
     const place = [], foot = {};
     modules.map((m, n) => n).sort((a, b) => modules[a][1] - modules[b][1] || modules[a][2] - modules[b][2]).forEach((n) => {
@@ -953,8 +1187,11 @@
       place[n] = foot[col] || 20;
       foot[col] = place[n] + tall(type) + 16;
     });
+    const across = [];
+    for (const [type, col] of modules) across[col] = Math.max(across[col] || 0, (WIDTH[type] || 184) + 40);
+    const left = (col) => Array.from({ length: col }, (_, n) => across[n] || 224).reduce((a, b) => a + b, 20);
     return {
-      modules: modules.map(([type, col, , params], n) => ({ id: `m${n + 1}`, type, x: 20 + col * 224, y: place[n], params: { ...defaults(type), ...params } })),
+      modules: modules.map(([type, col, , params], n) => ({ id: `m${n + 1}`, type, x: left(col), y: place[n], params: { ...defaults(type), ...params } })),
       cables: cables.map(([a, ao, b, bi]) => ({ from: [`m${a + 1}`, ao], to: [`m${b + 1}`, bi] })),
       macros: [0, 0, 0, 0],
       quality: 4,
@@ -1009,6 +1246,24 @@
         [[0, 2, 1, 0], [0, 5, 2, 0], [2, 0, 1, 1], [1, 0, 3, 1], [3, 1, 4, 0]]), quality: 2 }),
       'Life: births play a string (hold a note)': () => ({ ...build([['life', 0, 0, { seed: 1, rate: 7 }], ['noise', 0, 4], ['ad', 1, 0, { a: 0.2, d: 6 }], ['slew', 1, 3, { time: 0.5 }], ['comb', 2, 0, { fb: 0.97, damp: 0.4 }], ['out', 3, 0, { gain: 0.6 }]],
         [[0, 3, 2, 0], [1, 0, 2, 1], [0, 4, 3, 0], [2, 1, 4, 0], [3, 0, 4, 1], [4, 0, 5, 0]]), quality: 2 }),
+      // The slice sequencer made of the grid's own parts. A looping square shape is the clock; one
+      // row of steps says where each slice starts and another how long it lasts (the clock runs 2 to
+      // the power of twice the step faster: 0 is 500 ms, 0.5 is 250, 1 is 125). "Plus" on Scale and
+      // offset shifts every start together.
+      'Slice sampler (hold a note)': () => {
+        const long = { steps: 6, s1: 0.5, s2: 1, s3: 0.21, s4: 1, s5: 1, s6: 0.5 };
+        const from = { steps: 6, s1: 0.05, s2: 0.55, s3: 0.3, s4: 0.175, s5: 0.675, s6: 0.8 };
+        const timed = { timing: 0, time: 500, amount: 2 };
+        const made = build([['shape', 1, 0, { ...timed, mode: 1, points: [[0, 1, 0], [0.5, 1, 0], [0.5, 0, 0], [1, 0, 0]] }], ['seq', 0, 0, long],
+          ['seq', 2, 0, from], ['scale', 2, 1], ['sampler', 3, 0, { track: 0, amount: 1 }], ['shape', 3, 1, { ...timed, mode: 0, points: [[0, 0, 0], [0.01, 1, 0], [0.6, 0.8, 0], [1, 0, -0.5]] }],
+          ['vca', 4, 0], ['out', 4, 1, { gain: 1.4 }]],
+        [[0, 0, 1, 0], [1, 0, 0, 1], [0, 0, 2, 0], [2, 0, 3, 0], [0, 0, 4, 1], [3, 0, 4, 2], [0, 0, 5, 0], [1, 0, 5, 1], [4, 0, 6, 0], [5, 0, 6, 1], [6, 0, 7, 0]]);
+        const demo = typeof Demo !== 'undefined' ? Demo.drums(48000, 2) : null;
+        return demo ? { ...made, sample: { data: demo, sr: 48000, name: 'Demo drums', demo: true } } : made;
+      },
+      'Drawn gate (hold a note)': () => build([['swarm', 0, 0, { spread: 0.4 }], ['shape', 1, 0, { mode: 1, timing: 1, beats: 9, points: [[0, 1, 0], [0.11, 0, 0], [0.125, 0, 0], [0.126, 1, 0], [0.18, 0, 0], [0.25, 0, 0], [0.251, 1, 0], [0.45, 0, 0.5], [0.5, 0, 0], [0.501, 1, 0], [0.56, 0, 0], [0.625, 0, 0], [0.626, 1, 0], [0.74, 0, 0], [0.75, 0, 0], [0.751, 1, 0], [1, 0, -0.5]] }],
+        ['vca', 2, 0], ['vca', 2, 2], ['out', 3, 0]],
+      [[1, 0, 2, 1], [1, 0, 3, 1], [0, 0, 2, 0], [0, 1, 3, 0], [2, 0, 4, 0], [3, 0, 4, 1]]),
       'Phase bend lead': () => build([['phasor', 0, 0], ['lfo', 0, 2, { rate: 0.6 }], ['bend', 1, 0, { bend: 0.3, amount: 0.6 }], ['reader', 2, 0], ['adsr', 3, 0], ['chorus', 4, 0], ['out', 5, 0]],
         [[0, 0, 2, 0], [1, 0, 2, 1], [2, 0, 3, 0], [3, 0, 4, 1], [4, 1, 5, 0], [5, 0, 6, 0], [5, 1, 6, 1]]),
     },
@@ -1018,6 +1273,10 @@
         [[0, 0, 1, 0], [0, 0, 2, 0], [1, 0, 2, 1], [2, 0, 3, 0]]),
       'Ring wobble': () => build([['audioin', 0, 0], ['osc', 0, 2, { wave: 0, track: 0, semi: -24 }], ['lfo', 0, 4, { rate: 0.4 }], ['math', 1, 1], ['out', 2, 1]],
         [[2, 0, 1, 0], [0, 0, 3, 0], [1, 0, 3, 1], [3, 0, 4, 0]]),
+      'App effects in a row': () => build([['audioin', 0, 0], ['lfo', 0, 2, { rate: 0.2 }], ['fx_graph', 1, 0, { bands: [{ type: 'comb', freq: 500, gain: 9, q: 2, slope: 12 }], sweep: 1.5 }], ['fx_flanger', 2, 0], ['fx_delayfx', 3, 0], ['fx_reverb', 4, 0, { mix: 0.25 }], ['out', 5, 0]],
+        [[0, 0, 2, 0], [0, 1, 2, 1], [1, 0, 2, 2], [2, 0, 3, 0], [2, 1, 3, 1], [3, 0, 4, 0], [3, 1, 4, 1], [4, 0, 5, 0], [4, 1, 5, 1], [5, 0, 6, 0], [5, 1, 6, 1]]),
+      'Drawn tempo gate': () => build([['audioin', 0, 0], ['shape', 1, 0, { mode: 1, timing: 1, beats: 7, points: [[0, 1, 0], [0.45, 1, 0], [0.5, 0, 0], [0.75, 0, 0], [0.751, 1, 0], [1, 0, 0.4]] }], ['vca', 2, 0], ['vca', 2, 2], ['out', 3, 0]],
+        [[0, 0, 2, 0], [0, 1, 3, 0], [1, 0, 2, 1], [1, 0, 3, 1], [2, 0, 4, 0], [3, 0, 4, 1]]),
       'Stutter gate': () => build([['audioin', 0, 0], ['clock', 0, 2, { per: 5 }], ['seq', 1, 2, { s1: 1, s2: 0, s3: 1, s4: 1, s5: 0, s6: 1, s7: 0, s8: 1 }], ['math', 2, 2], ['slew', 3, 2, { time: 2 }],
         ['vca', 4, 0], ['delay', 5, 0, { time: 180, mix: 0.25 }], ['out', 6, 0]], [[1, 0, 2, 0], [2, 0, 3, 0], [2, 1, 3, 1], [3, 0, 4, 0], [0, 0, 5, 0], [4, 0, 5, 1], [5, 0, 6, 0], [6, 0, 7, 0]]),
       'Sweeping phaser (multi filter)': () => build([['audioin', 0, 0], ['lfo', 0, 2, { rate: 0.3 }], ['multi', 1, 0, { type: 28, cutoff: 900, res: 0.6, amount: 2.5 }], ['out', 2, 0]], [[0, 0, 2, 0], [1, 0, 2, 1], [2, 0, 3, 0]]),
@@ -1025,7 +1284,7 @@
     },
   };
 
-  const api = { lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, defaults, compile, voice, stream, stereo, tail };
+  const api = { EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, defaults, compile, voice, stream, stereo, tail };
   api.source = String(modularModule); // for the audio thread and the workers
   if (typeof module !== 'undefined') module.exports = api;
   else root.Modular = api;

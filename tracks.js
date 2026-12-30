@@ -70,14 +70,18 @@ function instrumentDevice(track) {
     notesChanged(track);
     showChain();
   };
-  const sampler = track.instrument === 'Sampler', spectral = track.instrument === 'Spectral', granular = track.instrument === 'Granular';
+  const sampler = track.instrument === 'Sampler', spectral = track.instrument === 'Spectral';
   if (track.instrument === 'Note edit') return noteEditDevice(track);
   if (track.instrument === 'Drum synth') return DrumUI.device(track, pick);
   if (track.instrument === 'Slice sequencer') return SliceUI.device(track, pick);
   if (track.instrument === 'Patch synth') return PatchUI.device(track, pick);
-  return withModulators(track, make('section', { className: `device${sampler || spectral ? ' sampler' : granular ? ' sampler granular' : ''}` },
-    make('div', { className: 'title', textContent: sampler ? 'Sampler' : spectral ? 'Spectral instrument' : granular ? 'Granular synth' : 'Instrument' }),
-    make('div', { className: 'body' }, make('label', {}, 'Sound ', pick), ...(sampler ? samplerControls(track) : spectral ? spectralControls(track) : granular ? granularControls(track) : [
+  if (track.instrument === 'Eight drum') return BeatUI.device(track, pick);
+  if (track.instrument === 'Resynth') return ResynthUI.device(track, pick);
+  if (track.instrument === 'Paint') return PaintUI.device(track, pick);
+  if (track.instrument === 'Granular') return CloudUI.device(track, pick);
+  return withModulators(track, make('section', { className: `device${sampler || spectral ? ' sampler' : ''}` },
+    make('div', { className: 'title', textContent: sampler ? 'Sampler' : spectral ? 'Spectral instrument' : 'Instrument' }),
+    make('div', { className: 'body' }, make('label', {}, 'Sound ', pick), ...(sampler ? samplerControls(track) : spectral ? spectralControls(track) : [
       make('small', { textContent: 'Double-click in the grid under the tracks to add notes. The effects to the right work on what this plays.' })]))));
 }
 
@@ -386,7 +390,8 @@ function samplerControls(track) {
   return [actions, make('small', { textContent: about }), ...(padded(sample) ? [] : [canvas]), ...(sliced(track) ? [drumPads(track)] : []),
     make('label', {}, 'Mode ', chop), ...(sliced(track) ? [] : [make('label', {}, 'Root note ', root)]), make('label', {}, 'Plays ', mode),
     slider('attack', 'Attack', 0, 0.5, 0.001, ms), slider('release', 'Release', 0.005, 2, 0.005, ms),
-    slider('gainDb', 'Level', -36, 12, 0.5, (v) => `${v} dB`), ...sensitivity, ...perSlice()];
+    slider('gainDb', 'Level', -36, 12, 0.5, (v) => `${v} dB`), ...sensitivity, ...perSlice(),
+    ...(padded(sample) || sample.slices ? [] : [ResynthUI.samplerControls(track)])];
 }
 
 function addSampler() {
@@ -476,6 +481,7 @@ function effectDevice(track, fx, index) {
   if (fx.type === 'duck') duckControls(body, track, fx);
   if (fx.type === 'vst') vstControls(body, fx);
   if (fx.type === 'patch') PatchUI.effectControls(body, track, fx);
+  if (fx.type === 'glitch') ShatterUI.controls(body, track, fx);
   if (fx.type === 'fshift') typedControls(body, fx);
   const modules = modPanel(track, fx);
   if (modules) body.append(modules);
@@ -653,14 +659,15 @@ function flangerPad(track, fx) {
     g.arc(x, y, 7 * ratio, 0, 2 * Math.PI);
     g.stroke();
   };
+  const heard = () => audioChanged(); // once a frame, however fast the mouse reports
   const set = (e) => {
     const box = pad.getBoundingClientRect();
     const fxn = Math.min(1, Math.max(0, (e.clientX - box.left) / box.width)), fyn = Math.min(1, Math.max(0, 1 - (e.clientY - box.top) / box.height));
     fx.params.delayMs = Math.round(msOf(fxn) * 20) / 20;
     fx.params.feedback = Math.round(fyn * 0.95 * 100) / 100;
     if (typeof recordAuto === 'function') { recordAuto(track, fx, 'delayMs', fx.params.delayMs); recordAuto(track, fx, 'feedback', fx.params.feedback); }
-    audioChanged();
     paint();
+    Frame.ask(heard);
   };
   pad.onpointerdown = (e) => {
     e.preventDefault();
@@ -946,7 +953,7 @@ function noteEditDevice(track) {
 // chain that only that sound goes through, before the track's own chain. They are made when the
 // notes are played into the track's audio (renderMidi), so they are heard everywhere the track is.
 
-const subsFor = (track) => track.midi && (track.instrument === 'Drum kit' || track.instrument === 'Note edit' || (track.instrument === 'Sampler' && !!track.sample && !!(track.sample.slices || track.sample.pads && track.sample.slicing === 'pads')));
+const subsFor = (track) => track.midi && (track.instrument === 'Drum kit' || track.instrument === 'Eight drum' || track.instrument === 'Note edit' || (track.instrument === 'Sampler' && !!track.sample && !!(track.sample.slices || track.sample.pads && track.sample.slicing === 'pads')));
 const subFx = (track, key) => ((track.subs || {})[key] || { fx: [] }).fx;
 const subHasFx = (track) => Object.values(track.subs || {}).some((s) => s.fx.some((f) => f.on));
 // A sound under an instrument is known by a key: its pitch (a drum, slice or pad), or which note of the recording it is.
@@ -1057,8 +1064,11 @@ function midiLength(track) {
 }
 
 // What the instrument plays from, if it plays a recording.
-const soundOf = (track) => (track.instrument === 'Granular' ? (track.granular = track.granular || Granular.fresh())
+const soundOf = (track) => (track.instrument === 'Granular' ? (track.granular = track.granular && track.granular.values ? track.granular : Cloud.from(track.granular))
   : track.instrument === 'Spectral' ? track.spectral : track.instrument === 'Slice sequencer' ? track.sequence
+    : track.instrument === 'Paint' ? (track.paint = track.paint || Paint.fresh())
+    : track.instrument === 'Resynth' ? (track.resynth = track.resynth || Resynth.fresh())
+    : track.instrument === 'Eight drum' ? (track.kit = track.kit || BeatSynth.fresh())
     : track.instrument === 'Patch synth' ? (track.patch = track.patch || Modular.PRESETS.synth['Simple saw']()) : track.sample);
 
 const setAudio = (track, audio) => {
@@ -1081,7 +1091,7 @@ function renderMidi(track) {
   const drive = ModRack.drive(track);
   ModRack.note(track, drive);
   const notes = MidiTools.played(track);
-  const job = grains ? Granular.work(notes, soundOf(track), state.sr, bpm, offset, length, Midi.linksOf(drive))
+  const job = grains ? Cloud.work(notes, soundOf(track), state.sr, bpm, offset, length, Midi.linksOf(drive))
     : Midi.work(notes.slice(), track.instrument, state.sr, bpm, offset, length, soundOf(track), drive);
   let made = null;
   const slice = () => {
@@ -1190,15 +1200,23 @@ const ROW = 14;
 const rollTrack = () => (state.selected && state.selected.midi ? state.selected : null);
 // Top row first: the drums by name, or four octaves of keys.
 // Rows with names (drums, slices) rather than keys.
-const named = (track) => track.instrument === 'Drum kit' || sliced(track);
+const named = (track) => track.instrument === 'Drum kit' || track.instrument === 'Eight drum' || (sliced(track) && !BlueNotes.has(track));
 function rollPitches(track) {
+  // With blue notes the rows are keys, far enough to hold them and the slices.
+  if (BlueNotes.has(track)) {
+    const used = [...track.notes.map((n) => n.pitch), ...BlueNotes.all(track).map((s) => s.pitch)];
+    const low = Math.max(0, Math.min(...used) - 6), high = Math.min(127, Math.max(Math.max(...used) + 6, low + 23));
+    return Array.from({ length: high - low + 1 }, (_, i) => high - i);
+  }
   if (track.instrument === 'Drum kit') return [...Midi.DRUMS].reverse().map((d) => d.pitch);
+  if (track.instrument === 'Eight drum') return Array.from({ length: 8 }, (_, i) => BeatSynth.BASE + 7 - i);
   if (sliced(track)) return Array.from({ length: padded(track.sample) ? PADS : track.sample.slices.length - 1 }, (_, i) => Midi.SLICE_BASE + i).reverse();
   if (track.instrument === 'Note edit') return Array.from({ length: 72 }, (_, i) => 96 - i);
   return Array.from({ length: 48 }, (_, i) => 83 - i);
 }
-const rowHeight = (track) => (track.instrument === 'Drum kit' ? ROW * 2 : sliced(track) ? ROW * 1.5 : ROW);
+const rowHeight = (track) => (track.instrument === 'Drum kit' ? ROW * 2 : named(track) ? ROW * 1.5 : ROW);
 const rowName = (track, p) => {
+  if (track.instrument === 'Eight drum') return `${p - BeatSynth.BASE + 1} ${soundOf(track).channels[p - BeatSynth.BASE].name}`;
   if (!sliced(track)) return Midi.DRUMS.find((d) => d.pitch === p).name;
   const i = p - Midi.SLICE_BASE;
   return padded(track.sample) ? `${i + 1} ${(track.sample.pads[i]?.name || '').slice(0, 9)}` : `Slice ${i + 1}`;
@@ -1237,6 +1255,8 @@ function showRoll() {
   $('rollCanvas').style.height = `${rollPitches(track).length * rowHeight(track)}px`;
   $('rollCanvas').className = `roll-${named(track) ? 'named' : 'keys'}`;
   $('rollTitle').textContent = `${track.name}: ${track.instrument}`;
+  $('rollSpectral').hidden = track.instrument !== 'Sampler';
+  $('rollPlain').hidden = !BlueNotes.has(track);
   drawRoll();
 }
 
@@ -1291,6 +1311,7 @@ function drawRoll() {
       g.stroke();
     }
   }
+  if (BlueNotes.has(track)) BlueNotes.draw(g, track, pitches, rh, w, ratio);
   updateRollTools(track);
   g.fillStyle = '#98a0ab';
   pitches.forEach((p, i) => {
@@ -1334,9 +1355,11 @@ function playOnce(channels) {
 // others to be heard properly.
 function noteTimes(track, held, seconds) {
   const sound = soundOf(track);
+  if (track.instrument === 'Resynth' && sound.model) seconds = Math.min(8, Math.max(seconds, sound.model.length / sound.model.sr + 2));
+  if (track.instrument === 'Paint') seconds = Math.min(12, Math.max(seconds, Paint.length(sound, grid().bpm) + 0.5));
   if (track.instrument === 'Granular') {
-    held = Math.max(held, sound.attack * 2);
-    seconds = held / 2 + sound.release;
+    const tail = Cloud.tails(sound, 120);
+    seconds = Math.min(10, held / 2 + tail.release + Math.min(3, tail.effects));
   }
   return { held, length: Math.round(state.sr * seconds) };
 }
@@ -1359,6 +1382,7 @@ function playNote(track, pitch, held, seconds) {
 // A short taste of the note being placed.
 function audition(track, pitch, note) {
   if (source) return;
+  if (note && note.parts) { BlueNotes.preview(track, note); return; }
   // A note of a recording is heard as it will play: at its new pitch and length.
   if (track.instrument === 'Note edit') {
     if (!note || note.src === undefined) return;
@@ -1377,6 +1401,7 @@ let keyOctave = 4;
 function playKey(track, step) {
   // Drums, slices and pads are rows rather than pitches: the keys run through them in order.
   if (track.instrument === 'Drum kit') return Midi.DRUMS[step] && sound(track, Midi.DRUMS[step].pitch);
+  if (track.instrument === 'Eight drum') return step < 8 ? sound(track, BeatSynth.BASE + step) : null;
   if (sliced(track)) {
     const i = step + 12 * (keyOctave - 4), count = padded(track.sample) ? PADS : track.sample.slices.length - 1;
     return i >= 0 && i < count && (!padded(track.sample) || track.sample.pads[i]) ? hitPad(track, i) : null;
@@ -1389,7 +1414,7 @@ const HOLD = 6; // seconds a key can be held before its note ends
 // One note, heard over whatever else is playing. A drum is hit; anything else sounds until the
 // function returned is called.
 function sound(track, pitch) {
-  if (track.instrument === 'Drum kit') { playNote(track, pitch, 0.8, 0.6); return null; }
+  if (track.instrument === 'Drum kit' || track.instrument === 'Eight drum') { playNote(track, pitch, 0.8, 1.5); return null; }
   const let_go = playNote(track, pitch, HOLD * 2, HOLD + 0.5);
   return () => let_go(soundOf(track)?.release ?? 0.1);
 }
@@ -1429,7 +1454,8 @@ function rollPoint(event) {
     if (n.pitch === pitch && beats >= n.start && beats < n.start + Math.max(n.length, 4 / perBeat)) hit = i;
   });
   const edge = hit >= 0 && (track.notes[hit].start + track.notes[hit].length - beats) * perBeat < 7;
-  return { track, pitch, beats, hit, edge };
+  const down = Math.max(0, ((event.clientY - box.top) / box.height) * pitches.length - row); // how far down the row
+  return { track, pitch, beats, hit, edge, down };
 }
 
 function removeNotes(track, which) {
@@ -1488,6 +1514,9 @@ $('rollCanvas').onpointerdown = (down) => {
   if (down.button === 1 || !rollTrack()) return;
   const p = rollPoint(down), { track } = p, canvas = $('rollCanvas');
   canvas.focus({ preventScroll: true }); // so Delete means these notes
+  const blue = BlueNotes.has(track) && BlueNotes.under(track, p);
+  if (blue) return BlueNotes.press(down, p, blue);
+  BlueNotes.picked.clear();
   let under = track.notes[p.hit];
   if (down.button === 2) {
     if (under) removeNotes(track, rollPicked.has(under) ? rollPicked : new Set([under]));
@@ -1552,6 +1581,8 @@ $('rollCanvas').ondblclick = (event) => {
   if (!rollTrack()) return;
   clearTimeout(rollMove); // a double-click doesn't move the playback bar
   const p = rollPoint(event), { track } = p;
+  const blue = BlueNotes.has(track) && BlueNotes.under(track, p);
+  if (blue) return BlueNotes.remove(track, new Set([blue.part]));
   if (p.hit >= 0) { removeNotes(track, new Set([track.notes[p.hit]])); return; }
   const step = rollStep();
   const note = { pitch: p.pitch, start: Math.max(0, step ? Math.floor(p.beats / step) * step : p.beats), length: step || 0.25 };
@@ -1594,7 +1625,8 @@ document.addEventListener('keydown', (event) => {
 $('rollCanvas').addEventListener('keydown', (event) => {
   const track = rollTrack(), key = event.key.toLowerCase();
   if (!track) return;
-  if (key === 'delete' || key === 'backspace') removeNotes(track, rollPicked);
+  if ((key === 'delete' || key === 'backspace') && BlueNotes.picked.size) BlueNotes.remove(track, BlueNotes.picked);
+  else if (key === 'delete' || key === 'backspace') removeNotes(track, rollPicked);
   else if (key === 'escape') { rollPicked.clear(); drawRoll(); }
   else if (key === 'a' && (event.ctrlKey || event.metaKey)) { for (const n of track.notes) rollPicked.add(n); drawRoll(); }
   else return;
@@ -1620,7 +1652,7 @@ $('chain').addEventListener('drop', (e) => {
   e.preventDefault();
   if (track && track.instrument === 'Sampler') loadSample(track, file);
   if (track && track.instrument === 'Spectral') loadSpectral(track, file);
-  if (track && track.instrument === 'Granular') loadGranular(track, file);
+  if (track && track.instrument === 'Granular') CloudUI.load(track, file);
   if (track && track.instrument === 'Slice sequencer') SliceUI.load(track, file);
 });
 $('chainMaster').onclick = () => showMaster(false);

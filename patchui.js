@@ -5,7 +5,7 @@
 const PatchUI = (() => {
   const { MODULES, PRESETS, defaults } = Modular;
   const HUES = { 'In / out': '#e0556a', Oscillators: '#e8c547', Phase: '#b78cf0', Random: '#8fd06c', 'LFO and time': '#4cc2ff', Data: '#5b8cff',
-    Envelopes: '#ff9d2e', Filters: '#ff6f91', Shapers: '#f2784b', 'Delay / FX': '#4fd1c5', 'Mix and maths': '#a0a8b8', 'Triggers and chance': '#c7e05a' };
+    Envelopes: '#ff9d2e', Filters: '#ff6f91', Shapers: '#f2784b', 'Delay / FX': '#4fd1c5', 'Mix and maths': '#a0a8b8', 'Triggers and chance': '#c7e05a', 'App effects': '#ff8fd0' };
   const hue = (type) => HUES[MODULES[type].group];
   const svg = (tag, attrs) => { const el = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); return el; };
 
@@ -40,7 +40,9 @@ const PatchUI = (() => {
     for (const name of Object.keys(PRESETS[open.kind])) examples.add(new Option(name, name));
     examples.onchange = () => {
       if (!examples.value) return;
-      open.set({ ...PRESETS[open.kind][examples.value](), sample: patch.sample });
+      const made = PRESETS[open.kind][examples.value]();
+      // A recording that was loaded stays; an example's own gives way to it.
+      open.set({ ...made, sample: patch.sample && !patch.sample.demo ? patch.sample : made.sample });
       open.changed();
       show();
     };
@@ -160,9 +162,18 @@ const PatchUI = (() => {
     const set = (v) => edit((p) => { p.modules.find((x) => x.id === m.id).params[c.key] = v; });
     if (c.names) {
       const pickOne = make('select');
-      c.names.forEach((name, n) => pickOne.add(new Option(name, n)));
+      if (c.tracks) {
+        pickOne.add(new Option('Choose a track…', 0));
+        for (const t of state.tracks) if (!(open.kind === 'synth' && t.patch === open.patch())) pickOne.add(new Option(t.name, t.id));
+      } else c.names.forEach((name, n) => pickOne.add(new Option(name, n)));
       pickOne.value = value;
-      pickOne.onchange = () => set(Number(pickOne.value));
+      pickOne.onchange = () => {
+        // A modulation input's target is kept with its range, which is all the sound needs to know.
+        if (c.targets) {
+          const to = c.targets[Number(pickOne.value) - 1];
+          change(m.id, { [c.key]: Number(pickOne.value), [`key${c.side}`]: to ? to.key : null, [`lo${c.side}`]: to ? to.min : 0, [`hi${c.side}`]: to ? to.max : 0 });
+        } else set(Number(pickOne.value));
+      };
       return make('label', {}, c.label, pickOne);
     }
     // A control that spans a wide range moves by ratio.
@@ -228,6 +239,185 @@ const PatchUI = (() => {
     return make('div', { className: 'life' }, canvas, watch);
   }
 
+  // What a module's editor shows of it now.
+  const settings = (id) => { const m = open.patch().modules.find((x) => x.id === id); return m && { ...defaults(m.type), ...m.params }; };
+  const change = (id, more) => edit((p) => Object.assign(p.modules.find((x) => x.id === id).params, more));
+  const views = new Map(); // module id -> what its shape's zoom is kept against
+
+  // Follows a press until it is let go.
+  function drag(move, done) {
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      if (done) done();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  }
+
+  const START = {
+    'Pluck': Modular.PLUCK,
+    'Ramp up': [[0, 0, 0], [1, 1, 0]],
+    'Ramp down': [[0, 1, 0], [1, 0, 0]],
+    'Triangle': [[0, 0, 0], [0.5, 1, 0], [1, 0, 0]],
+    'Swell': [[0, 0, 0], [0.7, 1, 0.5], [1, 0, -0.4]],
+    'Square': [[0, 1, 0], [0.5, 1, 0], [0.5, 0, 0], [1, 0, 0]],
+    'Four steps': [[0, 1, 0], [0.25, 1, 0], [0.25, 0.33, 0], [0.5, 0.33, 0], [0.5, 0.66, 0], [0.75, 0.66, 0], [0.75, 0, 0], [1, 0, 0]],
+  };
+
+  // Click: a node. Drag a node to move it, a line to bend it; double-click or right-click a node to
+  // remove it. The wheel zooms. Nodes go to the note values picked under Snap (Shift: anywhere).
+  function shapeEditor(m) {
+    const canvas = make('canvas', { className: 'shapeDraw', title: 'Click for a node, drag a line to bend it, double-click a node to remove it, wheel to zoom. Shift turns snapping off.' });
+    if (!views.has(m.id)) views.set(m.id, {});
+    const key = views.get(m.id);
+    const points = () => settings(m.id).points || Modular.PLUCK;
+    const whole = () => Modular.shapeMs(settings(m.id), grid().bpm);
+    const view = () => CurveView.of(key, whole());
+    const stepMs = () => (60000 / grid().bpm) * Modular.SNAPS[settings(m.id).snap][1];
+    const box = () => canvas.getBoundingClientRect();
+    const msAt = (e) => view().from + ((e.clientX - box().left) / box().width) * view().span;
+    const heightAt = (e) => { const r = box(); return Math.max(0, Math.min(1, 1 - (((e.clientY - r.top) / r.height) * canvas.height - 6) / (canvas.height - 22))); };
+    const across = (e) => {
+      const long = whole(), step = stepMs();
+      let t = msAt(e);
+      if (step && !e.shiftKey) t = Math.round(t / step) * step;
+      return Math.max(0, Math.min(1, t / long));
+    };
+    const paint = () => {
+      const w = canvas.width, h = canvas.height, g = canvas.getContext('2d'), v = view(), long = whole(), pts = points();
+      const x = (ms) => ((ms - v.from) / v.span) * w, y = (u) => 6 + (1 - u) * (h - 22);
+      g.fillStyle = '#15181d';
+      g.fillRect(0, 0, w, h);
+      g.font = '10px system-ui';
+      const beat = 60000 / grid().bpm, step = stepMs();
+      // Snap lines, and brighter ones on the beats (every bar's, when there are many).
+      if (step && (step / v.span) * w > 4) for (let t = Math.ceil(v.from / step) * step; t < v.from + v.span; t += step) { g.fillStyle = '#242a33'; g.fillRect(Math.round(x(t)), 0, 1, h - 12); }
+      const every = (beat / v.span) * w > 12 ? beat : beat * 4;
+      for (let t = Math.ceil(v.from / every) * every; t <= v.from + v.span; t += every) { g.fillStyle = '#414b5a'; g.fillRect(Math.round(x(t)), 0, 1, h - 12); }
+      const { step: tick, text } = CurveView.ticks(v.span);
+      g.fillStyle = '#98a0ab';
+      for (let t = Math.ceil(v.from / tick) * tick; t < v.from + v.span; t += tick) g.fillText(text(t), x(t) + 3, h - 2);
+      g.strokeStyle = hue('shape');
+      g.lineWidth = 1.5;
+      g.beginPath();
+      for (let px = 0; px <= w; px++) {
+        const u = (v.from + (px / w) * v.span) / long;
+        if (u > 1) break;
+        if (px) g.lineTo(px, y(Modular.shapeAt(pts, u))); else g.moveTo(px, y(Modular.shapeAt(pts, u)));
+      }
+      g.stroke();
+      g.fillStyle = '#fff';
+      for (const [u, height] of pts) g.fillRect(x(u * long) - 3, y(height) - 3, 6, 6);
+    };
+    const near = (e) => {
+      const r = box(), v = view(), long = whole();
+      return points().findIndex(([u, height]) => Math.hypot(r.left + ((u * long - v.from) / v.span) * r.width - e.clientX,
+        r.top + ((6 + (1 - height) * (canvas.height - 22)) / canvas.height) * r.height - e.clientY) < (e.pointerType === 'touch' ? 20 : 8));
+    };
+    const set = (next) => { change(m.id, { points: next }); paint(); };
+    const remove = (n) => { const pts = points(); if (n > 0 && n < pts.length - 1) set(pts.filter((_, j) => j !== n)); };
+    canvas.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); };
+    canvas.onpointerdown = (down) => {
+      down.preventDefault();
+      const pts = points(), n = near(down);
+      if (n >= 0 && (down.button === 2 || down.detail >= 2)) return remove(n);
+      if (down.button === 2) return;
+      const u0 = msAt(down) / whole(), r = box();
+      const lineY = r.top + ((6 + (1 - Modular.shapeAt(pts, u0)) * (canvas.height - 22)) / canvas.height) * r.height;
+      const seg = n < 0 && u0 >= 0 && u0 <= 1 && Math.abs(lineY - down.clientY) < 8 ? pts.findIndex((p, j) => j + 1 < pts.length && u0 >= p[0] && u0 <= pts[j + 1][0]) : -1;
+      const bent = seg >= 0 ? pts[seg][2] || 0 : 0;
+      let moved = false, panned = down.clientX;
+      drag((e) => {
+        if (!moved && Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 4) return;
+        moved = true;
+        if (n >= 0) {
+          const low = n ? pts[n - 1][0] : 0, high = n + 1 < pts.length ? pts[n + 1][0] : 1;
+          // The first and last nodes stay at the two ends.
+          const u = n === 0 ? 0 : n === pts.length - 1 ? 1 : Math.max(low, Math.min(high, across(e)));
+          set(pts.map((p, j) => (j === n ? [u, heightAt(e), p[2] || 0] : p)));
+        } else if (seg >= 0) {
+          const falls = pts[seg + 1][1] < pts[seg][1];
+          set(pts.map((p, j) => (j === seg ? [p[0], p[1], Math.max(-1, Math.min(1, bent + ((e.clientY - down.clientY) / 60) * (falls ? -1 : 1)))] : p)));
+        } else {
+          CurveView.pan(key, whole(), ((panned - e.clientX) / box().width) * view().span);
+          panned = e.clientX;
+          paint();
+        }
+      }, () => {
+        if (moved || n >= 0) return;
+        const u = across(down), at = pts.findIndex((p) => p[0] > u);
+        if (u <= 0 || u >= 1 || at < 1) return;
+        set([...pts.slice(0, at), [u, seg >= 0 ? Modular.shapeAt(pts, u) : heightAt(down), 0], ...pts.slice(at)]);
+      });
+    };
+    CurveView.wheel(canvas, key, whole, msAt, paint);
+    canvas.width = 326;
+    canvas.height = 120;
+    paint();
+    const start = make('select', { title: 'Start again from a ready-made shape' }, new Option('Shapes…', ''), ...Object.keys(START).map((name) => new Option(name, name)));
+    start.onchange = () => { if (START[start.value]) set(START[start.value].map((p) => p.slice())); start.value = ''; };
+    const el = make('div', { className: 'drawn' }, canvas, make('div', { className: 'curveZoom' }, start, ...CurveView.buttons(key, whole, paint).children));
+    el.paint = paint;
+    return el;
+  }
+
+  // The graph equaliser's curve. Drag a node; wheel for its width; double-click to add or remove one;
+  // the menu under it sets the shape of the one last touched.
+  function eqEditor(m) {
+    const canvas = make('canvas', { width: 326, height: 130, className: 'eqDraw', title: 'Drag a node. Wheel: width. Double-click: add or remove a node' });
+    const bands = () => settings(m.id).bands || Modular.EQ_START;
+    let picked = 0;
+    const X = (f) => (Math.log(f / 20) / Math.log(1000)) * canvas.width, F = (x) => 20 * 1000 ** Math.max(0, Math.min(1, x / canvas.width));
+    const Y = (db) => canvas.height / 2 - (db / 27) * (canvas.height / 2);
+    const shape = make('select', { title: 'Shape of the chosen node' }, ...[...$('bandType').options].filter((o) => o.value !== 'full').map((o) => new Option(o.textContent, o.value)));
+    const slope = make('select', { title: 'Steepness' }, ...[6, 12, 24, 48].map((v) => new Option(`${v} dB`, v)));
+    const paint = () => {
+      const g = canvas.getContext('2d'), sr = 192000, list = bands(), sections = list.flatMap((b) => DSP.eqSections(b, sr));
+      g.fillStyle = '#15181d';
+      g.fillRect(0, 0, canvas.width, canvas.height);
+      g.fillStyle = '#2a303a';
+      for (const f of [100, 1000, 10000]) g.fillRect(X(f), 0, 1, canvas.height);
+      for (const db of [-12, 0, 12]) g.fillRect(0, Y(db), canvas.width, 1);
+      g.strokeStyle = hue('fx_graph');
+      g.beginPath();
+      for (let px = 0; px <= canvas.width; px++) {
+        const w = (2 * Math.PI * F(px)) / sr, c1 = Math.cos(w), s1 = Math.sin(w), c2 = Math.cos(2 * w), s2 = Math.sin(2 * w);
+        let db = 0;
+        for (const [b0, b1, b2, a1, a2] of sections) db += 20 * Math.log10((Math.hypot(b0 + b1 * c1 + b2 * c2, b1 * s1 + b2 * s2) + 1e-12) / (Math.hypot(1 + a1 * c1 + a2 * c2, a1 * s1 + a2 * s2) + 1e-12));
+        if (px) g.lineTo(px, Y(db)); else g.moveTo(px, Y(db));
+      }
+      g.stroke();
+      list.forEach((b, n) => { g.fillStyle = n === picked ? '#fff' : hue('fx_graph'); g.beginPath(); g.arc(X(b.freq), Y(b.gain || 0), 4, 0, 2 * Math.PI); g.fill(); });
+      if (list[picked]) { shape.value = list[picked].type; slope.value = list[picked].slope; }
+    };
+    const set = (next) => { change(m.id, { bands: next }); paint(); };
+    const alter = (more) => set(bands().map((b, n) => (n === picked ? { ...b, ...more } : b)));
+    const point = (e) => { const r = canvas.getBoundingClientRect(); return [((e.clientX - r.left) / r.width) * canvas.width, ((e.clientY - r.top) / r.height) * canvas.height]; };
+    const near = (e) => { const [x, y] = point(e); return bands().findIndex((b) => Math.hypot(X(b.freq) - x, Y(b.gain || 0) - y) < 9); };
+    canvas.onpointerdown = (down) => {
+      down.preventDefault();
+      const n = near(down), [x, y] = point(down);
+      if (down.detail >= 2) {
+        if (n >= 0) set(bands().filter((_, j) => j !== n)); else { picked = bands().length; set([...bands(), { type: 'bell', freq: F(x), gain: ((canvas.height / 2 - y) / (canvas.height / 2)) * 27, q: 1, slope: 12 }]); }
+        return;
+      }
+      if (n < 0) return;
+      picked = n;
+      paint();
+      drag((e) => { const [px, py] = point(e); alter({ freq: F(px), gain: Math.max(-24, Math.min(24, ((canvas.height / 2 - py) / (canvas.height / 2)) * 27)) }); });
+    };
+    canvas.onwheel = (e) => { e.preventDefault(); e.stopPropagation(); const n = near(e); if (n >= 0) picked = n; const b = bands()[picked]; if (b) alter({ q: Math.max(0.1, Math.min(40, b.q * (e.deltaY < 0 ? 1.2 : 1 / 1.2))) }); };
+    shape.onchange = () => alter({ type: shape.value, gain: bands()[picked]?.gain || (/comb|flange|phaser|vowel/.test(shape.value) ? 9 : 0) });
+    slope.onchange = () => alter({ slope: Number(slope.value) });
+    paint();
+    const el = make('div', { className: 'drawn' }, canvas, make('div', { className: 'curveZoom' }, shape, slope));
+    el.paint = () => {};
+    return el;
+  }
+
   function show() {
     const patch = open.patch();
     strip();
@@ -244,6 +434,14 @@ const PatchUI = (() => {
           make('div', {}, ...def.outputs.map((label, i) => port(m.id, true, i, label)))),
         make('div', { className: 'params' }, ...def.params.map((c) => control(m, c))));
       if (m.type === 'life') box.append(lifeGrid(m));
+      const editor = m.type === 'shape' ? shapeEditor(m) : m.type === 'fx_graph' ? eqEditor(m) : null;
+      if (editor) {
+        box.classList.add(m.type);
+        box.append(editor);
+        // The knobs above change what is drawn.
+        box.addEventListener('input', editor.paint);
+        box.addEventListener('change', editor.paint);
+      }
       Object.assign(box.style, { left: `${m.x}px`, top: `${m.y}px` });
       box.style.setProperty('--hue', hue(m.type));
       name.onpointerdown = (e) => {

@@ -5,8 +5,8 @@
 const Instruments = (() => {
   // A track whose notes can be played as they come. A sound under an instrument with effects of its
   // own (see renderSubs) is still worked into the track's audio first.
-  const recorded = ['Sampler', 'Slice sequencer', 'Patch synth', 'Spectral', 'Granular'];
-  const plays = (track) => !!(track.midi && Midi.playable(track.instrument) && (!recorded.includes(track.instrument) || soundOf(track)) && !(subsFor(track) && subHasFx(track)));
+  const recorded = ['Eight drum', 'Sampler', 'Slice sequencer', 'Patch synth', 'Spectral', 'Granular'];
+  const plays = (track) => !!(track.midi && Midi.playable(track.instrument) && (!recorded.includes(track.instrument) || soundOf(track)) && !(subsFor(track) && subHasFx(track)) && !BlueNotes.has(track) && !(track.instrument === 'Sampler' && track.sample && track.sample.natural));
 
   // Slices with settings of their own are cut and stretched here, once, rather than in the audio thread.
   const cut = new WeakMap(); // recording -> settings -> the piece
@@ -45,6 +45,15 @@ const Instruments = (() => {
         if (!(made.key in hits)) hits[made.key] = Midi.drumHit(made.voice, made.semis, sr);
       }
       return Live.pack({ instrument, bpm, sample: { voice, hits } }, idOf, buffers);
+    }
+    // The drum machine's hits are made here too; the audio thread only plays them.
+    if (instrument === 'Eight drum') {
+      const kit = soundOf(track), hits = {};
+      for (const n of notes) {
+        const key = BeatSynth.hitKey(n), ch = n.pitch - BeatSynth.BASE;
+        if (ch >= 0 && ch < 8 && !hits[key]) hits[key] = BeatSynth.cached(kit.channels[ch], Number(key.split(':')[1]), sr || state.sr, ch + 1);
+      }
+      return Live.pack({ instrument, bpm, sample: { hits, mute: kit.mute, master: kit.master, chokes: kit.channels.map((c) => c.choke) } }, idOf, buffers);
     }
     if (instrument === 'Sampler') {
       const sample = soundOf(track);

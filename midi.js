@@ -4,7 +4,7 @@
   'use strict';
 
   const Synth = () => root.Synth || require('./synth.js');
-  const Granular = () => root.Granular || require('./granular.js');
+  const Cloud = () => root.Cloud || require('./cloud.js');
   const DrumSynth = () => root.DrumSynth || require('./drumsynth.js');
   const Dsp = () => root.DSP || require('./dsp.js');
   const Modular = () => root.Modular || require('./modular.js');
@@ -14,7 +14,8 @@
     { pitch: 42, name: 'Closed hat' }, { pitch: 46, name: 'Open hat' }, { pitch: 49, name: 'Cymbal' },
   ];
   const WAVES = ['Sine', 'Triangle', 'Saw', 'Square'];
-  const instruments = () => ['Drum kit', 'Drum synth', 'Sampler', 'Slice sequencer', 'Patch synth', 'Spectral', 'Granular', ...WAVES, ...Object.keys(Synth().PRESETS)];
+  const Beat = () => root.BeatSynth || require('./beatsynth.js');
+  const instruments = () => ['Drum kit', 'Drum synth', 'Eight drum', 'Resynth', 'Paint', 'Sampler', 'Slice sequencer', 'Patch synth', 'Spectral', 'Granular', ...WAVES, ...Object.keys(Synth().PRESETS)];
   const hzOf = (pitch) => 440 * 2 ** ((pitch - 69) / 12);
 
   // The same "random" numbers every time, so a render never changes by itself.
@@ -122,8 +123,7 @@
         T('tilt', 'Brightness', -6, 6, ' dB/oct', 'note'), ...TIMES];
     }
     if (instrument === 'Granular') {
-      return [...common, T('position', 'Position', 0, 1, '', 'live'), T('spray', 'Spray', 0, 1, ' s', 'live'), T('pitchSpread', 'Pitch spread', 0, 12, ' st', 'live'),
-        T('stereo', 'Stereo', 0, 1, '', 'live'), T('reverse', 'Reversed', 0, 1, '', 'live'), T('speed', 'Scan speed', -2, 2, '×', 'live'), ...TIMES];
+      return [...common, ...Cloud().P.filter((p) => p.key !== 'amp').map((p) => T(p.key, `${Cloud().sectionOf(p.key)}: ${p.label}`, p.min, p.max, p.unit, 'live', p.log))];
     }
     if (instrument === 'Drum kit' || WAVES.includes(instrument)) return common;
     if (instrument === 'Drum synth') {
@@ -637,13 +637,38 @@
     for (let i = 0; i < data.length; i++) { const j = from + i; if (j >= 0 && j < out.length) out[j] += gain * data[i]; }
   }
 
+  // A sampler's note broken into what it holds (see bluenotes.js): the parts, rebuilt where they have
+  // been put, and what was left over. `n.pitch` moves them all from where the note was (`spec.root`),
+  // and its length stretches them.
+  function partsVoice(c, at, n, gainDb) {
+    const { spec } = n, sr = c.sr, Notes = root.Notes || require('./notes.js');
+    if (spec.sr !== sr) return null;
+    const beat = (60 / c.bpm) * sr, k = n.length / spec.beats, move = n.pitch - spec.root, pad = Notes.N;
+    const long = Math.max(spec.residual ? spec.residual.length : 0, ...n.parts.map((p) => Math.ceil((p.at + p.length) * k * beat)), 0) + 2 * pad;
+    let made = null;
+    const build = () => {
+      made = new Float32Array(pad + long);
+      if (spec.residual) made.set(spec.residual.subarray(0, long), pad);
+      const sample = { sr, notes: spec.notes, formant: false, gainDb: 0 };
+      for (const p of n.parts) fromRecording(made, sr, pad + Math.round(p.at * k * beat), Math.round(p.length * k * beat), { pitch: p.pitch + move, fine: p.fine, src: p.src }, sample, null);
+    };
+    const gain = 10 ** (gainDb / 20), from = at - pad;
+    return {
+      at: from, from: Math.max(0, from), to: Math.min(c.length, from + pad + long),
+      run(out, R, origin, a, b) {
+        if (!made) build();
+        for (let i = a, j = from + a - origin; i < b; i++, j++) out[j] += gain * made[i];
+      },
+    };
+  }
+
   // The notes as the channels of a recording: the granular instrument can be stereo, the rest are mono.
   function channels(notes, instrument, sr, bpm, offsetS, length, sample, drive) {
     if (instrument !== 'Granular') {
       const out = render(notes, instrument, sr, bpm, offsetS, length, sample, drive);
       return out.right ? [out, out.right] : [out];
     }
-    return Granular().render(notes, sample || Granular().fresh(), sr, bpm, offsetS, length, linksOf(drive));
+    return Cloud().render(notes, sample, sr, bpm, offsetS, length, linksOf(drive));
   }
 
   // channels() in slices, for any instrument but the granular one.
@@ -652,10 +677,84 @@
     return out.right ? [out, out.right] : [out];
   }
 
-  const twoSided = (instrument, sample) => !!sample && ((instrument === 'Sampler' && hasPan(sample)) || (instrument === 'Patch synth' && Modular().stereo(sample)));
+  // One hit of the drum machine. A channel in the choke group is cut off by the next one of the group.
+  function beatVoice(c, at, n, sample) {
+    const B = Beat(), ch = n.pitch - B.BASE, key = B.hitKey(n);
+    if (!sample || ch < 0 || ch > 7 || (sample.mute && sample.mute[ch])) return null;
+    const hit = (sample.hits && sample.hits[key]) || (sample.channels && B.cached(sample.channels[ch], Number(key.split(':')[1]), c.sr, ch + 1));
+    if (!hit) return null;
+    const choke = sample.chokes || sample.channels.map((x) => x.choke);
+    let end = at + hit.l.length;
+    if (choke[ch]) {
+      for (const o of c.notes) {
+        const other = o.pitch - B.BASE;
+        if (o.start > n.start + 1e-6 && choke[other] && !(sample.mute && sample.mute[other])) end = Math.min(end, Math.round(c.offsetS * c.sr + o.start * (60 / c.bpm) * c.sr) + Math.round(0.004 * c.sr));
+      }
+    }
+    const fade = Math.round(0.004 * c.sr), long = end - at, gain = 10 ** ((sample.master || 0) / 20);
+    return {
+      at, from: at, to: Math.min(c.length, end),
+      run(out, R, origin, a, b) {
+        for (let i = a, j = at + a - origin; i < b; i++, j++) {
+          const g = gain * (long < hit.l.length ? Math.min(1, (long - i) / fade) : 1);
+          if (R) { out[j] += g * hit.l[i]; R[j] += g * hit.r[i]; } else out[j] += g * (hit.l[i] + hit.r[i]) * 0.5;
+        }
+      },
+    };
+  }
+
+  // A note rebuilt from a recording (see resynth.js): the sample-to-synth instrument, or a sampler
+  // making new pitches as the instrument itself would sound.
+  const rebuiltNotes = new WeakMap(); // settings -> pitch and length -> the sound
+  function resynthVoice(c, at, held, n, sample) {
+    const R = root.Resynth || require('./resynth.js'), natural = !!sample.natural;
+    if (natural ? !(sample.refs && sample.refs.length) : !sample.model) return null;
+    // (The sampler's sliders alter it in place, so they are part of what a made note is filed under.)
+    const owner = natural ? sample.refs : sample;
+    let made = rebuiltNotes.get(owner);
+    if (!made) rebuiltNotes.set(owner, (made = new Map()));
+    const pitch = n.pitch + (n.fine || 0), key = `${pitch}|${held}|${c.sr}${natural ? `|${sample.mode}|${sample.release}|${sample.gainDb}` : ''}`;
+    let data = made.get(key);
+    if (!data) {
+      data = natural
+        ? R.render(R.natural(sample.refs, pitch), { ...R.fresh(), release: (sample.release || 0.05) * 1000, mode: sample.mode === 'once' ? 'once' : 'loop', loopStart: 0.3, loopMs: 600, values: { ...R.fresh().values, volume: sample.gainDb || 0 } }, 0, held, c.sr)
+        : R.render(sample.model, sample, pitch - sample.root, held, c.sr);
+      if (natural && sample.mode === 'held') {
+        const release = Math.max(64, Math.round((sample.release || 0.05) * c.sr));
+        data = data.slice(0, Math.min(data.length, held + release));
+        for (let i = held; i < data.length; i++) data[i] *= 1 - (i - held) / release;
+      }
+      if (made.size > 40) made.clear();
+      made.set(key, data);
+    }
+    return {
+      at, from: at, to: Math.min(c.length, at + data.length),
+      run(out, R2, origin, a, b) { for (let i = a, j = at + a - origin; i < b; i++, j++) out[j] += data[i]; },
+    };
+  }
+
+  // A note of a painted sound (see paint.js).
+  const paintedNotes = new WeakMap(); // the painting -> pitch and length -> the sound
+  function paintVoice(c, at, held, n, painting) {
+    const P = root.Paint || require('./paint.js');
+    let made = paintedNotes.get(painting);
+    if (!made) paintedNotes.set(painting, (made = new Map()));
+    const semis = n.pitch + (n.fine || 0) - painting.root, key = `${semis}|${painting.mode === 'loop' ? held : 0}|${c.sr}|${painting.sync ? c.bpm : 0}`;
+    let data = made.get(key);
+    if (!data) {
+      if (made.size > 40) made.clear();
+      made.set(key, (data = P.render(painting, semis, held, c.sr, c.bpm)));
+    }
+    return {
+      at, from: at, to: Math.min(c.length, at + data.length),
+      run(out, R2, origin, a, b) { for (let i = a, j = at + a - origin; i < b; i++, j++) out[j] += data[i]; },
+    };
+  }
+
+  const twoSided = (instrument, sample) => instrument === 'Eight drum' || !!sample && ((instrument === 'Sampler' && hasPan(sample)) || (instrument === 'Patch synth' && Modular().stereo(sample)));
 
   // Which instruments can be played a note at a time, as live voices.
-  const playable = (instrument) => ['Sampler', 'Slice sequencer', 'Patch synth', 'Spectral', 'Granular', 'Drum kit', 'Drum synth'].includes(instrument) || WAVES.includes(instrument) || !!Synth().PRESETS[instrument];
+  const playable = (instrument) => ['Eight drum', 'Sampler', 'Slice sequencer', 'Patch synth', 'Spectral', 'Granular', 'Drum kit', 'Drum synth'].includes(instrument) || WAVES.includes(instrument) || !!Synth().PRESETS[instrument];
 
   // The voice of one note, or null when it makes no sound. `c` is what all the notes share.
   function voiceOfNote(c, n) {
@@ -685,6 +784,10 @@
       for (const [key, fallback] of keys) if (links[key]) out[key] = taken(key, of[key] ?? fallback);
       return out;
     };
+    if (instrument === 'Eight drum') return beatVoice(c, at, n, sample);
+    if (instrument === 'Paint') return sample ? paintVoice(c, at, held, n, sample) : null;
+    if (instrument === 'Resynth' || (instrument === 'Sampler' && sample && sample.natural && !n.parts)) return sample ? resynthVoice(c, at, held, n, sample) : null;
+    if (instrument === 'Sampler' && n.parts) return partsVoice(c, at, n, (sample && sample.gainDb) || 0);
     if (instrument === 'Sampler') return sample ? samplerVoice(c, at, held, n.pitch, settings(sample, [['attack', 0.002], ['release', 0.05]]), bend(glideOf(c.notes, n))) : null;
     if (instrument === 'Slice sequencer') return sample ? sequenceVoice(c, at, held, n.pitch, sample) : null;
     if (instrument === 'Patch synth') return Modular().voice(sample, c, at, held, n);
@@ -714,13 +817,14 @@
   function player(spec, sr, changed = false) {
     const { notes, instrument, bpm, offset, length, sample, preset, drive } = spec;
     const c = { notes, instrument, bpm, offsetS: offset, length, sample, preset, sr, changed, links: linksOf(drive), made: new Map() };
-    // The granular instrument's voices are with the rest of it, in granular.js.
-    const grains = instrument === 'Granular';
-    const sound = grains && { ...Granular().DEFAULTS, ...sample };
-    const voices = grains ? Granular().voices(notes, sound, sr, bpm, offset, length, linksOf(drive))
-      : notes.map((n) => voiceOfNote(c, n)).filter((v) => v && v.from < v.to);
+    // The granular instrument is a whole synthesizer of its own, in cloud.js.
+    if (instrument === 'Granular') {
+      const cloud = Cloud().engine(notes, sample, sr, bpm, offset, length, c.links);
+      return { stereo: true, mix(L, R, from, n) { cloud.mix(L, R, from, Math.max(0, Math.min(n, length - from))); } };
+    }
+    const voices = notes.map((n) => voiceOfNote(c, n)).filter((v) => v && v.from < v.to);
     return {
-      stereo: grains ? sound.stereo > 0 || !!(drive && drive.some((l) => l.key === 'stereo')) : twoSided(instrument, sample),
+      stereo: twoSided(instrument, sample),
       mix(L, R, from, n) {
         for (const v of voices) {
           const a = Math.max(from, v.from), b = Math.min(from + n, v.to);

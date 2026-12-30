@@ -1,0 +1,310 @@
+// The eight-channel drum machine's sounds, patterns and presets. Every hit is made from scratch: an
+// oscillator (with its pitch moved) and filtered noise, mixed, driven, equalised and panned. No
+// recordings and no page code here.
+(function beatSynthModule(root) {
+  'use strict';
+
+  const TAU = 2 * Math.PI, BASE = 36, OVER = 4;
+  const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+  const WAVES = ['Sine', 'Triangle', 'Saw'], MODS = ['Falling', 'Wobble', 'Random'], FILTERS = ['Low-pass', 'Band-pass', 'High-pass'], ENVS = ['Curved', 'Straight', 'Bursts'];
+
+  const PLAIN = { wave: 0, freq: 110, mod: 0, modAmt: 0, modRate: 60, oA: 0, oD: 300, filt: 0, nFreq: 6000, nQ: 0.7, stereo: 0, nEnv: 0, nA: 0, nD: 200,
+    mix: 0, dist: 0, eqF: 1000, eqG: 0, level: 0, pan: 0, choke: 0, vOsc: 0.5, vNoise: 0.5, vMod: 0 };
+
+  // -------------------------------------------------------------------- one hit
+  // Halves the rate twice over, without what was above the new ceiling folding back.
+  let taps = null;
+  function lower(data) {
+    if (!taps) {
+      const mid = 48;
+      taps = new Float64Array(2 * mid + 1);
+      let sum = 0;
+      for (let n = 0; n <= 2 * mid; n++) {
+        const t = n - mid, cut = 0.9 / OVER, w = 0.42 - 0.5 * Math.cos((Math.PI * n) / mid) + 0.08 * Math.cos((TAU * n) / mid);
+        sum += (taps[n] = (t ? Math.sin(Math.PI * cut * t) / (Math.PI * t) : cut) * w);
+      }
+      for (let n = 0; n <= 2 * mid; n++) taps[n] /= sum;
+    }
+    const mid = (taps.length - 1) / 2, out = new Float32Array(Math.floor(data.length / OVER));
+    for (let i = 0; i < out.length; i++) {
+      let s = 0;
+      for (let n = 0, j = i * OVER - mid; n < taps.length; n++, j++) if (j >= 0 && j < data.length) s += taps[n] * data[j];
+      out[i] = s;
+    }
+    return out;
+  }
+
+  // An envelope's height `t` seconds in: up over `a`, then away over `d` (ms).
+  function envelope(kind, t, a, d) {
+    const A = a / 1000, D = Math.max(0.001, d / 1000);
+    if (kind === 2) { // three short bursts `a` ms apart, then the tail: a clap
+      const gap = Math.max(0.002, A);
+      return t < 3 * gap ? Math.exp((-(t % gap) / gap) * 4) : Math.exp((-(t - 3 * gap) / D) * 6.9);
+    }
+    if (t < A) return t / A;
+    return kind === 1 ? Math.max(0, 1 - (t - A) / D) : Math.exp((-(t - A) / D) * 6.9);
+  }
+
+  const seconds = (c) => clamp(Math.max(c.mix < 1 ? (c.oA + c.oD) / 1000 : 0, c.mix > 0 ? (c.nA * (c.nEnv === 2 ? 3 : 1) + c.nD) / 1000 : 0) + 0.01, 0.02, 4);
+
+  // The two sides of one hit of a channel, struck at `velocity` (0 to 1).
+  function hit(channel, velocity, sr, seed = 1) {
+    const c = { ...PLAIN, ...channel }, soft = 1 - clamp(velocity, 0, 1);
+    const long = Math.round(seconds(c) * sr), L = new Float32Array(long), R = new Float32Array(long);
+    const oscGain = Math.cos((c.mix * Math.PI) / 2) * (1 - c.vOsc * soft), noiseGain = Math.sin((c.mix * Math.PI) / 2) * (1 - c.vNoise * soft);
+    let random = seed * 7919 + Math.round(c.freq * 13) + 17;
+    const next = () => ((random = (random * 48271) % 2147483647) / 2147483647) * 2 - 1;
+
+    if (c.mix < 0.999) {
+      const fast = sr * OVER, raw = new Float32Array(long * OVER), amount = c.modAmt * (1 - c.vMod * soft);
+      let phase = 0, wobble = 0, target = 0, every = 0;
+      for (let i = 0; i < raw.length; i++) {
+        const t = i / fast;
+        let semis = 0;
+        if (c.mod === 0) semis = amount * Math.exp((-t / Math.max(0.001, c.modRate / 1000)) * 3);
+        else if (c.mod === 1) semis = amount * Math.sin(TAU * c.modRate * t);
+        else { if (i >= every) { target = next(); every += fast / Math.max(1, c.modRate); } wobble += (target - wobble) * Math.min(1, (TAU * c.modRate) / fast); semis = amount * wobble; }
+        const step = clamp((c.freq * 2 ** (semis / 12)) / fast, 0, 0.49);
+        const p = phase;
+        let v = c.wave === 0 ? Math.sin(TAU * p) : c.wave === 1 ? 1 - 4 * Math.abs(((p + 0.25) % 1) - 0.5) : 2 * ((p + 0.5) % 1) - 1;
+        raw[i] = v * envelope(0, t, c.oA, c.oD);
+        phase = (p + step) % 1;
+      }
+      const made = lower(raw);
+      for (let i = 0; i < long; i++) L[i] = R[i] = made[i] * oscGain;
+    }
+
+    if (c.mix > 0.001) {
+      const g = Math.tan((Math.PI * Math.min(c.nFreq, sr * 0.45)) / sr), q = 1 / clamp(c.nQ, 0.3, 30), a1 = 1 / (1 + g * (g + q));
+      // Louder when narrow, as a ringing filter is, but not without limit.
+      const makeUp = c.filt === 1 ? Math.min(6, Math.sqrt(c.nQ) + 1) : 1;
+      const sides = c.stereo ? [L, R] : [L];
+      for (let side = 0; side < sides.length; side++) {
+        let z1 = 0, z2 = 0;
+        for (let i = 0; i < long; i++) {
+          const x = next(), v3 = x - z2, band = a1 * z1 + a1 * g * v3, low = z2 + g * band;
+          z1 = 2 * band - z1;
+          z2 = 2 * low - z2;
+          const y = (c.filt === 0 ? low : c.filt === 1 ? band * q * makeUp : x - q * band - low) * envelope(c.nEnv, i / sr, c.nA, c.nD) * noiseGain;
+          sides[side][i] += y;
+          if (!c.stereo) R[i] += y;
+        }
+      }
+    }
+
+    const drive = 1 + clamp(c.dist, 0, 1) ** 2 * 40, shape = drive > 1.001 ? (v) => Math.tanh(v * drive) / Math.tanh(drive) : (v) => v;
+    // A bell for the equaliser.
+    const w = (TAU * clamp(c.eqF, 20, sr * 0.45)) / sr, amp = 10 ** (c.eqG / 40), alpha = Math.sin(w) / 1.8;
+    const a0 = 1 + alpha / amp, b0 = (1 + alpha * amp) / a0, b1 = (-2 * Math.cos(w)) / a0, b2 = (1 - alpha * amp) / a0, a2 = (1 - alpha / amp) / a0;
+    const gain = 0.55 * 10 ** (c.level / 20), side = [Math.min(1, 1 - c.pan), Math.min(1, 1 + c.pan)], fade = Math.round(0.004 * sr);
+    [L, R].forEach((data, s) => {
+      let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+      for (let i = 0; i < long; i++) {
+        const x = shape(data[i]), y = b0 * x + b1 * x1 + b2 * x2 - b1 * y1 - a2 * y2;
+        x2 = x1; x1 = x; y2 = y1; y1 = y;
+        data[i] = y * gain * side[s] * Math.min(1, (long - i) / fade);
+      }
+    });
+    return { l: L, r: R };
+  }
+
+  // Hits already made, by what they were made from.
+  const made = new Map();
+  function cached(channel, velocity, sr, seed) {
+    const key = `${sr}|${velocity}|${seed}|${Object.keys(PLAIN).map((k) => channel[k]).join(',')}`;
+    let found = made.get(key);
+    if (!found) {
+      if (made.size > 160) made.delete(made.keys().next().value);
+      made.set(key, (found = hit(channel, velocity, sr, seed)));
+    }
+    return found;
+  }
+  const hitKey = (note) => `${note.pitch - BASE}:${Math.round((note.velocity === undefined ? 1 : note.velocity) * 10) / 10}`;
+
+  // --------------------------------------------------------------------- sounds
+  const SOUNDS = {};
+  // [name, settings] by category.
+  function add(category, rows) { SOUNDS[category] = rows.map(([name, set]) => ({ ...PLAIN, name, ...set })); }
+
+  const kick = (freq, modAmt, modRate, oD, more) => ({ freq, modAmt, modRate, oD, ...more });
+  add('Kicks', [
+    ['Deep kick', kick(48, 30, 60, 480)], ['Punch kick', kick(55, 36, 35, 300, { dist: 0.25 })], ['Boom kick', kick(41, 24, 90, 1400)], ['Tight kick', kick(62, 40, 22, 160, { dist: 0.2 })],
+    ['Driven kick', kick(50, 34, 45, 420, { dist: 0.75, eqF: 90, eqG: 4 })], ['Click kick', kick(58, 60, 9, 240, { mix: 0.12, filt: 2, nFreq: 3000, nD: 12 })],
+    ['Sub kick', kick(36, 12, 120, 900)], ['Acoustic kick', kick(72, 14, 30, 260, { wave: 1, mix: 0.18, nFreq: 900, nD: 40 })], ['Techno kick', kick(46, 42, 55, 380, { dist: 0.55, eqF: 120, eqG: 5 })],
+    ['Soft kick', kick(52, 18, 40, 320, { level: -3 })], ['Zap kick', kick(50, 72, 70, 350)], ['Lo-fi kick', kick(64, 28, 40, 220, { wave: 1, dist: 0.5, mix: 0.2, nFreq: 1500, nD: 60 })],
+    ['Rumble kick', kick(44, 26, 50, 700, { mix: 0.3, filt: 0, nFreq: 180, nD: 650, dist: 0.3 })], ['Hard kick', kick(52, 48, 80, 520, { dist: 1, eqF: 1800, eqG: 6, level: -3 })],
+  ]);
+  const snare = (freq, mix, nFreq, nD, oD, more) => ({ freq, mix, filt: 2, nFreq, nD, oD, modAmt: 8, modRate: 20, ...more });
+  add('Snares', [
+    ['Tight snare', snare(190, 0.6, 2000, 160, 110)], ['Fat snare', snare(160, 0.55, 900, 300, 200, { dist: 0.3, eqF: 220, eqG: 4 })], ['Crack snare', snare(240, 0.7, 3500, 180, 70, { dist: 0.4 })],
+    ['Brush snare', snare(180, 0.85, 4500, 320, 90, { nA: 25, filt: 1, nQ: 0.8, stereo: 1 })], ['Rim snare', snare(330, 0.35, 5000, 60, 60, { wave: 1 })],
+    ['Trap snare', snare(210, 0.72, 1600, 260, 90, { stereo: 1, eqF: 6000, eqG: 4 })], ['Lo-fi snare', snare(175, 0.5, 1200, 170, 120, { filt: 1, nQ: 1.2, dist: 0.6 })],
+    ['Big snare', snare(185, 0.66, 1100, 620, 180, { stereo: 1, nEnv: 1 })], ['Piccolo snare', snare(310, 0.6, 3000, 130, 90)], ['Noise snare', snare(200, 0.95, 1500, 220, 80)],
+    ['Gated snare', snare(170, 0.6, 1000, 260, 180, { nEnv: 1, stereo: 1, dist: 0.5 })], ['Synth snare', snare(220, 0.45, 2500, 200, 180, { modAmt: 24, modRate: 45 })],
+  ]);
+  const clap = (nFreq, nD, more) => ({ mix: 1, filt: 1, nFreq, nQ: 1.4, nEnv: 2, nA: 11, nD, stereo: 1, ...more });
+  add('Claps and snaps', [
+    ['Room clap', clap(1200, 280)], ['Dry clap', clap(1500, 110, { stereo: 0 })], ['Wide clap', clap(1000, 420, { nA: 16 })], ['Sharp clap', clap(2400, 160, { nQ: 2 })],
+    ['Dirty clap', clap(900, 220, { dist: 0.55 })], ['Finger snap', clap(2600, 70, { nA: 3, nQ: 4 })], ['Hand slap', clap(700, 90, { nA: 5 })], ['Crowd clap', clap(1400, 650, { nA: 24, nQ: 0.7 })],
+  ]);
+  const hat = (nFreq, nD, more) => ({ mix: 1, filt: 2, nFreq, nQ: 0.9, nD, choke: 1, level: -5, ...more });
+  add('Closed hats', [
+    ['Closed hat', hat(8000, 55)], ['Tick hat', hat(10000, 22)], ['Soft hat', hat(6000, 70, { nA: 3, level: -8 })], ['Metal hat', hat(9000, 70, { mix: 0.75, wave: 2, freq: 3180, oD: 60, mod: 1, modAmt: 30, modRate: 1400, eqF: 9000, eqG: 4 })],
+    ['Thin hat', hat(11500, 45, { nQ: 2 })], ['Dirty hat', hat(5000, 60, { dist: 0.6 })], ['Wide hat', hat(8500, 65, { stereo: 1 })], ['Shaker hat', hat(7000, 90, { nA: 18, filt: 1, nQ: 1.5 })],
+    ['Pedal hat', hat(4500, 80, { filt: 1, nQ: 1 })], ['Digital hat', hat(7000, 40, { mix: 0.6, wave: 2, freq: 5200, oD: 40, mod: 2, modAmt: 36, modRate: 2000 })],
+  ]);
+  add('Open hats and cymbals', [
+    ['Open hat', hat(7500, 450, { nEnv: 1 })], ['Long hat', hat(8000, 900, { stereo: 1 })], ['Sizzle hat', hat(9500, 650, { nQ: 1.8, stereo: 1, eqF: 11000, eqG: 4 })],
+    ['Metal open hat', hat(8000, 500, { mix: 0.7, wave: 2, freq: 2930, oD: 450, mod: 1, modAmt: 30, modRate: 1150 })],
+    ['Crash', hat(4000, 2200, { choke: 0, stereo: 1, nA: 3, eqF: 8000, eqG: 3 })], ['Ride', hat(6000, 1400, { choke: 0, mix: 0.6, wave: 1, freq: 3400, oD: 900, mod: 1, modAmt: 7, modRate: 640, level: -8 })],
+    ['Splash', hat(5500, 700, { choke: 0, stereo: 1 })], ['China', hat(3000, 1100, { choke: 0, stereo: 1, mix: 0.8, wave: 2, freq: 510, oD: 900, mod: 2, modAmt: 40, modRate: 1700, dist: 0.4 })],
+    ['Reverse cymbal', hat(5000, 30, { choke: 0, stereo: 1, nA: 1100, level: -6 })], ['Ride bell', { freq: 1250, wave: 1, oD: 900, mod: 1, modAmt: 9, modRate: 1870, level: -9 }],
+  ]);
+  const tom = (freq, oD, more) => ({ freq, modAmt: 10, modRate: 90, oD, mix: 0.08, nFreq: 1200, filt: 0, nD: 60, ...more });
+  add('Toms', [
+    ['Floor tom', tom(75, 600)], ['Low tom', tom(105, 500)], ['Mid tom', tom(150, 420)], ['High tom', tom(210, 340)], ['Synth tom', tom(120, 450, { modAmt: 22, modRate: 160, mix: 0 })],
+    ['Driven tom', tom(95, 450, { dist: 0.55 })], ['Tri tom', tom(130, 380, { wave: 1 })], ['Falling tom', tom(90, 800, { modAmt: 36, modRate: 420, mix: 0 })],
+  ]);
+  add('Percussion', [
+    ['Rimshot', { freq: 440, wave: 1, oD: 45, mix: 0.3, filt: 1, nFreq: 2200, nD: 25 }], ['Cowbell', { wave: 2, freq: 560, oD: 280, mod: 1, modAmt: 6, modRate: 270, mix: 0.02, eqF: 900, eqG: 9, level: -6 }],
+    ['Clave', { freq: 2400, oD: 70 }], ['Wood block', { freq: 900, wave: 1, oD: 70, modAmt: 6, modRate: 8 }], ['High conga', { freq: 330, oD: 220, modAmt: 5, modRate: 25 }], ['Low conga', { freq: 210, oD: 300, modAmt: 5, modRate: 30 }],
+    ['High bongo', { freq: 520, oD: 140, modAmt: 7, modRate: 18 }], ['Low bongo', { freq: 380, oD: 170, modAmt: 7, modRate: 20 }], ['Triangle', { freq: 4200, oD: 1200, mod: 1, modAmt: 2, modRate: 1130, level: -10 }],
+    ['Agogo', { freq: 850, wave: 1, oD: 300, mod: 1, modAmt: 5, modRate: 1320, level: -6 }], ['Cabasa', { mix: 1, filt: 1, nFreq: 6500, nQ: 2.5, nA: 12, nD: 70 }], ['Shaker', { mix: 1, filt: 2, nFreq: 6000, nA: 30, nD: 80, level: -6 }],
+    ['Guiro', { mix: 1, filt: 1, nFreq: 3200, nQ: 6, nEnv: 2, nA: 28, nD: 120 }], ['Vibraslap', { mix: 1, filt: 1, nFreq: 2800, nQ: 12, nEnv: 2, nA: 45, nD: 500, stereo: 1 }],
+    ['Timbale', { freq: 430, oD: 350, mix: 0.3, filt: 1, nFreq: 1800, nD: 120 }], ['Tabla', { freq: 180, oD: 380, modAmt: -7, modRate: 140, mix: 0.05, nFreq: 900, nD: 30 }],
+  ]);
+  add('Effects', [
+    ['Laser', { freq: 180, modAmt: 60, modRate: 250, oD: 400, wave: 2, level: -6 }], ['Riser', { mix: 1, filt: 1, nFreq: 2500, nQ: 3, nA: 1500, nD: 40, stereo: 1 }], ['Downer', { freq: 60, modAmt: 48, modRate: 900, oD: 1400 }],
+    ['Blip', { freq: 1200, oD: 60, wave: 1 }], ['Zap', { freq: 80, modAmt: 84, modRate: 60, oD: 160, dist: 0.3 }], ['Wobble', { freq: 160, mod: 1, modAmt: 18, modRate: 14, oD: 800 }],
+    ['Static', { mix: 1, filt: 1, nFreq: 3000, nQ: 9, nD: 300, stereo: 1, dist: 0.7, level: -8 }], ['Vinyl tick', { mix: 1, filt: 2, nFreq: 2000, nD: 6, level: -6 }],
+    ['Sonar', { freq: 900, oD: 1600, level: -8 }], ['Glitch', { freq: 420, mod: 2, modAmt: 48, modRate: 90, oD: 260, wave: 2, dist: 0.5, level: -8 }],
+    ['Impact', { freq: 34, modAmt: 24, modRate: 200, oD: 2200, mix: 0.45, nFreq: 700, nD: 1500, stereo: 1, dist: 0.4 }], ['Air', { mix: 1, filt: 0, nFreq: 900, nA: 250, nD: 700, stereo: 1 }],
+  ]);
+
+  const sound = (name) => { for (const list of Object.values(SOUNDS)) { const found = list.find((s) => s.name === name); if (found) return { ...found }; } return { ...PLAIN, name }; };
+  // Kits: kick, snare, closed hat, open hat, clap, tom, percussion, effect.
+  const KITS = Object.fromEntries(Object.entries({
+    'Starter': 'Deep kick|Tight snare|Closed hat|Open hat|Room clap|Low tom|Rimshot|Blip',
+    'Classic machine': 'Boom kick|Tight snare|Tick hat|Open hat|Room clap|Synth tom|Cowbell|Clave',
+    'House': 'Punch kick|Big snare|Closed hat|Open hat|Wide clap|Mid tom|Shaker|Ride',
+    'Techno': 'Techno kick|Noise snare|Metal hat|Metal open hat|Dry clap|Driven tom|Cabasa|Sonar',
+    'Hard': 'Hard kick|Gated snare|Dirty hat|China|Dirty clap|Driven tom|Zap|Impact',
+    'Trap': 'Boom kick|Trap snare|Tick hat|Long hat|Sharp clap|Falling tom|Finger snap|Riser',
+    'Boom bap': 'Lo-fi kick|Lo-fi snare|Soft hat|Open hat|Hand slap|Low tom|Vinyl tick|Air',
+    'Drum and bass': 'Tight kick|Crack snare|Thin hat|Sizzle hat|Sharp clap|High tom|Ride bell|Downer',
+    'Acoustic': 'Acoustic kick|Fat snare|Pedal hat|Ride|Hand slap|Floor tom|Rimshot|Crash',
+    'Brushes': 'Soft kick|Brush snare|Shaker hat|Ride|Finger snap|Low tom|Wood block|Splash',
+    'Latin': 'Soft kick|Rimshot|Shaker hat|Cabasa|High conga|Low conga|Agogo|Guiro',
+    'World hands': 'Sub kick|Tabla|Shaker hat|Triangle|High bongo|Low bongo|Timbale|Vibraslap',
+    'Electro': 'Zap kick|Synth snare|Digital hat|Sizzle hat|Dry clap|Synth tom|Cowbell|Laser',
+    'Lo-fi': 'Lo-fi kick|Lo-fi snare|Dirty hat|Open hat|Dirty clap|Tri tom|Vinyl tick|Static',
+    'Minimal': 'Click kick|Rim snare|Tick hat|Metal open hat|Finger snap|Tri tom|Blip|Glitch',
+    'Deep': 'Rumble kick|Rim snare|Soft hat|Long hat|Wide clap|Floor tom|Shaker|Air',
+    'Glitch': 'Click kick|Noise snare|Digital hat|Reverse cymbal|Sharp clap|Falling tom|Wobble|Glitch',
+    'Cinematic': 'Rumble kick|Big snare|Shaker hat|Crash|Crowd clap|Floor tom|Impact|Riser',
+  }).map(([name, list]) => [name, () => list.split('|').map(sound)]));
+
+  // ------------------------------------------------------------------- patterns
+  // One string a channel, a character a step: x a hit, X an accented one, f a fill (several quick ones).
+  const blankRow = () => ({ t: 0, a: 0, f: 0 });
+  const blank = () => ({ len: 16, rows: Array.from({ length: 8 }, blankRow) });
+  function pattern(lines) {
+    const p = blank();
+    lines.forEach((line, ch) => [...(line || '')].forEach((c, i) => {
+      if (c === '.' || c === ' ') return;
+      p.rows[ch].t |= 1 << i;
+      if (c === 'X') p.rows[ch].a |= 1 << i;
+      if (c === 'f') p.rows[ch].f |= 1 << i;
+    }));
+    if (lines[0]) p.len = lines[0].length;
+    return p;
+  }
+  // kick | snare | closed hat | open hat | clap | tom | percussion | effect
+  const PATTERNS = Object.fromEntries(Object.entries({
+    'Four on the floor': ['X...X...X...X...', '................', '..x...x...x...x.', '................', '....X.......X...'],
+    'House': ['X...X...X...X...', '................', 'x.x...x.x.x...x.', '..x...x...x...x.', '....X.......X...', '', '.x.x..x..x.x..x.'],
+    'Techno drive': ['X...X...X...X...', '................', 'xx.xxx.xxx.xxx.x', '..x...x...x...x.', '....x.......x...', '..........x.....', '...x..x....x..x.'],
+    'Electro': ['X......x..x.....', '....X.......X...', 'x.x.x.x.x.x.x.x.', '..............x.', '....x.......x..x', '', '..x.....x.......'],
+    'Boom bap': ['X......x.x......', '....X.......X..x', 'x.x.x.x.x.x.x.x.', '', '....x.......x...'],
+    'Trap': ['X......x..x.....', '........X.......', 'xxxxxxfxxxxxxfxf', '', '........x.......', '', '...x.......x....'],
+    'Drum and bass': ['X.........x.....', '....X..x.x..X...', 'x.x.x.x.x.x.x.x.', '..............x.'],
+    'Breakbeat': ['X.x.......xx....', '....X..x.x..X..x', 'x.x.x.x.x.x.x.x.', '', '', '', '.......x.......x'],
+    'Funk': ['X..x....x.x..x..', '....X..x.x..X..x', 'xxxxxxxxxxxxxxxx', '.......x........'],
+    'Disco': ['X...X...X...X...', '....X.......X...', 'x...x...x...x...', '..x...x...x...x.', '....x.......x...'],
+    'Two step': ['X......x..x.....', '....X.......X...', '..x..x..x.x..x..', '', '....x.......x...'],
+    'Reggaeton': ['X...X...X...X...', '...X..X....X..X.', 'x.x.x.x.x.x.x.x.'],
+    'Afro': ['X.....x.X.....x.', '', 'x.xx.xx.x.xx.xx.', '', '....x.......x...', '..x..x....x..x..', 'x..x..x...x.x...'],
+    'Half time': ['X.........x..x..', '........X.......', 'x.x.x.x.x.x.x.x.', '', '........x.......'],
+    'Rock': ['X.......X.x.....', '....X.......X...', 'x.x.x.x.x.x.x.x.'],
+    'Latin clave': ['X.......X.......', 'x..x..x...x.x...', 'x.x.x.x.x.x.x.x.', '', 'x...x.x...x..x..', '..x...xx..x...xx', 'x.x..x.x.x..x.x.'],
+    'Minimal': ['X...X...X...X...', '', '..x...x...x...x.', '', '....x.......x...', '', '.......x......x.', '...........x....'],
+    'Build up': ['X.X.X.X.XXXXffff', '....x...x.x.xfff', 'xxxxxxxxxxxxxxxx', '', '', '', '', 'x...............'],
+    'Fill': ['X.....x.X.......', '....X...X.X.ffXX', 'x.x.x.x.........', '', '', '........x.x.x.x.'],
+  }).map(([name, lines]) => [name, () => pattern(lines)]));
+
+  const RATES = [['1/8', 0.5], ['1/8 triplet', 1 / 3], ['1/16', 0.25], ['1/16 triplet', 1 / 6], ['1/32', 0.125]];
+  const fresh = () => ({
+    channels: KITS.Starter(), mute: Array(8).fill(false), master: 0,
+    seq: { patterns: Array.from({ length: 12 }, (_, i) => (i === 0 ? PATTERNS.House() : blank())), at: 0, chain: [0], rate: 2, swing: 0, fill: 4, loops: 4 },
+  });
+
+  // The notes the pattern chain makes, gone round `loops` times: channel n is MIDI note 36 + n.
+  function notes(seq) {
+    const rate = RATES[seq.rate][1], out = [];
+    let at = 0;
+    for (let loop = 0; loop < seq.loops; loop++) {
+      for (const which of seq.chain) {
+        const p = seq.patterns[which];
+        for (let i = 0; i < p.len; i++) {
+          const start = at + i * rate + (i % 2 ? seq.swing * rate * 0.5 : 0);
+          p.rows.forEach((row, ch) => {
+            if (!((row.t >> i) & 1)) return;
+            const many = (row.f >> i) & 1 ? seq.fill : 1;
+            for (let n = 0; n < many; n++) out.push({ pitch: BASE + ch, start: start + (n * rate) / many, length: (rate / many) * 0.9, velocity: (row.a >> i) & 1 ? 1 : 0.7 });
+          });
+        }
+        at += p.len * rate;
+      }
+    }
+    return out;
+  }
+
+  // Part way from one set of eight sounds to another. What can't be part way changes in the middle.
+  const RATIO = new Set(['freq', 'modRate', 'nFreq', 'nQ', 'eqF', 'oD', 'nD']), PICKED = new Set(['wave', 'mod', 'filt', 'stereo', 'nEnv', 'choke']);
+  const morph = (from, to, u) => from.map((a, ch) => {
+    const b = to[ch], out = { ...a, name: u < 0.5 ? a.name : b.name };
+    for (const k of Object.keys(PLAIN)) {
+      const x = a[k] ?? PLAIN[k], y = b[k] ?? PLAIN[k];
+      out[k] = PICKED.has(k) ? (u < 0.5 ? x : y) : RATIO.has(k) ? x * (y / x) ** u : x + (y - x) * u;
+    }
+    return out;
+  });
+
+  // A new sound near `channel`, `far` 0 to 1 away. `rnd` gives 0 to 1.
+  function vary(channel, far, rnd = Math.random) {
+    const c = { ...channel }, by = () => (rnd() * 2 - 1) * far;
+    for (const k of ['freq', 'modRate', 'nFreq', 'oD', 'nD', 'eqF']) c[k] = clamp(c[k] * 2 ** (by() * 1.5), 6, k === 'freq' ? 8000 : 16000);
+    c.modAmt = clamp(c.modAmt + by() * 24, -96, 96);
+    c.mix = clamp(c.mix + by() * 0.4, 0, 1);
+    c.dist = clamp(c.dist + by() * 0.4, 0, 1);
+    c.oD = Math.min(c.oD, 2500);
+    c.nD = Math.min(c.nD, 2500);
+    return c;
+  }
+  // Some steps of a pattern changed: hits added, taken away and accented.
+  function alter(p, rnd = Math.random) {
+    const out = { len: p.len, rows: p.rows.map((r) => ({ ...r })) };
+    const used = out.rows.map((r, i) => (r.t ? i : -1)).filter((i) => i >= 0);
+    const some = used.length ? used : [0, 1, 2];
+    for (let n = 0; n < 5; n++) {
+      const row = out.rows[some[Math.floor(rnd() * some.length)]], step = Math.floor(rnd() * p.len), bit = 1 << step;
+      if (n === 4) row.a ^= bit; else if (step % 4 !== 0) row.t ^= bit;
+    }
+    return out;
+  }
+
+  const api = { BASE, WAVES, MODS, FILTERS, ENVS, PLAIN, SOUNDS, KITS, PATTERNS, RATES, sound, hit, cached, hitKey, seconds, blank, pattern, fresh, notes, morph, vary, alter };
+  api.source = String(beatSynthModule);
+  if (typeof module !== 'undefined') module.exports = api;
+  else root.BeatSynth = api;
+})(this);

@@ -32,12 +32,21 @@ function macroRange(target, found) {
 }
 
 const macroSubs = new Set();
+// Rebuilding the track lanes and the effects' panel takes far longer than anything else here, so it
+// waits until the knob or dot is let go.
+let macroStale = false;
+function macroRedraw() {
+  macroStale = false;
+  if (typeof lanes === 'function') lanes();
+  showChain(); // the sliders on the devices follow
+}
+for (const type of ['pointerup', 'pointercancel']) addEventListener(type, () => { if (macroStale) Frame.ask(macroRedraw); }, true);
 function macroApply() {
   audioChanged();
   for (const track of macroSubs) subsSchedule(track);
   macroSubs.clear();
-  if (typeof lanes === 'function') lanes();
-  showChain(); // the sliders on the devices follow
+  if (pointerHeld) macroStale = true;
+  else macroRedraw();
 }
 function macroPush(m) {
   for (const t of m.targets) {

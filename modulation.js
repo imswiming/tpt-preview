@@ -37,6 +37,7 @@ const BEAT_LENGTHS = [[0, 'Free (Hz)'], [-1, 'Any fraction of a beat…'], [0.12
 // The loudness of the track each follower listens to, made ahead of the render (and again when the
 // track changes), so the player and the export read the same thing.
 function feedMods() {
+  feedPatches();
   const holders = [...state.tracks, state.masterTrack].filter(Boolean), total = length(), bpm = typeof grid === 'function' ? grid().bpm : 120;
   const eqBands = (holder) => [...(holder.fx || []).filter((f) => f.type === 'graph').flatMap((f) => f.params.bands || []),
     ...(holder === state.masterTrack && typeof masterEq !== 'undefined' ? masterEq.bands : [])];
@@ -67,6 +68,70 @@ function feedMods() {
         m.rev = (m.rev || 0) + 1; // so a render that used the old levels is not kept
         Object.defineProperty(m, 'fed', { value: { audio, key }, enumerable: false, writable: true, configurable: true });
       }
+    }
+  }
+}
+
+// The patch bay's "Other track" modules are given what they listen to: how loud that track is, where
+// its hits are and what pitch it is at, all against the song's clock. Patches are replaced, not
+// altered, so that what is playing notices.
+const heardTracks = new WeakMap(); // recording -> { key, data }
+function heardFrom(from) {
+  const audio = from.audio && from.audio[0];
+  if (!audio) return null;
+  const sr = state.sr, block = 256, offset = from.offset || 0;
+  const hitList = from.midi ? hitsOf(from) : null, steps = pitchesOf(from);
+  const key = [offset, hitList && hitList.join(), from.midi ? steps.join() : ''].join('|');
+  const had = heardTracks.get(audio);
+  if (had && had.key === key) return had.data;
+  const levels = new Float32Array(Math.max(0, Math.ceil((audio.length + offset) / block)));
+  for (let b = 0; b < levels.length; b++) {
+    let sum = 0, count = 0;
+    for (const ch of from.audio) for (let i = Math.max(0, b * block - offset), end = Math.min(ch.length, (b + 1) * block - offset); i < end; i++) { sum += ch[i] * ch[i]; count++; }
+    levels[b] = count ? Math.min(1, Math.max(0, (10 * Math.log10(sum / count + 1e-12) + 48) / 42)) : 0; // -48 to -6 dB
+  }
+  // An instrument's hits are its notes; a recording's are where it suddenly gets louder.
+  let hits = hitList ? hitList.map((h) => h / sr) : [];
+  if (!hitList) {
+    let slow = 0, last = -1e9;
+    for (let b = 0; b < levels.length; b++) {
+      if (levels[b] > slow + 0.12 && b - last > (0.05 * sr) / block) { hits.push((b * block) / sr); last = b; }
+      slow += (levels[b] - slow) * 0.2;
+    }
+  }
+  const data = { step: block / sr, levels, hits: Float64Array.from(hits), steps: Float64Array.from(steps, (v, i) => (i % 2 ? v : v / sr)) };
+  data.rev = (heardTracks.rev = (heardTracks.rev || 0) + 1);
+  heardTracks.set(audio, { key, data });
+  return data;
+}
+function feedPatches() {
+  const fed = (patch, holder, synth) => {
+    if (!patch || !patch.modules || !patch.modules.some((m) => m.type === 'track')) return patch;
+    let changed = false;
+    const modules = patch.modules.map((m) => {
+      if (m.type !== 'track') return m;
+      const from = state.tracks.find((t) => t.id === Number(m.params.source));
+      const data = from && !(synth && from === holder) ? heardFrom(from) : null;
+      if ((data ? data.rev : 0) === (m.params.data ? m.params.data.rev : 0)) return m;
+      changed = true;
+      return { ...m, params: { ...m.params, data, rev: data ? data.rev : 0 } };
+    });
+    return changed ? { ...patch, modules } : patch;
+  };
+  for (const holder of [...state.tracks, state.masterTrack].filter(Boolean)) {
+    const visit = (node) => {
+      if (!node || typeof node !== 'object' || ArrayBuffer.isView(node)) return;
+      if (node.type === 'patch' && node.params && node.params.patch) {
+        const next = fed(node.params.patch, holder, false);
+        if (next !== node.params.patch) node.params = { ...node.params, patch: next };
+        return;
+      }
+      Object.values(node).forEach(visit);
+    };
+    visit(holder.fx);
+    if (holder.patch) {
+      const next = fed(holder.patch, holder, true);
+      if (next !== holder.patch) { holder.patch = next; if (typeof notesChanged === 'function') setTimeout(() => notesChanged(holder), 0); }
     }
   }
 }

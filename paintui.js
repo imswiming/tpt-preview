@@ -1,0 +1,302 @@
+// The painted synth's screen: the canvas, brushes, layers and playback. Shares app.js's and
+// tracks.js's state; the painting and the sound are in paint.js.
+'use strict';
+
+const PaintUI = (() => {
+  const P = Paint, W = P.COLS, H = P.ROWS;
+  let panel = null, track = null, canvas, over, tool = 'paint', chosen = 0, alone = false;
+  const brush = { ...P.BRUSH };
+  let undo = [], redo = [], player = null, started = 0, settle = null, redraw = 0;
+
+  const spec = () => track.paint;
+  const current = () => spec().layers[Math.min(chosen, spec().layers.length - 1)];
+  // Settings are replaced rather than altered, so what was made before is known to be out of date.
+  function commit(more) {
+    track.paint = { ...track.paint, ...more };
+    clearTimeout(settle);
+    settle = setTimeout(() => { if (state.tracks.includes(track)) notesChanged(track); if (player) start(true); }, 120);
+    picture();
+  }
+  const remember = () => { undo.push(spec()); if (undo.length > 40) undo.shift(); redo = []; };
+  const setLayer = (more, keep) => { if (!keep) remember(); commit({ layers: spec().layers.map((l, n) => (n === chosen ? { ...l, ...more } : l)) }); };
+  const step = (from, to) => { if (!from.length) return; to.push(spec()); track.paint = from.pop(); chosen = Math.min(chosen, spec().layers.length - 1); commit({}); show(); };
+
+  // ------------------------------------------------------------------ picture
+  const RAMP = [[0, 12, 14, 20], [0.25, 45, 30, 110], [0.5, 170, 40, 120], [0.75, 250, 120, 40], [1, 255, 250, 200]];
+  const COLOURS = Array.from({ length: 256 }, (_, i) => {
+    const v = i / 255, n = Math.max(1, RAMP.findIndex((s) => s[0] >= v)), a = RAMP[n - 1], b = RAMP[n], t = (v - a[0]) / (b[0] - a[0]);
+    return [1, 2, 3].map((c) => a[c] + (b[c] - a[c]) * t);
+  });
+  function picture() {
+    if (redraw) return;
+    redraw = requestAnimationFrame(() => {
+      redraw = 0;
+      if (!panel || panel.hidden) return;
+      const g = canvas.getContext('2d'), img = g.createImageData(W, H);
+      const [tone, noise] = P.composite(alone ? [{ ...current(), visible: true, opacity: 1, blend: 'add' }] : spec().layers);
+      for (let y = 0; y < H; y++) {
+        const row = (H - 1 - y) * W;
+        for (let x = 0; x < W; x++) {
+          const t = tone[row + x], n = noise[row + x], c = COLOURS[Math.round(Math.max(t, n) * 255)], o = (y * W + x) * 4;
+          // Noise shows green-blue, tones purple to yellow.
+          img.data[o] = n > t ? c[2] * 0.4 : c[0]; img.data[o + 1] = n > t ? c[0] : c[1]; img.data[o + 2] = n > t ? c[1] : c[2]; img.data[o + 3] = 255;
+        }
+      }
+      g.putImageData(img, 0, 0);
+    });
+  }
+  // Octave lines, beat lines, the brush outline and the playing head.
+  let pointer = null, dragged = null;
+  function guides() {
+    if (!panel || panel.hidden) return;
+    requestAnimationFrame(guides);
+    const w = over.clientWidth, h = over.clientHeight;
+    if (over.width !== w || over.height !== h) { over.width = w; over.height = h; }
+    const g = over.getContext('2d'), sx = w / W, sy = h / H, s = spec();
+    g.clearRect(0, 0, w, h);
+    g.font = '10px sans-serif';
+    for (let f = 55; f < 16000; f *= 2) {
+      const y = h - (P.rowOfHz(f) + 0.5) * sy;
+      g.fillStyle = 'rgba(255,255,255,0.12)'; g.fillRect(0, y, w, 1);
+      g.fillStyle = 'rgba(255,255,255,0.55)'; g.fillText(`A${Math.log2(f / 55) + 1}`, 3, y - 2);
+    }
+    const beats = s.sync ? s.beats : 8;
+    g.fillStyle = 'rgba(255,255,255,0.1)';
+    for (let i = 1; i < beats; i++) g.fillRect((i / beats) * w, 0, 1, h);
+    g.strokeStyle = '#fff';
+    if (dragged) {
+      const [a, b] = dragged;
+      g.beginPath();
+      if (tool === 'line') { g.moveTo(a[0] * sx, h - a[1] * sy); g.lineTo(b[0] * sx, h - b[1] * sy); }
+      else if (tool === 'rect') g.rect(a[0] * sx, h - a[1] * sy, (b[0] - a[0]) * sx, (a[1] - b[1]) * sy);
+      else g.ellipse(((a[0] + b[0]) / 2) * sx, h - ((a[1] + b[1]) / 2) * sy, Math.abs(b[0] - a[0]) * sx / 2, Math.abs(b[1] - a[1]) * sy / 2, 0, 0, 2 * Math.PI);
+      g.stroke();
+    } else if (pointer && tool !== 'move') {
+      // The brush's edge, found from what it would paint.
+      const rx = brush.width, ry = brush.height, r = Math.max(rx, ry);
+      g.fillStyle = 'rgba(255,255,255,0.8)';
+      for (let dy = -r; dy <= r; dy += 0.5) {
+        for (let dx = -r; dx <= r; dx += 0.5) {
+          if (P.weight(brush, dx, dy) > 0 && (!P.weight(brush, dx + 0.5, dy) || !P.weight(brush, dx - 0.5, dy) || !P.weight(brush, dx, dy + 0.5) || !P.weight(brush, dx, dy - 0.5))) g.fillRect((pointer[0] + dx) * sx, h - (pointer[1] + dy) * sy, 1.5, 1.5);
+        }
+      }
+    }
+    if (player) {
+      const L = P.length(s, grid().bpm);
+      let u = (audioContext.currentTime - started) / L;
+      if (s.direction === 'ping-pong') { u %= 2; if (u > 1) u = 2 - u; } else { u = s.mode === 'loop' ? u % 1 : Math.min(1, u); if (s.direction === 'backward') u = 1 - u; }
+      g.fillStyle = '#7fffd4';
+      g.fillRect(u * w - 1, 0, 2, h);
+    }
+  }
+
+  // ------------------------------------------------------------------ playing
+  function stopIt() { if (player) { player.onended = null; player.stop(); player = null; } if (panel) panel.querySelector('.playPaint').textContent = '▶ Play'; }
+  // Plays the canvas at its own pitch, round and round if it loops. `keep` carries on from where it was.
+  function start(keep) {
+    const s = spec(), sr = state.sr || 48000, bpm = grid().bpm, L = Math.round(P.length(s, bpm) * sr);
+    audioContext = audioContext || new AudioContext();
+    audioContext.resume();
+    const loops = s.mode === 'loop', period = loops && s.direction === 'ping-pong' ? 2 * L : L;
+    const data = P.render({ ...s, mode: loops ? 'loop' : 'once' }, 0, loops ? period : L, sr, bpm);
+    const buffer = audioContext.createBuffer(1, loops ? period : data.length, sr);
+    buffer.copyToChannel(data.subarray(0, buffer.length), 0);
+    const was = keep && player ? (audioContext.currentTime - started) % (period / sr) : 0;
+    if (player) { player.onended = null; player.stop(); }
+    player = audioContext.createBufferSource();
+    player.buffer = buffer;
+    player.loop = loops;
+    player.connect(audioContext.destination);
+    player.onended = () => stopIt();
+    player.start(0, loops ? was : Math.min(was, buffer.duration - 0.01));
+    started = audioContext.currentTime - was;
+    panel.querySelector('.playPaint').textContent = '■ Stop';
+  }
+
+  // ------------------------------------------------------------------ painting
+  function wire() {
+    const cell = (e) => { const r = over.getBoundingClientRect(); return [((e.clientX - r.left) / r.width) * W - 0.5, (1 - (e.clientY - r.top) / r.height) * H - 0.5]; };
+    over.onpointerleave = () => { pointer = null; };
+    over.onpointermove = (e) => { pointer = cell(e); };
+    over.onpointerdown = (down) => {
+      down.preventDefault();
+      if (!current().visible) return status('That layer is hidden.');
+      const from = cell(down), shaped = tool === 'line' || tool === 'rect' || tool === 'ellipse';
+      remember();
+      const original = current().data, data = original.slice();
+      // The layer is altered in place while the pointer is down, so it can be seen at once.
+      track.paint = { ...spec(), layers: spec().layers.map((l, n) => (n === chosen ? { ...l, data } : l)) };
+      let last = from, heard = performance.now();
+      if (!shaped && tool !== 'move') { P.dab(data, from[0], from[1], tool, brush); picture(); }
+      const move = (e) => {
+        const to = cell(e);
+        pointer = to;
+        if (shaped) dragged = [from, to];
+        else if (tool === 'move') data.set(P.shift(original, Math.round(to[0] - from[0]), Math.round(to[1] - from[1])));
+        else P.stroke(data, last, to, tool, brush);
+        last = to;
+        picture();
+        // A loop that is playing picks the change up while the brush is still moving.
+        if (player && player.loop && !shaped && performance.now() - heard > 350) { start(true); heard = performance.now(); }
+      };
+      const up = () => {
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', up);
+        dragged = null;
+        if (tool === 'line') P.stroke(data, from, last, tool, brush);
+        else if (shaped) P.shape(data, from, last, tool, brush);
+        commit({ layers: spec().layers.map((l, n) => (n === chosen ? { ...l, data: data.slice() } : l)) });
+      };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
+    };
+    over.onwheel = (e) => { e.preventDefault(); const by = e.deltaY < 0 ? 1.2 : 1 / 1.2; brush.width = Math.round(Math.max(1, Math.min(200, brush.width * by + (by > 1 ? 1 : 0)))); brush.height = Math.round(Math.max(1, Math.min(100, brush.height * by + (by > 1 ? 1 : 0)))); show(); };
+  }
+
+  // ------------------------------------------------------------------ controls
+  const slider = (label, value, min, max, stepBy, text, set, title) => {
+    const input = make('input', { type: 'range', min, max, step: stepBy, value }), out = make('output', { textContent: text(value) });
+    input.oninput = () => { const v = Number(input.value); out.textContent = text(v); set(v); };
+    return make('label', { title: title || '' }, label, input, out);
+  };
+  const choice = (label, value, options, set, title) => {
+    const el = make('select', { title: title || '' }, ...options.map(([v, t]) => new Option(t, v)));
+    el.value = value;
+    el.onchange = () => set(el.value);
+    return make('label', { title: title || '' }, label, el);
+  };
+  const button = (text, title, click, cls) => make('button', { textContent: text, title, onclick: click, className: cls || '' });
+
+  function layerList() {
+    const layers = spec().layers;
+    const rows = layers.map((l, n) => {
+      const eye = make('input', { type: 'checkbox', checked: l.visible, title: 'Show and hear this layer' });
+      eye.onclick = (e) => e.stopPropagation();
+      eye.onchange = () => { remember(); commit({ layers: spec().layers.map((q, k) => (k === n ? { ...q, visible: eye.checked } : q)) }); };
+      const row = make('div', { className: `paintLayer${n === chosen ? ' on' : ''}` }, eye, make('span', { textContent: l.name }), make('small', { textContent: `${l.kind}${l.blend === 'add' ? '' : `, ${l.blend}`}` }));
+      row.onclick = () => { chosen = n; show(); };
+      row.ondblclick = () => { const name = prompt('Layer name', l.name); if (name) { chosen = n; setLayer({ name }); show(); } };
+      return row;
+    }).reverse(); // the top layer is listed first
+    const l = current();
+    const swap = (by) => {
+      const to = chosen + by;
+      if (to < 0 || to >= spec().layers.length) return;
+      remember();
+      const next = spec().layers.slice();
+      [next[chosen], next[to]] = [next[to], next[chosen]];
+      chosen = to;
+      commit({ layers: next });
+      show();
+    };
+    const add = (made) => { remember(); const next = spec().layers.slice(); next.splice(chosen + 1, 0, made); chosen++; commit({ layers: next }); show(); };
+    const file = make('input', { type: 'file', accept: 'audio/*,.wav', hidden: true });
+    file.onchange = async () => {
+      if (!file.files[0]) return;
+      try {
+        const read = await decode(file.files[0]), data = Synth.trim(DSP.mono(read.track), read.sr).slice(0, read.sr * 30);
+        remember();
+        add({ ...P.layer(file.files[0].name.replace(/\.[^.]+$/, '')), data: P.fromSound(data, read.sr) });
+        commit({ seconds: Math.max(0.1, +(data.length / read.sr).toFixed(2)), sync: false });
+        show();
+      } catch (e) { console.error(e); status(`Couldn't read ${file.files[0].name}.`); }
+    };
+    return make('div', { className: 'paintLayers' },
+      make('strong', { textContent: 'Layers' }),
+      ...rows,
+      make('div', { className: 'paintRow' },
+        button('＋', 'New layer', () => add(P.layer(`Layer ${spec().layers.length + 1}`))),
+        button('⧉', 'Duplicate', () => add({ ...current(), name: `${current().name} copy`, data: current().data.slice() })),
+        button('▲', 'Move up', () => swap(1)), button('▼', 'Move down', () => swap(-1)),
+        button('✕', 'Delete layer', () => { if (spec().layers.length < 2) return; remember(); const next = spec().layers.filter((_, n) => n !== chosen); chosen = Math.max(0, chosen - 1); commit({ layers: next }); show(); })),
+      choice('Sounds as ', l.kind, [['tone', 'Tones'], ['noise', 'Noise']], (v) => { setLayer({ kind: v }); show(); }, 'Tones are clean pitches; noise is breathy, for drums and air'),
+      choice('Blend ', l.blend, [['add', 'Add'], ['subtract', 'Subtract'], ['mask', 'Mask']], (v) => { setLayer({ blend: v }); show(); }, 'Subtract cuts into the layers below; mask keeps only what it covers'),
+      slider('Opacity ', l.opacity, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => setLayer({ opacity: v }, true)),
+      choice('Filter ', '', [['', 'Apply to this layer…'], ...P.FILTERS.map((f) => [f, f])], (v) => { if (v) { setLayer({ data: P.filter(current().data, v) }); show(); } }),
+      button('Load a sound as a layer', 'Turns a recording into paint you can edit', () => file.click()), file);
+  }
+
+  function show() {
+    if (!panel || panel.hidden) return;
+    const s = spec(), set = (key) => (v) => { brush[key] = v; };
+    const px = (v) => `${Math.round(v)}`, pct = (v) => `${Math.round(v * 100)}%`;
+    panel.querySelector('.paintHead').replaceChildren(make('strong', { textContent: 'PAINT SYNTH' }),
+      button('▶ Play', 'Space', () => (player ? stopIt() : start()), 'playPaint'),
+      choice('Plays ', s.mode, [['once', 'One shot'], ['loop', 'Looping']], (v) => commit({ mode: v })),
+      choice('Direction ', s.direction, [['forward', 'Forwards'], ['backward', 'Backwards'], ['ping-pong', 'Ping-pong']], (v) => commit({ direction: v })),
+      choice('Timed in ', s.sync ? 'beats' : 'seconds', [['seconds', 'Seconds'], ['beats', 'Beats']], (v) => { commit({ sync: v === 'beats' }); show(); }),
+      s.sync ? choice('Across ', String(s.beats), [0.25, 0.5, 1, 2, 4, 8, 16, 32].map((b) => [String(b), `${b} beat${b === 1 ? '' : 's'}`]), (v) => commit({ beats: Number(v) }))
+        : slider('One pass ', Math.log10(s.seconds), -1.3, 1.5, 0.005, (v) => `${(10 ** v).toFixed(2)} s`, (v) => commit({ seconds: +(10 ** v).toFixed(3) }), 'How long the head takes to cross the canvas'),
+      choice('Root ', String(s.root), Array.from({ length: 73 }, (_, i) => [String(24 + i), noteName2(24 + i)]), (v) => commit({ root: Number(v) }), 'The note that plays the canvas as painted'),
+      slider('Level ', s.gainDb, -24, 24, 0.5, (v) => `${v} dB`, (v) => commit({ gainDb: v })),
+      button('Undo', 'Ctrl+Z', () => step(undo, redo)), button('Redo', 'Ctrl+Y', () => step(redo, undo)),
+      button('Close', 'Esc', close));
+    if (player) panel.querySelector('.playPaint').textContent = '■ Stop';
+    const only = make('input', { type: 'checkbox', checked: alone });
+    only.onchange = () => { alone = only.checked; picture(); };
+    panel.querySelector('.paintTools').replaceChildren(
+      ...P.TOOLS.map(([id, name]) => button(name, '', () => { tool = id; show(); }, tool === id ? 'on' : '')));
+    panel.querySelector('.paintBrush').replaceChildren(
+      choice('Shape ', brush.shape, P.SHAPES.map((v) => [v, v]), (v) => { brush.shape = v; }),
+      slider('Width ', brush.width, 1, 200, 1, px, set('width'), 'Along time (wheel over the canvas resizes)'),
+      slider('Height ', brush.height, 1, 100, 1, px, set('height'), 'Up and down in pitch'),
+      slider('Hardness ', brush.hardness, 0, 1, 0.05, pct, set('hardness'), 'Soft edge to hard edge'),
+      slider('Strength ', brush.strength, 0.05, 1, 0.05, pct, set('strength'), 'How loud it paints, or how hard the tool works'),
+      ...(tool === 'harmonics' ? [slider('Harmonics ', brush.harmonics, 2, 24, 1, px, set('harmonics')), slider('Fall-off ', brush.falloff, 0, 3, 0.1, (v) => v.toFixed(1), set('falloff'))] : []),
+      make('label', {}, only, ' Show only this layer'));
+    panel.querySelector('.paintSide').replaceChildren(layerList());
+    picture();
+  }
+
+  function close() { stopIt(); panel.hidden = true; showChain(); showRoll(); }
+
+  function open(t) {
+    if (!panel) {
+      canvas = make('canvas', { width: W, height: H, className: 'paintCanvas' });
+      over = make('canvas', { className: 'paintOver' });
+      panel = make('div', { id: 'paintPanel', hidden: true }, make('div', { className: 'paintHead beatHead' }), make('div', { className: 'paintBrush' }),
+        make('div', { className: 'paintBody' }, make('div', { className: 'paintTools' }), make('div', { className: 'paintStage' }, canvas, over), make('div', { className: 'paintSide' })));
+      document.body.append(panel);
+      wire();
+      window.addEventListener('keydown', (e) => {
+        if (panel.hidden || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'range') return;
+        const key = e.key.toLowerCase();
+        if (e.key === 'Escape') close();
+        else if (e.key === ' ') { if (player) stopIt(); else start(); }
+        else if ((e.ctrlKey || e.metaKey) && key === 'z') { if (e.shiftKey) step(redo, undo); else step(undo, redo); }
+        else if ((e.ctrlKey || e.metaKey) && key === 'y') step(redo, undo);
+        else return;
+        // The song's own keys stay out of it while this screen is up.
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }, true);
+    }
+    if (track !== t) { undo = []; redo = []; chosen = 0; }
+    track = t;
+    soundOf(track);
+    panel.hidden = false;
+    show();
+    guides();
+  }
+  function device(t, pick) {
+    soundOf(t);
+    return make('section', { className: 'device' }, make('div', { className: 'title', textContent: 'Paint synth' }),
+      make('div', { className: 'body' }, make('label', {}, 'Sound ', pick), make('button', { textContent: 'Open the canvas', onclick: () => open(t) }),
+        make('small', { textContent: 'Paint a sound: time across, pitch up.' })));
+  }
+
+  $('addPaint').onclick = () => {
+    addMidiTrack();
+    const t = state.selected;
+    t.name = t.name.replace('MIDI', 'Paint');
+    t.instrument = 'Paint';
+    t.paint = P.fresh();
+    t.notes = [{ pitch: 60, start: 0, length: 4 }];
+    lanes();
+    showChain();
+    showRoll();
+    open(t);
+  };
+
+  return { device, open };
+})();

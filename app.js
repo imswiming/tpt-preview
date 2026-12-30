@@ -323,7 +323,35 @@ async function patchAhead() {
 }
 
 // Make the mix again. A playing sound is swapped for the new one when it is ready.
+// A patch effect's clocks and shapes run to the tempo, which it is told with its settings (wherever
+// in a chain it sits). Says whether any had to be told.
+function tempoToPatches() {
+  const { bpm, offset } = grid();
+  let told = false;
+  const visit = (node) => {
+    if (!node || typeof node !== 'object' || ArrayBuffer.isView(node)) return;
+    // The glitch sequencer is told the tempo, where bar one is, and the notes that choose its scenes.
+    if (node.type === 'glitch' && node.params && node.params.scenes) {
+      const from = node.params.trigger !== 'host' && state.tracks.find((t) => t.id === node.params.source);
+      const step = node.params.quantize || 0, beat = 60 / bpm;
+      const notes = !from ? [] : MidiTools.played(from).map((n) => {
+        const start = step ? Math.ceil(n.start / step - 1e-6) * step : n.start;
+        return { at: offset + start * beat, end: offset + Math.max(start, n.start + n.length) * beat, scene: n.pitch - 36 };
+      }).filter((n) => n.scene >= 0 && n.scene < 16).sort((a, b) => a.at - b.at);
+      if (node.params.bpm !== bpm || node.params.offset !== offset || JSON.stringify(node.params.notes) !== JSON.stringify(notes)) {
+        node.params = { ...node.params, bpm, offset, notes };
+        told = true;
+      }
+    }
+    if (node.type === 'patch' && node.params && node.params.patch && node.params.bpm !== bpm) { node.params = { ...node.params, bpm }; told = true; }
+    Object.values(node).forEach(visit);
+  };
+  for (const track of [...state.tracks, state.masterTrack]) visit(track.fx);
+  return told;
+}
+
 function audioChanged() {
+  tempoToPatches();
   if (typeof Replay !== 'undefined') Replay.changed();
   if (typeof feedMods === 'function') feedMods();
   if (typeof ModRack !== 'undefined') { if (!pointerHeld) ModRack.refresh(); ModRack.compile(); }
@@ -1453,7 +1481,7 @@ function gridChanged() {
   if (!state.tracks.length) return;
   tempoMoved();
   followTempo();
-  if ($('quantize').checked || state.tracks.some((t) => t.midi)) audioChanged();
+  if (tempoToPatches() || $('quantize').checked || state.tracks.some((t) => t.midi)) audioChanged();
   draw();
 }
 for (const id of ['bpm', 'beatOffset', 'qStrength']) {

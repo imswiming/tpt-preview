@@ -214,6 +214,137 @@
   .patchModule .params select { width: 100%; font-size: 11px; }
   .patchModule .params output { color: var(--accent); }
   .patchModule .life { display: flex; flex-direction: column; align-items: center; gap: 4px; padding-bottom: 6px; }
+  .patchModule.shape, .patchModule.fx_graph { width: 340px; }
+  .patchModule .drawn { display: flex; flex-direction: column; align-items: center; gap: 4px; padding-bottom: 6px; }
+  .patchModule .drawn canvas { cursor: crosshair; touch-action: none; }
+  .patchModule .drawn .curveZoom button, .patchModule .drawn .curveZoom select { font-size: 11px; }
+  .patchModule .drawn small { color: #98a0ab; padding: 0 6px; }
+  #beatPanel { position: fixed; inset: 0; z-index: 60; background: #13272b; color: #e8f1f2; overflow: auto; padding: 10px 14px; font-size: 12px; }
+  #beatPanel[hidden] { display: none; }
+  #beatPanel button.on, #beatPanel .seg button.on { background: #ffb454; color: #1b1206; }
+  .beatHead, .beatBar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .beatHead strong { letter-spacing: 3px; color: #ffb454; margin-right: 8px; }
+  .beatHead label, .beatBar label { display: flex; align-items: center; gap: 4px; margin: 0; }
+  .beatChannels { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; margin-bottom: 6px; }
+  .beatCh { display: flex; gap: 2px; }
+  .beatCh .name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
+  .beatCh .name b { color: #6fd3c1; margin-right: 6px; }
+  .beatCh.on .name { outline: 2px solid #ffb454; }
+  .beatCh .muted { background: #e0556a; color: #fff; }
+  .beatWave { width: 100%; height: 70px; background: #0c1b1e; border-radius: 6px; }
+  .beatKnobs { display: grid; grid-template-columns: 1.2fr 1.2fr 1.2fr .8fr; gap: 8px; margin: 8px 0; }
+  .beatKnobs section { background: #1b353a; border-radius: 6px; padding: 4px 8px 8px; display: flex; flex-wrap: wrap; gap: 6px 10px; align-content: flex-start; }
+  .beatKnobs h4 { width: 100%; margin: 2px 0; color: #6fd3c1; letter-spacing: 1px; text-transform: uppercase; font-size: 11px; }
+  .beatKnobs label { display: flex; flex-direction: column; align-items: center; margin: 0; min-width: 62px; }
+  .beatKnobs .choice { width: 100%; display: flex; gap: 6px; align-items: center; }
+  .beatKnobs .choice > span { min-width: 70px; color: #a9c3c7; }
+  #beatPanel .seg { display: flex; flex-wrap: wrap; gap: 2px; }
+  #beatPanel .seg button { padding: 1px 7px; font-size: 11px; }
+  #beatPanel .letters button.used { box-shadow: inset 0 -3px #6fd3c1; }
+  .beatRow { display: grid; grid-template-columns: 130px repeat(16, 1fr); gap: 3px; margin-bottom: 3px; align-items: center; }
+  .beatRow span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #a9c3c7; }
+  .beatRow button { height: 20px; padding: 0; border-radius: 10px; background: #254247; }
+  .beatRow button.beat { background: #32565c; }
+  #beatPanel .beatRow button.on { background: #ffb454; }
+  .beatRow.a button, .beatRow.f button { height: 11px; }
+  #beatPanel .beatRow.a button.on { background: #ff6f91; }
+  #beatPanel .beatRow.f button.on { background: #6fd3c1; }
+  .beatRow button.past { opacity: .25; }
+  .beatRow button.now { outline: 2px solid #fff; }
+  .beatLine.on { background: #1b353a; border-radius: 6px; padding: 3px 0 1px; }
+  /* Shatterbox */
+  #shatterPanel { position: fixed; inset: 0; z-index: 60; background: #16181d; overflow: auto; padding: 8px 12px; font-size: 12px; color: #cfd6e2; }
+  #shatterPanel[hidden] { display: none; }
+  #shatterPanel header { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 6px; padding: 0; background: none; border: 0; }
+  #shatterPanel header strong { letter-spacing: 3px; color: #7dd35f; margin-right: 10px; }
+  #shatterPanel .grow { flex: 1; }
+  #shatterPanel label { display: flex; align-items: center; gap: 4px; margin: 0; }
+  #shatterPanel button.on { background: #1f5d8f; border-color: #4db4ff; color: #fff; }
+  #shatterPanel .shatterSeed { width: 92px; }
+  .shatterBar { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 6px; }
+  .shatterGroup h4 { margin: 0 0 3px; font-size: 11px; letter-spacing: 1px; text-transform: uppercase; color: #8b95a5; }
+  .shatterRow { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+  .shatterSeq { display: grid; grid-template-columns: 190px 1fr; gap: 4px; }
+  .shatterLane { display: flex; gap: 2px; height: 24px; }
+  .shatterLane button { padding: 0 6px; height: 22px; line-height: 20px; }
+  .shatterLane .shatterName { flex: 1; text-align: left; color: #fff; border: 0; }
+  #shatterPanel .shatterSeq canvas { width: 100%; display: block; cursor: pointer; touch-action: none; }
+  .shatterTabs { display: flex; flex-wrap: wrap; gap: 2px; margin-top: 8px; }
+  #shatterPanel .shatterTabs button { flex: 1; border-top: 3px solid; border-radius: 4px 4px 0 0; }
+  .shatterKnobs { display: flex; gap: 12px; background: #23272f; border-radius: 0 0 8px 8px; padding: 10px; }
+  .shatterKnobs > .shatterRow { flex: 1; gap: 14px; align-items: flex-start; }
+  #shatterPanel .shatterKnob { flex-direction: column; min-width: 62px; text-align: center; }
+  .shatterEdit { display: flex; flex-direction: column; gap: 3px; }
+  /* Grain cloud */
+  #cloudPanel { position: fixed; inset: 0; z-index: 60; background: #111318; overflow: auto; padding: 8px 12px; font-size: 12px; color: #cfd6e2; }
+  #cloudPanel[hidden] { display: none; }
+  #cloudPanel header { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 6px; padding: 0; background: none; border: 0; }
+  #cloudPanel header strong { letter-spacing: 3px; color: #4db4ff; margin-right: 10px; }
+  #cloudPanel .grow { flex: 1; }
+  #cloudPanel label { display: flex; align-items: center; gap: 4px; margin: 0; }
+  #cloudPanel button.on, .cloudPopup button.on { background: #1f5d8f; border-color: #4db4ff; color: #fff; }
+  .cloudTabs { display: flex; gap: 2px; border-bottom: 1px solid #2b313c; margin: 4px 0; }
+  .cloudUpper { min-height: 236px; }
+  .cloudStage { position: relative; height: 196px; background: #090a0d; border-radius: 6px; }
+  .cloudStage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .cloudOver { cursor: crosshair; touch-action: none; }
+  .cloudBar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
+  .cloudName { min-width: 180px; background: #1b1f27; border-radius: 4px; padding: 3px 8px; }
+  .cloudColumns { display: flex; flex-wrap: wrap; gap: 8px; }
+  .cloudColumns > * { flex: 1 1 auto; }
+  .cloudBox { background: #1a1d24; border-radius: 8px; padding: 4px 10px 8px; margin-bottom: 8px; }
+  .cloudBox h4 { margin: 2px 0 4px; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #8b95a5; display: flex; gap: 8px; align-items: center; }
+  .cloudBox.off > .cloudRow { opacity: .45; }
+  .cloudRow { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .cloudControl { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 52px; }
+  .cloudPair { display: flex; align-items: flex-end; }
+  .cloudKnob { display: flex; flex-direction: column; align-items: center; cursor: ns-resize; user-select: none; touch-action: none; }
+  .cloudKnob svg { width: 48px; height: 48px; }
+  .cloudKnob.small svg { width: 34px; height: 34px; }
+  .cloudKnob path { fill: none; stroke-width: 3.5; stroke-linecap: round; }
+  .cloudKnob .track { stroke: #2d333f; }
+  .cloudKnob .value { stroke: #4db4ff; }
+  .cloudKnob .mod { stroke: #ff9d2e; stroke-width: 2; }
+  .cloudKnob circle { fill: #252a34; }
+  .cloudKnob line { stroke: #fff; stroke-width: 2.5; stroke-linecap: round; }
+  .cloudKnob output { font-size: 10px; color: #8b95a5; }
+  .cloudPic { background: #090a0d; border-radius: 5px; cursor: ns-resize; touch-action: none; max-width: 100%; }
+  .cloudFaders { display: flex; gap: 6px; }
+  #cloudPanel .cloudFaders input.knobbed { display: block; position: static; opacity: 1; writing-mode: vertical-lr; direction: rtl; width: 20px; height: 62px; margin: 0; padding: 0; }
+  .cloudPopup input[type=range].knobbed { display: inline-block; position: static; opacity: 1; width: auto; }
+  #cloudPanel input[type=text] { width: 70px; }
+  .cloudRouting { display: flex; gap: 4px; justify-content: center; margin-bottom: 8px; }
+  .cloudPopup { position: fixed; z-index: 70; width: 270px; background: #232c38; border: 1px solid #4db4ff; border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .cloudRoute { display: grid; grid-template-columns: 74px 1fr 30px 24px; gap: 4px; align-items: center; }
+  .cloudKeys { display: grid; grid-template-columns: repeat(14, 1fr); gap: 2px; }
+  .cloudKeys button { padding: 6px 0; font-size: 10px; }
+  #resynthPanel { position: fixed; inset: 0; z-index: 60; background: #14161c; overflow: auto; padding: 10px 14px; font-size: 12px; }
+  #resynthPanel[hidden] { display: none; }
+  #resynthPanel .beatHead strong { color: #7fd6ff; }
+  #resynthPanel label { display: flex; align-items: center; gap: 4px; margin: 0; }
+  #resynthPanel .sweep { background: #232c38; border-radius: 6px; padding: 6px 10px; }
+  .lane2 { display: grid; grid-template-columns: 130px 56px 90px 1fr 26px; gap: 8px; align-items: center; margin-bottom: 3px; }
+  .lane2 .laneDraw { width: 100%; height: 44px; cursor: crosshair; touch-action: none; border-radius: 4px; }
+  .natural { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+  #paintPanel { position: fixed; inset: 0; z-index: 60; background: #14161c; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; font-size: 12px; }
+  #paintPanel[hidden] { display: none; }
+  #paintPanel label { display: flex; align-items: center; gap: 4px; margin: 0; }
+  #paintPanel .paintHead { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0; }
+  #paintPanel .paintHead strong { color: #ff9c6b; }
+  #paintPanel .paintBrush { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; background: #232c38; border-radius: 6px; padding: 5px 10px; }
+  .paintBody { flex: 1; display: flex; gap: 8px; min-height: 0; }
+  .paintTools { display: flex; flex-direction: column; gap: 3px; width: 112px; overflow: auto; }
+  .paintTools button.on { background: #ff9c6b; color: #14161c; }
+  .paintStage { flex: 1; position: relative; min-width: 0; }
+  .paintStage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .paintStage .paintCanvas { image-rendering: auto; }
+  .paintStage .paintOver { cursor: crosshair; touch-action: none; }
+  .paintSide { width: 230px; overflow: auto; }
+  .paintLayers { display: flex; flex-direction: column; gap: 5px; }
+  .paintLayer { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 4px; background: #1d2129; cursor: pointer; }
+  .paintLayer.on { background: #34404f; outline: 1px solid #ff9c6b; }
+  .paintLayer small { margin-left: auto; color: #8a94a6; }
+  .paintRow { display: flex; gap: 3px; }
   .patchModule .lifeGrid { width: 160px; height: 160px; cursor: crosshair; touch-action: none; }
   .autoRow .what b button { padding: 0 4px; font-size: 10px; }
   .autoRow canvas { height: 70px; background: #101317; cursor: crosshair; touch-action: none; }
@@ -240,10 +371,6 @@
   .device .pads .pad.empty { opacity: .45; border-style: dashed; }
   .device .pads .pad.hit { background: var(--accent); color: #000; }
   .sampleWave.stages { height: 90px; cursor: crosshair; }
-  .device.sampler.granular { width: 760px; max-width: none; }
-  .device.granular > .body { grid-template-columns: 1fr 1fr 1fr; }
-  .device .sampleWave.grains { cursor: crosshair; }
-  .device.granular label.check { grid-column: auto; }
   .sampleWave { height: 56px; touch-action: none; cursor: ew-resize; border-radius: 3px; }
   #rollPanel[hidden] { display: none; }
   /* Panels: borders resize, titles move. */
@@ -346,8 +473,12 @@
   <button id="addSampler">Add sampler</button>
   <button id="addSpectral" title="An instrument that rebuilds a recording from its spectrum, so you can move through it">Add spectral</button>
   <button id="addSlices" title="An instrument that plays chosen slices of a recording one after another">Add slice sequencer</button>
+  <button id="addBeat" title="A drum machine: eight synthesised drums, a pattern sequencer and presets">Add drum machine</button>
+  <button id="addResynth" title="Takes a recording apart and rebuilds it as a synth you can change">Add sample to synth</button>
+  <button id="addPaint" title="Paint a sound on a spectrogram, with layers and brushes">Add paint synth</button>
   <button id="addPatch" title="A modular synth: wire oscillators, envelopes, filters and more">Add patch synth</button>
   <button id="addGranular" title="An instrument that plays short overlapping pieces of a recording">Add granular</button>
+  <button id="addShatter" title="A glitch effect worked from a step sequencer, added to the selected track (or the master)">Add glitch</button>
   <button id="exportMix">Export mix</button>
   <button id="exportTracks" class="only-multi">Export each track</button>
   <button id="forget" title="Forget the saved session and start empty">Start fresh</button>
@@ -452,6 +583,8 @@
     <label>Grid <select id="rollGrid"><option value="1">1 beat</option><option value="0.5">1/8</option><option value="0.25" selected>1/16</option><option value="0.125">1/32</option><option value="0">off</option></select></label>
     <label title="The selected notes slide to their pitch from the note before them, over this long (0 is off)">Glide <input id="rollGlide" type="number" min="0" max="3000" step="10" value="0" style="width:64px"> ms</label>
     <button id="rollFollow" title="Marks the selected notes as the ones a flanger set to 'only marked notes' follows">Flanger: mark / unmark</button>
+    <button id="rollSpectral" title="Break the selected note's sound into the notes it holds (blue). The orange note moves them all; each can be moved on its own" hidden>Convert to notes</button>
+    <button id="rollPlain" title="Take the blue notes away and play the sample again" hidden>Back to sample</button>
     <button id="rollClear">Clear notes</button>
     <small>Double-click to add a note. Drag an empty spot to select, click it to move the playback bar. Drag notes to move them, or a right end to lengthen. Double-click, right-click or Delete removes.</small>
   </div>
@@ -705,10 +838,14 @@
 <script src="demo.js"></script>
 <script src="synth.js"></script>
 <script src="spectral.js"></script>
-<script src="granular.js"></script>
+<script src="cloud.js"></script>
+<script src="shatter.js"></script>
 <script src="notes.js"></script>
 <script src="drumsynth.js"></script>
 <script src="modular.js"></script>
+<script src="beatsynth.js"></script>
+<script src="resynth.js"></script>
+<script src="paint.js"></script>
 <script src="midi.js"></script>
 <script src="instruments.js"></script>
 <script src="frame.js"></script>
@@ -721,7 +858,8 @@
 <script src="map.js"></script>
 <script src="clips.js"></script>
 <script src="spectralui.js"></script>
-<script src="granularui.js"></script>
+<script src="cloudui.js"></script>
+<script src="shatterui.js"></script>
 <script src="keyboardui.js"></script>
 <script src="curveview.js"></script>
 <script src="padmix.js"></script>
@@ -735,6 +873,10 @@
 <script src="rhythm.js"></script>
 <script src="sliceui.js"></script>
 <script src="patchui.js"></script>
+<script src="bluenotes.js"></script>
+<script src="beatui.js"></script>
+<script src="resynthui.js"></script>
+<script src="paintui.js"></script>
 <script src="examples.js"></script>
 <script src="layout.js"></script>
 <script src="knobs.js"></script>

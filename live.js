@@ -805,6 +805,14 @@
       },
 
       // Echo and room: the same code as the export, worked through a block at a time.
+      glitch(pull) {
+        const stream = (root.Shatter || require('./shatter.js')).stream(sr), made = scratch();
+        let now = null;
+        return {
+          set(p) { now = p; },
+          pull(n) { const block = pull(n); return stream.process(now, block[0], block[1], made(n)); },
+        };
+      },
       flanger: (pull) => streamed(DSP.flangerStream(sr), ['hiPassHz'])(pull),
       resonator: (pull) => streamed(DSP.resonatorStream(sr), [])(pull),
       body: (pull) => streamed(DSP.bodyStream(sr), [])(pull),
@@ -1297,8 +1305,9 @@
       // One block of the stage, with the settings for its middle.
       const piece = (n) => {
         const middle = !base.bands && fine() ? pos + n : pos + n / 2; // (the end, as the export: see there)
-        stage.set(base.bands ? { ...base, bands: base.bands.map((b) => (b.mods ? { ...b, ...DSP.modValues(b.mods, middle, sr, b) } : b)) }
-          : drivenAt(base, middle), moved);
+        const set = base.bands ? { ...base, bands: base.bands.map((b) => (b.mods ? { ...b, ...DSP.modValues(b.mods, middle, sr, b) } : b)) }
+          : drivenAt(base, middle);
+        stage.set(base.type === 'patch' || base.type === 'glitch' ? { ...set, time: pos / sr } : set, moved);
         moved = false;
         pos += n;
         if (loop && pos >= loop[1]) pos = loop[0] + ((pos - loop[0]) % (loop[1] - loop[0]));
@@ -1314,6 +1323,8 @@
         },
         pull(n) {
           if (!follows()) {
+            // A patch is told where in the song it is (it may be listening to another track).
+            if (base.type === 'patch' || base.type === 'glitch') stage.set({ ...base, time: pos / sr });
             pos += n;
             if (loop && pos >= loop[1]) pos = loop[0] + ((pos - loop[0]) % (loop[1] - loop[0]));
             return stage.pull(n);
@@ -1573,7 +1584,7 @@
   async function load(context, DSP) {
     try {
       // The instruments go with it: each module's own source, the ones it leans on first.
-      const modules = [DSP, root.Modular, root.Synth, root.Granular, root.Spectral, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source);
+      const modules = [DSP, root.Modular, root.Synth, root.Shatter, root.Cloud, root.Spectral, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source);
       const code = `${modules.map((m) => `(${m.source})(globalThis);`).join('\n')}\n(${liveModule})(globalThis);`;
       // A blob address is refused to a page opened from a file; a data address isn't.
       for (const address of [() => URL.createObjectURL(new Blob([code], { type: 'text/javascript' })),
@@ -1593,7 +1604,7 @@
   }
 
   // Everything a worker needs to play tracks as the audio thread does.
-  const workerSource = () => [root.DSP, root.Modular, root.Synth, root.Granular, root.Spectral, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source)
+  const workerSource = () => [root.DSP, root.Modular, root.Synth, root.Shatter, root.Cloud, root.Spectral, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source)
     .map((m) => `(${m.source})(globalThis);`).join('\n') + `\n(${liveModule})(globalThis);`;
 
   // A worker that records tracks in the background (see Tape.renderer). It needs no shared memory,

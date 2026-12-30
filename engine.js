@@ -143,6 +143,13 @@
       live: () => [],
       apply: (DSP, t) => t,
     },
+    glitch: {
+      name: 'Shatterbox (glitch sequencer)', controls: [['mix', 'Mix', 0, 1, 0.01, 1, ''], ['pan', 'Pan', -1, 1, 0.01, 0, ''], ['volume', 'Volume', 0, 2, 0.01, 1, '']],
+      params: () => (root.Shatter || require('./shatter.js')).fresh(),
+      stream: (DSP, sr) => { const s = (root.Shatter || require('./shatter.js')).stream(sr); return { process: (p, l, r) => s.process(p, l, r) }; },
+      live: (p) => ({ type: 'glitch', ...p }),
+      apply: (DSP, t, sr, p) => (root.Shatter || require('./shatter.js')).apply(t, sr, p),
+    },
     flanger: {
       name: 'Flanger', controls: [['hiPassHz', 'Hi pass', 20, 2000, 5, 100, ' Hz'], ['mix', 'Dry/wet', 0, 1, 0.01, 0.5, ''], ['delayMs', 'Delay time', 0.1, 20, 0.05, 2.5, ' ms'],
         ['feedback', 'Feedback', 0, 0.95, 0.01, 0.6, ''], ['lfoAmount', 'LFO amount', 0, 1, 0.01, 1, ''], ['shape', 'LFO shape', 0, 5, 1, 0, ''],
@@ -511,7 +518,9 @@
       .reduce((ms, w) => ms + rounds(w) * (w.delayMs || 0), 0);
     // Resonators ring for their decay after it.
     const rung = inside(on).reduce((s, f) => s + (f.type === 'resonator' || f.type === 'body' ? f.params.decay || 0 : 0), 0);
-    end += Math.round((2 + rung + ringing / 1000) * sr);
+    // (A glitch sequencer's echoes go on too.)
+    const echoed = inside(on).some((f) => f.type === 'glitch') ? 6 : 0;
+    end += Math.round((2 + rung + echoed + ringing / 1000) * sr);
     return end > 0.8 * total ? total : end;
   }
   function applyChain(DSP, track, sr, chain, onsets) {
@@ -837,7 +846,7 @@
     let n = 0, worker = null, local = null;
     const inPage = () => (local = local || createEngine(DSP));
     try {
-      const code = `(${DSP.source})(self);\n${root.Modular ? `(${root.Modular.source})(self);\n` : ''}${root.VST ? `(${root.VST.source})(self);\n` : ''}(${engineModule})(self);`;
+      const code = `(${DSP.source})(self);\n${root.Modular ? `(${root.Modular.source})(self);\n` : ''}${root.VST ? `(${root.VST.source})(self);\n` : ''}${root.Shatter ? `(${root.Shatter.source})(self);\n` : ''}(${engineModule})(self);`;
       worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
       const got = new Map();
       worker.onmessage = ({ data }) => {
