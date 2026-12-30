@@ -74,6 +74,7 @@ function instrumentDevice(track) {
   if (track.instrument === 'Note edit') return noteEditDevice(track);
   if (track.instrument === 'Drum synth') return DrumUI.device(track, pick);
   if (track.instrument === 'Slice sequencer') return SliceUI.device(track, pick);
+  if (track.instrument === 'Patch synth') return PatchUI.device(track, pick);
   return withModulators(track, make('section', { className: `device${sampler || spectral ? ' sampler' : granular ? ' sampler granular' : ''}` },
     make('div', { className: 'title', textContent: sampler ? 'Sampler' : spectral ? 'Spectral instrument' : granular ? 'Granular synth' : 'Instrument' }),
     make('div', { className: 'body' }, make('label', {}, 'Sound ', pick), ...(sampler ? samplerControls(track) : spectral ? spectralControls(track) : granular ? granularControls(track) : [
@@ -474,6 +475,7 @@ function effectDevice(track, fx, index) {
   if (fx.type === 'transient') body.prepend(pitchEnvelope(fx));
   if (fx.type === 'duck') duckControls(body, track, fx);
   if (fx.type === 'vst') vstControls(body, fx);
+  if (fx.type === 'patch') PatchUI.effectControls(body, track, fx);
   if (fx.type === 'fshift') typedControls(body, fx);
   const modules = modPanel(track, fx);
   if (modules) body.append(modules);
@@ -1056,7 +1058,8 @@ function midiLength(track) {
 
 // What the instrument plays from, if it plays a recording.
 const soundOf = (track) => (track.instrument === 'Granular' ? (track.granular = track.granular || Granular.fresh())
-  : track.instrument === 'Spectral' ? track.spectral : track.instrument === 'Slice sequencer' ? track.sequence : track.sample);
+  : track.instrument === 'Spectral' ? track.spectral : track.instrument === 'Slice sequencer' ? track.sequence
+    : track.instrument === 'Patch synth' ? (track.patch = track.patch || Modular.PRESETS.synth['Simple saw']()) : track.sample);
 
 const setAudio = (track, audio) => {
   track.audio = audio;

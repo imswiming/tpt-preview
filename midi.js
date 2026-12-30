@@ -7,13 +7,14 @@
   const Granular = () => root.Granular || require('./granular.js');
   const DrumSynth = () => root.DrumSynth || require('./drumsynth.js');
   const Dsp = () => root.DSP || require('./dsp.js');
+  const Modular = () => root.Modular || require('./modular.js');
 
   const DRUMS = [ // bottom row first
     { pitch: 36, name: 'Kick' }, { pitch: 38, name: 'Snare' }, { pitch: 39, name: 'Clap' },
     { pitch: 42, name: 'Closed hat' }, { pitch: 46, name: 'Open hat' }, { pitch: 49, name: 'Cymbal' },
   ];
   const WAVES = ['Sine', 'Triangle', 'Saw', 'Square'];
-  const instruments = () => ['Drum kit', 'Drum synth', 'Sampler', 'Slice sequencer', 'Spectral', 'Granular', ...WAVES, ...Object.keys(Synth().PRESETS)];
+  const instruments = () => ['Drum kit', 'Drum synth', 'Sampler', 'Slice sequencer', 'Patch synth', 'Spectral', 'Granular', ...WAVES, ...Object.keys(Synth().PRESETS)];
   const hzOf = (pitch) => 440 * 2 ** ((pitch - 69) / 12);
 
   // The same "random" numbers every time, so a render never changes by itself.
@@ -651,8 +652,10 @@
     return out.right ? [out, out.right] : [out];
   }
 
+  const twoSided = (instrument, sample) => !!sample && ((instrument === 'Sampler' && hasPan(sample)) || (instrument === 'Patch synth' && Modular().stereo(sample)));
+
   // Which instruments can be played a note at a time, as live voices.
-  const playable = (instrument) => ['Sampler', 'Slice sequencer', 'Spectral', 'Granular', 'Drum kit', 'Drum synth'].includes(instrument) || WAVES.includes(instrument) || !!Synth().PRESETS[instrument];
+  const playable = (instrument) => ['Sampler', 'Slice sequencer', 'Patch synth', 'Spectral', 'Granular', 'Drum kit', 'Drum synth'].includes(instrument) || WAVES.includes(instrument) || !!Synth().PRESETS[instrument];
 
   // The voice of one note, or null when it makes no sound. `c` is what all the notes share.
   function voiceOfNote(c, n) {
@@ -684,6 +687,7 @@
     };
     if (instrument === 'Sampler') return sample ? samplerVoice(c, at, held, n.pitch, settings(sample, [['attack', 0.002], ['release', 0.05]]), bend(glideOf(c.notes, n))) : null;
     if (instrument === 'Slice sequencer') return sample ? sequenceVoice(c, at, held, n.pitch, sample) : null;
+    if (instrument === 'Patch synth') return Modular().voice(sample, c, at, held, n);
     if (instrument === 'Spectral') {
       if (!sample || !sample.model) return null;
       const set = settings(sample, [['position', 0], ['speed', 1], ['blur', 0], ['tilt', 0], ['attack', 0.005], ['release', 0.08]]);
@@ -716,7 +720,7 @@
     const voices = grains ? Granular().voices(notes, sound, sr, bpm, offset, length, linksOf(drive))
       : notes.map((n) => voiceOfNote(c, n)).filter((v) => v && v.from < v.to);
     return {
-      stereo: grains ? sound.stereo > 0 || !!(drive && drive.some((l) => l.key === 'stereo')) : instrument === 'Sampler' && !!sample && hasPan(sample),
+      stereo: grains ? sound.stereo > 0 || !!(drive && drive.some((l) => l.key === 'stereo')) : twoSided(instrument, sample),
       mix(L, R, from, n) {
         for (const v of voices) {
           const a = Math.max(from, v.from), b = Math.min(from + n, v.to);
@@ -737,7 +741,7 @@
   // The same a note at a time, for the page to do in slices: yields between notes.
   function* rendering(notes, instrument, sr, bpm, offsetS, length, sample, drive) {
     const out = new Float32Array(length), beat = (60 / bpm) * sr;
-    if (instrument === 'Sampler' && sample && hasPan(sample)) out.right = new Float32Array(length);
+    if (twoSided(instrument, sample)) out.right = new Float32Array(length);
     // What the recording held that is not a note (breath, noise, the hits) stays where it was.
     if (instrument === 'Note edit' && sample && sample.residual && sample.keepResidual !== false) {
       const from = Math.round(offsetS * sr + (sample.residualAt || 0) * beat), g = 10 ** ((sample.residualDb || 0) / 20);

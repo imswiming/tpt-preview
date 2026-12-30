@@ -242,6 +242,17 @@
         return t.length > 1 ? out : [out[0]];
       },
     },
+    patch: {
+      name: 'Patch effect', controls: [['m1', 'Macro 1', 0, 1, 0.01, 0, ''], ['m2', 'Macro 2', 0, 1, 0.01, 0, ''], ['m3', 'Macro 3', 0, 1, 0.01, 0, ''], ['m4', 'Macro 4', 0, 1, 0.01, 0, ''],
+        ['mix', 'Mix', 0, 1, 0.01, 1, '']],
+      params: () => ({ m1: 0, m2: 0, m3: 0, m4: 0, mix: 1, patch: (root.Modular || require('./modular.js')).PRESETS.effect['Envelope filter']() }),
+      stream: (DSP, sr) => { const s = (root.Modular || require('./modular.js')).stream(sr); return { process: (p, l, r) => s.process(p, l, r) }; },
+      live: (p) => ({ type: 'patch', ...p }),
+      apply: (DSP, t, sr, p) => {
+        const out = (root.Modular || require('./modular.js')).stream(sr).process(p, t[0], t[1] || t[0]);
+        return t.length > 1 || (root.Modular || require('./modular.js')).stereo(p.patch) ? out : [out[0]];
+      },
+    },
     clipper: {
       name: 'Clipper', controls: [['thresholdDb', 'Threshold', -36, 0, 0.1, -6, ' dB'], ['softness', 'Softness', 0, 1, 0.01, 0, ''],
         ['makeup', 'Make-up gain', 0, 1, 1, 0, ''], ['outDb', 'Output', -24, 12, 0.5, 0, ' dB']],
@@ -826,7 +837,7 @@
     let n = 0, worker = null, local = null;
     const inPage = () => (local = local || createEngine(DSP));
     try {
-      const code = `(${DSP.source})(self);\n${root.VST ? `(${root.VST.source})(self);\n` : ''}(${engineModule})(self);`;
+      const code = `(${DSP.source})(self);\n${root.Modular ? `(${root.Modular.source})(self);\n` : ''}${root.VST ? `(${root.VST.source})(self);\n` : ''}(${engineModule})(self);`;
       worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
       const got = new Map();
       worker.onmessage = ({ data }) => {

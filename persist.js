@@ -76,7 +76,7 @@
   function plain(value, path = new Set(), depth = 0) {
     if (value === null || typeof value !== 'object') return typeof value === 'function' ? undefined : value;
     if (ArrayBuffer.isView(value)) return value;
-    if (path.has(value) || depth > 10 || (typeof Node !== 'undefined' && value instanceof Node)) return undefined;
+    if (path.has(value) || depth > 16 || (typeof Node !== 'undefined' && value instanceof Node)) return undefined;
     path.add(value);
     let out;
     if (Array.isArray(value)) out = value.map((v) => { const p = plain(v, path, depth + 1); return p === undefined ? null : p; });

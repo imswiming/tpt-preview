@@ -190,6 +190,29 @@
   .autoRow .what { padding: 4px 8px; font-size: 11px; display: flex; flex-direction: column; gap: 3px; background: #1b1e24; }
   .autoRow .what b { font-weight: 600; }
   .autoRow .what .readout { color: var(--accent); font-variant-numeric: tabular-nums; }
+  #patchPanel { position: fixed; inset: 0; z-index: 60; background: #15171b; display: flex; flex-direction: column; }
+  #patchPanel[hidden] { display: none; }
+  #patchPanel > .strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; background: #1f232a; border-bottom: 1px solid #0b0d10; }
+  #patchPanel > .strip select { width: auto; }
+  #patchScroll { flex: 1; overflow: auto; position: relative; }
+  #patchWorld { position: relative; width: 2400px; height: 1400px; background-image: linear-gradient(#1d2026 1px, transparent 1px), linear-gradient(90deg, #1d2026 1px, transparent 1px); background-size: 20px 20px; }
+  #patchCables { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
+  #patchCables path { fill: none; stroke-width: 2.5; opacity: 0.85; pointer-events: stroke; cursor: pointer; }
+  #patchCables path:hover { stroke-width: 5; opacity: 1; }
+  #patchCables path.loose { pointer-events: none; stroke-dasharray: 5 4; }
+  .patchModule { position: absolute; width: 184px; background: #2a2e36; border: 1px solid #0b0d10; border-top: 3px solid var(--hue); border-radius: 5px; font-size: 11px; z-index: 1; box-shadow: 0 3px 10px #0007; }
+  .patchModule .name { display: flex; justify-content: space-between; padding: 2px 6px; font-weight: 600; color: var(--hue); cursor: move; user-select: none; touch-action: none; }
+  .patchModule .name button { padding: 0 5px; font-size: 10px; }
+  .patchModule .ports { display: flex; justify-content: space-between; padding: 2px 0; }
+  .patchModule .ports div { display: flex; flex-direction: column; gap: 3px; }
+  .patchModule .port { display: flex; align-items: center; gap: 4px; cursor: crosshair; user-select: none; touch-action: none; }
+  .patchModule .ports div:last-child .port { flex-direction: row-reverse; }
+  .patchModule .port i { width: 11px; height: 11px; border-radius: 50%; background: #111; border: 2px solid var(--hue); margin: 0 -4px; }
+  .patchModule .port.pick i { background: #fff; }
+  .patchModule .params { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 4px; padding: 3px 5px 5px; }
+  .patchModule .params label { display: flex; flex-direction: column; align-items: center; gap: 1px; text-align: center; margin: 0; }
+  .patchModule .params select { width: 100%; font-size: 11px; }
+  .patchModule .params output { color: var(--accent); }
   .autoRow .what b button { padding: 0 4px; font-size: 10px; }
   .autoRow canvas { height: 70px; background: #101317; cursor: crosshair; touch-action: none; }
   #dock:not(.devices) > .device { display: none; }
@@ -321,6 +344,7 @@
   <button id="addSampler">Add sampler</button>
   <button id="addSpectral" title="An instrument that rebuilds a recording from its spectrum, so you can move through it">Add spectral</button>
   <button id="addSlices" title="An instrument that plays chosen slices of a recording one after another">Add slice sequencer</button>
+  <button id="addPatch" title="A modular synth: wire oscillators, envelopes, filters and more">Add patch synth</button>
   <button id="addGranular" title="An instrument that plays short overlapping pieces of a recording">Add granular</button>
   <button id="exportMix">Export mix</button>
   <button id="exportTracks" class="only-multi">Export each track</button>
@@ -674,6 +698,7 @@
 <script src="granular.js"></script>
 <script src="notes.js"></script>
 <script src="drumsynth.js"></script>
+<script src="modular.js"></script>
 <script src="midi.js"></script>
 <script src="instruments.js"></script>
 <script src="frame.js"></script>
@@ -699,6 +724,7 @@
 <script src="miditools.js"></script>
 <script src="rhythm.js"></script>
 <script src="sliceui.js"></script>
+<script src="patchui.js"></script>
 <script src="examples.js"></script>
 <script src="layout.js"></script>
 <script src="knobs.js"></script>
