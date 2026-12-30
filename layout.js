@@ -149,3 +149,14 @@ $('editor').addEventListener('pointerdown', (down) => {
 
 applySizes();
 applyOrder();
+
+// The whole screen for the app, and back (Esc also leaves).
+(() => {
+  const button = make('button', { id: 'fullScreen', textContent: 'Full screen', title: 'Fill the whole screen; press again, or Esc, to leave' });
+  button.onclick = () => {
+    const done = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+    if (done) done.catch(() => status('This browser would not go full screen.'));
+  };
+  document.addEventListener('fullscreenchange', () => { button.textContent = document.fullscreenElement ? 'Exit full screen' : 'Full screen'; });
+  $('status').before(button);
+})();

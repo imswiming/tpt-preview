@@ -13,7 +13,7 @@
     { pitch: 42, name: 'Closed hat' }, { pitch: 46, name: 'Open hat' }, { pitch: 49, name: 'Cymbal' },
   ];
   const WAVES = ['Sine', 'Triangle', 'Saw', 'Square'];
-  const instruments = () => ['Drum kit', 'Drum synth', 'Sampler', 'Spectral', 'Granular', ...WAVES, ...Object.keys(Synth().PRESETS)];
+  const instruments = () => ['Drum kit', 'Drum synth', 'Sampler', 'Slice sequencer', 'Spectral', 'Granular', ...WAVES, ...Object.keys(Synth().PRESETS)];
   const hzOf = (pitch) => 440 * 2 ** ((pitch - 69) / 12);
 
   // The same "random" numbers every time, so a render never changes by itself.
@@ -276,6 +276,39 @@
       at, from: at, to: Math.min(c.length, at + hit.length),
       run(out, R, origin, a, b) {
         for (let i = a, j = at + a - origin; i < b; i++, j++) out[j] += hit[i] * gain;
+      },
+    };
+  }
+
+  // The slice sequencer: the chosen places of one recording, played one after another for as long as
+  // the note lasts. Each plays for its own length; `shiftMs` moves every place along the recording
+  // together (round from the end to the start). Keys away from `root` read faster or slower, the
+  // lengths staying as set.
+  function sequenceVoice(c, at, held, pitch, sample) {
+    const { data, picks = [], shiftMs = 0, fadeMs = 3, root = 60, gainDb = 0, once = false } = sample;
+    if (!data || data.length < 2 || !picks.length) return null;
+    const sr = c.sr, from = sample.sr || sr, whole = data.length;
+    const lengths = picks.map((p) => Math.max(8, Math.round((p.ms / 1000) * sr)));
+    const ends = [];
+    lengths.reduce((n, len) => { ends.push(n + len); return n + len; }, 0);
+    const cycle = ends[ends.length - 1], step = (from / sr) * 2 ** ((pitch - root) / 12), gain = 10 ** (gainDb / 20);
+    const fade = Math.max(1, Math.round((fadeMs / 1000) * sr)), release = Math.round(0.005 * sr);
+    const lasts = once ? Math.min(cycle, held + release) : held + release;
+    return {
+      at, from: at, to: Math.min(c.length, at + lasts),
+      run(out, R, origin, a, b) {
+        for (let i = a, j = at + a - origin; i < b; i++, j++) {
+          const t = once ? i : i % cycle;
+          if (t >= cycle) break;
+          let n = 0;
+          while (t >= ends[n]) n++;
+          const len = lengths[n], into = t - (ends[n] - len);
+          let p = ((picks[n].at + shiftMs / 1000) * from + into * step) % whole;
+          if (p < 0) p += whole;
+          const k = Math.floor(p), f = p - k;
+          const edge = Math.min(1, into / fade, (len - into) / fade), tail = i > held ? Math.max(0, 1 - (i - held) / release) : 1;
+          out[j] += (data[k] * (1 - f) + data[(k + 1) % whole] * f) * edge * tail * gain;
+        }
       },
     };
   }
@@ -619,7 +652,7 @@
   }
 
   // Which instruments can be played a note at a time, as live voices.
-  const playable = (instrument) => ['Sampler', 'Spectral', 'Granular', 'Drum kit', 'Drum synth'].includes(instrument) || WAVES.includes(instrument) || !!Synth().PRESETS[instrument];
+  const playable = (instrument) => ['Sampler', 'Slice sequencer', 'Spectral', 'Granular', 'Drum kit', 'Drum synth'].includes(instrument) || WAVES.includes(instrument) || !!Synth().PRESETS[instrument];
 
   // The voice of one note, or null when it makes no sound. `c` is what all the notes share.
   function voiceOfNote(c, n) {
@@ -650,6 +683,7 @@
       return out;
     };
     if (instrument === 'Sampler') return sample ? samplerVoice(c, at, held, n.pitch, settings(sample, [['attack', 0.002], ['release', 0.05]]), bend(glideOf(c.notes, n))) : null;
+    if (instrument === 'Slice sequencer') return sample ? sequenceVoice(c, at, held, n.pitch, sample) : null;
     if (instrument === 'Spectral') {
       if (!sample || !sample.model) return null;
       const set = settings(sample, [['position', 0], ['speed', 1], ['blur', 0], ['tilt', 0], ['attack', 0.005], ['release', 0.08]]);

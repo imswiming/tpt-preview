@@ -85,6 +85,64 @@ function multibandHandles(canvas, fx) {
   };
 }
 
+// The compressor's threshold: drag up or down on its picture.
+function compressorHandle(canvas, fx) {
+  canvas.style.cursor = 'ns-resize';
+  canvas.onpointerdown = (down) => {
+    const at = (e) => {
+      const box = canvas.getBoundingClientRect(), from = Math.abs((e.clientY - box.top) / box.height - 0.5) * 2; // the waveform's height there
+      fx.params.thresholdDb = Math.max(-60, Math.min(0, Math.round(40 * Math.log10(Math.max(0.03, Math.min(1, from)))) / 2));
+      audioChanged();
+      drawFxViews();
+    };
+    canvas.setPointerCapture(down.pointerId);
+    at(down);
+    canvas.onpointermove = at;
+    canvas.onpointerup = canvas.onpointercancel = () => { canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null; showChain(); };
+  };
+}
+
+// Its picture: the sound going in and coming out, the threshold, and how much is being taken off.
+function compressorView(g, w, h, ratio, view, seen) {
+  const p = view.fx.params, length = seen.into[0].length, step = 128;
+  const key = JSON.stringify(p);
+  if (view.movesOf !== seen.into || view.movesKey !== key) {
+    const unit = DSP.compressorStream(state.sr), left = seen.into[0], right = seen.into[1] || left, moves = [];
+    const out = [new Float32Array(step), new Float32Array(step)];
+    for (let i = 0; i + step <= length; i += step) { unit.process(p, left.subarray(i, i + step), right.subarray(i, i + step), out); moves.push(unit.reduction); }
+    Object.assign(view, { moves, movesOf: seen.into, movesKey: key });
+  }
+  g.fillStyle = '#15171b';
+  g.fillRect(0, 0, w, h);
+  const trace = (data, colour) => {
+    g.fillStyle = colour;
+    for (let x = 0; x < w; x++) {
+      let lo = 0, hi = 0;
+      for (let i = Math.floor((x / w) * data.length), end = Math.floor(((x + 1) / w) * data.length); i < end; i += 2) { if (data[i] < lo) lo = data[i]; else if (data[i] > hi) hi = data[i]; }
+      g.fillRect(x, (h / 2) * (1 - Math.min(1, hi)), 1, Math.max(1, (h / 2) * (Math.min(1, hi) - Math.max(-1, lo))));
+    }
+  };
+  trace(seen.into[0], 'rgba(152, 160, 171, .55)');
+  trace(seen.out[0], 'rgba(76, 194, 255, .75)');
+  const line = 10 ** ((p.thresholdDb ?? -18) / 20);
+  g.fillStyle = 'rgba(255, 255, 255, .75)';
+  for (let x = 0; x < w; x += 8 * ratio) for (const sign of [-1, 1]) g.fillRect(x, (h / 2) * (1 + sign * line), 4 * ratio, ratio);
+  g.strokeStyle = view.fx.on ? '#ffcd28' : '#6b7380';
+  g.lineWidth = 2 * ratio;
+  g.beginPath();
+  for (let x = 0; x <= w; x++) {
+    const db = view.moves[Math.min(view.moves.length - 1, Math.floor((x / w) * view.moves.length))] || 0;
+    const y = 3 * ratio + Math.min(1, db / 24) * (h - 6 * ratio);
+    if (x) g.lineTo(x, y); else g.moveTo(x, y);
+  }
+  g.stroke();
+  const now = view.moves[Math.max(0, Math.min(view.moves.length - 1, Math.floor((position() - seen.from) / step)))] || 0;
+  g.fillStyle = '#fff';
+  g.fillRect(((position() - seen.from) / length) * w, 0, ratio, h);
+  g.fillStyle = '#ffcd28';
+  g.fillText(`Yellow: taken off (now ${now.toFixed(1)} dB; the bottom is 24 dB)`, 4 * ratio, h - 4 * ratio);
+}
+
 // How far each band is turned down all through the piece shown, a value every 256 samples.
 function multibandMoves(view, into) {
   const key = JSON.stringify(view.fx.params);
@@ -107,6 +165,7 @@ function makeFxView(track, fx) {
   fxViews.set(canvas, { track, fx });
   if (fx.type === 'bandsplit') bandSplitHandles(canvas, track, fx);
   if (fx.type === 'multiband') multibandHandles(canvas, fx);
+  if (fx.type === 'compressor') compressorHandle(canvas, fx);
   drawFxViews();
   return canvas;
 }
@@ -206,6 +265,7 @@ function fxViewNow(canvas, view) {
   }
 
   if (!seen) return;
+  if (view.fx.type === 'compressor') { compressorView(g, w, h, ratio, view, seen); return; }
   const spec = h - tall, yOf = (db) => Math.min(spec, ((6 - db) / 90) * spec);
   g.fillStyle = '#30353e';
   for (const f of [100, 1000, 10000]) g.fillRect((Math.log(f / 20) / Math.log(1000)) * w, 0, 1, spec);

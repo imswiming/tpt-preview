@@ -134,6 +134,19 @@ function hit(canvas, track, event) {
   return { at, clip: edge ? edge[0] : clips.find((c) => at >= c.at && at < c.at + c.len), edge: edge && edge[1], bar: event.clientY - rect.top < CLIP_BAR };
 }
 
+// Right-click on a clip.
+function clipMenu(canvas, track, event) {
+  const { clip } = hit(canvas, track, event);
+  if (!clip) return;
+  event.preventDefault();
+  closeModMenu();
+  modMenuBox = make('div', { className: 'modMenu' },
+    make('button', { textContent: 'Convert to drum sampler', onclick: () => { closeModMenu(); toDrumSampler(track, clip); } }));
+  Object.assign(modMenuBox.style, { left: `${Math.min(event.clientX, innerWidth - 220)}px`, top: `${event.clientY}px` });
+  canvas.oncontextmenu = (e) => e.preventDefault(); // or the browser's own menu would cover this one
+  document.body.append(modMenuBox);
+}
+
 function clipDown(canvas, track, down) {
   const found = hit(canvas, track, down), when = found.at + track.offset;
   const range = clipUi.range;

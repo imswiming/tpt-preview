@@ -806,6 +806,8 @@ function showSpectralBand(band) {
   if (transient) for (const id of ['bandTimingOn', 'bandAttack']) $(id).closest('label').hidden = true;
   $('bandSharpness').value = band.sharpness === undefined ? 5 : band.sharpness;
   $('bandSolo').checked = !!band.solo;
+  $('bandNoFft').checked = !!band.noFft;
+  if (band.noFft) $('bandSharpness').closest('label').hidden = true; // (nothing to be sharp about)
   $('releaseName').textContent = transient ? 'Decay' : 'Release';
   $('bandShaper').value = band.shaper || 'tube';
   $('bandDrive').value = band.drive === undefined ? 12 : band.drive;
@@ -959,11 +961,11 @@ $('eq').addEventListener('wheel', (event) => {
 }, { passive: false });
 
 for (const [id, key] of [['bandType', 'type'], ['bandSlope', 'slope'], ['bandFreq', 'freq'], ['bandGain', 'gain'], ['bandQ', 'q'],
-  ['bandOn', 'on'], ['bandSpectral', 'spectral'], ['bandGate', 'gated'], ['bandTimingOn', 'timing'], ['bandMode', 'mode'], ['bandThreshold', 'threshold'], ['bandAttack', 'attack'], ['bandRelease', 'release'], ['bandLevel', 'level'], ['bandRatio', 'ratio'], ['bandShaper', 'shaper'], ['bandDrive', 'drive'], ['bandSharpness', 'sharpness'], ['bandSolo', 'solo']]) {
+  ['bandOn', 'on'], ['bandSpectral', 'spectral'], ['bandGate', 'gated'], ['bandTimingOn', 'timing'], ['bandMode', 'mode'], ['bandThreshold', 'threshold'], ['bandAttack', 'attack'], ['bandRelease', 'release'], ['bandLevel', 'level'], ['bandRatio', 'ratio'], ['bandShaper', 'shaper'], ['bandDrive', 'drive'], ['bandSharpness', 'sharpness'], ['bandSolo', 'solo'], ['bandNoFft', 'noFft']]) {
   $(id).onchange = () => {
     const band = eq.bands[eq.selected];
     if (!band) return;
-    if (key === 'on' || key === 'spectral' || key === 'gated' || key === 'timing' || key === 'solo') {
+    if (key === 'on' || key === 'spectral' || key === 'gated' || key === 'timing' || key === 'solo' || key === 'noFft') {
       band[key] = $(id).checked;
       // A spectral band with no range would do nothing, so give it a cut.
       if (key === 'spectral' && band.spectral && Math.abs(band.gain) < 1) band.gain = -12;

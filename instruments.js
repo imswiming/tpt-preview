@@ -5,7 +5,7 @@
 const Instruments = (() => {
   // A track whose notes can be played as they come. A sound under an instrument with effects of its
   // own (see renderSubs) is still worked into the track's audio first.
-  const recorded = ['Sampler', 'Spectral', 'Granular'];
+  const recorded = ['Sampler', 'Slice sequencer', 'Spectral', 'Granular'];
   const plays = (track) => !!(track.midi && Midi.playable(track.instrument) && (!recorded.includes(track.instrument) || soundOf(track)) && !(subsFor(track) && subHasFx(track)));
 
   // Slices with settings of their own are cut and stretched here, once, rather than in the audio thread.
@@ -50,12 +50,12 @@ const Instruments = (() => {
       const sample = soundOf(track);
       return Live.pack({ instrument, bpm, sample: { ...sample, pieces: pieces(sample, bpm) } }, idOf, buffers);
     }
-    if (instrument === 'Granular' || instrument === 'Spectral') return Live.pack({ instrument, bpm, sample: soundOf(track) }, idOf, buffers);
+    if (instrument === 'Slice sequencer' || instrument === 'Granular' || instrument === 'Spectral') return Live.pack({ instrument, bpm, sample: soundOf(track) }, idOf, buffers);
     // A synth sound goes by value: one read from a recording is only known to the page.
     const preset = Synth.PRESETS[instrument];
     return { instrument, bpm, preset: preset && { ...preset, audio: undefined } };
   }
-  const notesOf = (track) => track.notes.map(({ pitch, start, length, fine, velocity, glide }) => ({ pitch, start, length, fine, velocity, glide }));
+  const notesOf = (track) => MidiTools.played(track).map(({ pitch, start, length, fine, velocity, glide }) => ({ pitch, start, length, fine, velocity, glide }));
 
   // What the player needs to play a track: see Midi.player. Its recordings go into `buffers`.
   function spec(track, buffers) {

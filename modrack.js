@@ -316,6 +316,8 @@ const ModRack = (() => {
       const m = list(holder).find((x) => x.id === link.mod);
       if (m) items.push(item(`Remove ${nameOf(holder, m)}`, () => unassign(holder, link)));
     }
+    if (older && spec.fx && Engine.FX[spec.fx.type]?.stream) items.push(item('Transient modulator on this (ducking style)', () => addMod(spec.fx, effectInfo(spec.fx), key, 'hits', chainChanged)));
+    if (older && spec.fx && Engine.FX[spec.fx.type]?.stream) items.push(item('Pitch modulator on this (notes or heard pitch)', () => addMod(spec.fx, effectInfo(spec.fx), key, 'pitch', chainChanged)));
     if (older) items.push(item('This effect’s own LFO or follower (from and to)…', older));
     box = make('div', { className: 'modMenu' }, ...items);
     Object.assign(box.style, { left: `${Math.min(event.clientX, innerWidth - 270)}px`, top: `${Math.min(event.clientY, innerHeight - 30 * items.length - 12)}px` });

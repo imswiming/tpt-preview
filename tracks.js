@@ -73,6 +73,7 @@ function instrumentDevice(track) {
   const sampler = track.instrument === 'Sampler', spectral = track.instrument === 'Spectral', granular = track.instrument === 'Granular';
   if (track.instrument === 'Note edit') return noteEditDevice(track);
   if (track.instrument === 'Drum synth') return DrumUI.device(track, pick);
+  if (track.instrument === 'Slice sequencer') return SliceUI.device(track, pick);
   return withModulators(track, make('section', { className: `device${sampler || spectral ? ' sampler' : granular ? ' sampler granular' : ''}` },
     make('div', { className: 'title', textContent: sampler ? 'Sampler' : spectral ? 'Spectral instrument' : granular ? 'Granular synth' : 'Instrument' }),
     make('div', { className: 'body' }, make('label', {}, 'Sound ', pick), ...(sampler ? samplerControls(track) : spectral ? spectralControls(track) : granular ? granularControls(track) : [
@@ -477,7 +478,7 @@ function effectDevice(track, fx, index) {
   const modules = modPanel(track, fx);
   if (modules) body.append(modules);
   if (targets.length) body.append(ModRack.panel(track, device, targets));
-  const section = make('section', { className: `device fx${fx.type === 'duck' || fx.type === 'vst' || fx.type === 'flanger' || fx.type === 'bandsplit' || fx.type === 'trash' || fx.type === 'transient' || fx.type === 'multiband' ? ' wide' : fx.type === 'graph' ? ' graphDevice' : ''}${fx.on ? '' : ' off'}` }, title, body);
+  const section = make('section', { className: `device fx${fx.type === 'duck' || fx.type === 'vst' || fx.type === 'flanger' || fx.type === 'bandsplit' || fx.type === 'trash' || fx.type === 'transient' || fx.type === 'multiband' || fx.type === 'compressor' ? ' wide' : fx.type === 'graph' ? ' graphDevice' : ''}${fx.on ? '' : ' off'}` }, title, body);
   title.ondragstart = (e) => e.dataTransfer.setData('text/fx', String(index));
   section.ondragover = (e) => { if (e.dataTransfer.types.includes('text/fx')) e.preventDefault(); };
   section.ondrop = (e) => { e.preventDefault(); moveEffect(track, Number(e.dataTransfer.getData('text/fx')), index); };
@@ -830,7 +831,7 @@ function showChain() {
     if (fx.type === 'graph') openGraph(fx);
   };
   box.replaceChildren(
-    ...(track.midi ? [instrumentDevice(track), ...(track.instrument === 'Sampler' && track.sample && padded(track.sample) ? [PadUI.device(track)] : [])] : (track !== state.masterTrack && track.audio && track.audio[0].length > 1 ? [notesDevice(track), DrumUI.fitDevice(track)] : [])),
+    ...(track.midi ? [MidiTools.device(track), instrumentDevice(track), ...(track.instrument === 'Sampler' && track.sample && padded(track.sample) ? [PadUI.device(track)] : [])] : (track !== state.masterTrack && track.audio && track.audio[0].length > 1 ? [notesDevice(track), DrumUI.fitDevice(track)] : [])),
     ...(subsFor(track) ? subsDevices(track) : []),
     ...track.fx.map((fx, i) => effectDevice(track, fx, i)),
     make('section', { className: 'device add' },
@@ -857,9 +858,43 @@ function notesDevice(track) {
   };
   const go = make('button', { textContent: 'Break into notes', title: 'Makes a MIDI track from the notes in this recording, to edit on the piano roll' });
   go.onclick = () => { go.disabled = true; status('Looking for the notes…'); setTimeout(() => { try { addNoteTrack(track); } finally { go.disabled = false; } }, 30); };
+  const drums = make('button', { textContent: 'Convert to drum sampler', title: 'Finds the transients, slices there and puts the slices on pads. Right-click a clip to do just that clip.', onclick: () => toDrumSampler(track) });
   return make('section', { className: 'device' }, make('div', { className: 'title', textContent: 'Notes in this recording' }),
-    make('div', { className: 'body' }, slider('voices', 'Notes at once', 1, 8, 1), slider('sensitivity', 'Sensitivity', 0, 1, 0.05), slider('minMs', 'Shortest note', 40, 400, 10, ' ms'), go,
+    make('div', { className: 'body' }, drums, slider('voices', 'Notes at once', 1, 8, 1), slider('sensitivity', 'Sensitivity', 0, 1, 0.05), slider('minMs', 'Shortest note', 40, 400, 10, ' ms'), go,
       make('small', { textContent: 'Finds the notes (chords too) and puts them on a new MIDI track. Breath, noise and hits stay as they were.' })));
+}
+
+// An audio clip (or, with none given, the whole of an audio track) on a new sampler, cut at its
+// transients, a pad for each piece, with notes that play them back where they were.
+function toDrumSampler(source, clip) {
+  const audio = clip ? clip.src.map((ch) => ch.subarray(clip.from, clip.from + clip.len)) : source.audio;
+  let data = DSP.mono(audio), first = 0, last = data.length;
+  while (first < last && Math.abs(data[first]) < 1e-4) first++;
+  while (last > first && Math.abs(data[last - 1]) < 1e-4) last--;
+  if (last - first < 256) { status('There is no sound there to slice.'); return; }
+  data = data.slice(first, last);
+  const sr = state.sr, at = (clip ? clip.at : 0) + source.offset + first; // where it starts in the song
+  const name = (clip && clip.name) || source.name;
+  const sample = { data, sr, name, root: 60, start: 0, end: 1, attack: 0.001, release: 0.02, gainDb: 0, mode: 'once', slicing: 'hits' };
+  cut(sample);
+  addMidiTrack();
+  const track = state.selected;
+  track.name = `Drums from ${name}`.slice(0, 30);
+  track.instrument = 'Sampler';
+  track.sample = sample;
+  const { bpm, offset } = grid(), beats = (samples) => (samples / sr) * (bpm / 60);
+  const start = beats(at) - beats(offset * sr);
+  track.notes = sample.slices.slice(0, -1).map((from, i) => ({
+    pitch: Midi.SLICE_BASE + i, start: Math.max(0, start + beats(from * data.length)), length: beats((sample.slices[i + 1] - from) * data.length),
+  }));
+  // The original would play on top of the pads; with other clips on its track it is left to you.
+  const alone = !clip || (source.clips || []).length <= 1;
+  if (alone) source.mute = true;
+  notesChanged(track);
+  lanes();
+  showChain();
+  showRoll();
+  status(`${sample.slices.length - 1} slices on pads.${alone ? ' The audio track is muted.' : ' Mute or delete the clip to hear only the pads.'}`);
 }
 
 function addNoteTrack(source) {
@@ -1021,7 +1056,7 @@ function midiLength(track) {
 
 // What the instrument plays from, if it plays a recording.
 const soundOf = (track) => (track.instrument === 'Granular' ? (track.granular = track.granular || Granular.fresh())
-  : track.instrument === 'Spectral' ? track.spectral : track.sample);
+  : track.instrument === 'Spectral' ? track.spectral : track.instrument === 'Slice sequencer' ? track.sequence : track.sample);
 
 const setAudio = (track, audio) => {
   track.audio = audio;
@@ -1042,8 +1077,9 @@ function renderMidi(track) {
   // (A copy of the notes: one added or taken away meanwhile starts again, rather than upsetting this.)
   const drive = ModRack.drive(track);
   ModRack.note(track, drive);
-  const job = grains ? Granular.work(track.notes, soundOf(track), state.sr, bpm, offset, length, Midi.linksOf(drive))
-    : Midi.work(track.notes.slice(), track.instrument, state.sr, bpm, offset, length, soundOf(track), drive);
+  const notes = MidiTools.played(track);
+  const job = grains ? Granular.work(notes, soundOf(track), state.sr, bpm, offset, length, Midi.linksOf(drive))
+    : Midi.work(notes.slice(), track.instrument, state.sr, bpm, offset, length, soundOf(track), drive);
   let made = null;
   const slice = () => {
     const until = performance.now() + 5;
@@ -1342,7 +1378,7 @@ function playKey(track, step) {
     const i = step + 12 * (keyOctave - 4), count = padded(track.sample) ? PADS : track.sample.slices.length - 1;
     return i >= 0 && i < count && (!padded(track.sample) || track.sample.pads[i]) ? hitPad(track, i) : null;
   }
-  return sound(track, 12 * (keyOctave + 1) + step);
+  return sound(track, MidiTools.locked(track, 12 * (keyOctave + 1) + step));
 }
 
 const HOLD = 6; // seconds a key can be held before its note ends
@@ -1582,6 +1618,7 @@ $('chain').addEventListener('drop', (e) => {
   if (track && track.instrument === 'Sampler') loadSample(track, file);
   if (track && track.instrument === 'Spectral') loadSpectral(track, file);
   if (track && track.instrument === 'Granular') loadGranular(track, file);
+  if (track && track.instrument === 'Slice sequencer') SliceUI.load(track, file);
 });
 $('chainMaster').onclick = () => showMaster(false);
 $('chainDevices').onclick = () => showMaster(true);

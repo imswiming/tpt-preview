@@ -652,6 +652,29 @@
           },
         };
       },
+      // Transient bands without an FFT, as DSP.hitEq does them.
+      hiteq(pull) {
+        const units = [], glides = [], part = new Float64Array(2);
+        let bands = [];
+        return {
+          set(p, glide) {
+            bands = p.bands;
+            bands.forEach((band, i) => {
+              if (!units[i]) { units[i] = DSP.hitBand(sr); glides[i] = glider(['freq', 'gain', 'q', 'threshold', 'release']); }
+              glides[i].set(band, glide);
+              units[i].set(glides[i].at(0));
+            });
+          },
+          pull(n) {
+            const block = pull(n);
+            for (let i = 0; i < n; i++) {
+              if (i % 8 === 0) for (let u = 0; u < bands.length; u++) if (!glides[u].still()) units[u].set(glides[u].at(Math.min(8, n - i)));
+              DSP.hitSample(units, bands, block[0], block[1], i, part);
+            }
+            return block;
+          },
+        };
+      },
       // Filters in a row (the equalizer, and the filter effect).
       sections(pull) {
         // The filters move towards new settings over about 15 ms, a block at a time, so dragging a
@@ -787,6 +810,7 @@
       body: (pull) => streamed(DSP.bodyStream(sr), [])(pull),
       formant: (pull) => streamed(DSP.formantStream(sr), [])(pull),
       sublevel: (pull) => streamed(DSP.subLevelStream(sr), ['freqHz'])(pull),
+      compressor: (pull) => streamed(DSP.compressorStream(sr), ['thresholdDb', 'ratio', 'kneeDb', 'makeupDb', 'mix'])(pull),
       clipper(pull) {
         let was = null;
         // DSP.clipper's sums, in place.
@@ -1267,7 +1291,18 @@
 
     // A stage whose settings follow curves is given the settings for each block as it goes.
     const curved = (stage, at) => {
-      let base = null, pos = at, moved = false;
+      let base = null, pos = at, moved = false, joined = null;
+      const fine = () => (base.bands ? base.bands.some((b) => DSP.quick(b.mods)) : DSP.quick(base.mods));
+      // One block of the stage, with the settings for its middle.
+      const piece = (n) => {
+        const middle = !base.bands && fine() ? pos + n : pos + n / 2; // (the end, as the export: see there)
+        stage.set(base.bands ? { ...base, bands: base.bands.map((b) => (b.mods ? { ...b, ...DSP.modValues(b.mods, middle, sr, b) } : b)) }
+          : drivenAt(base, middle), moved);
+        moved = false;
+        pos += n;
+        if (loop && pos >= loop[1]) pos = loop[0] + ((pos - loop[0]) % (loop[1] - loop[0]));
+        return stage.pull(n);
+      };
       const follows = () => (base.bands ? base.bands.some((b) => b.mods) : !!(base.curves || base.mods));
       return {
         set(settings, glide) {
@@ -1277,15 +1312,19 @@
           else moved = moved || glide;
         },
         pull(n) {
-          if (follows()) {
-            const middle = pos + n / 2;
-            stage.set(base.bands ? { ...base, bands: base.bands.map((b) => (b.mods ? { ...b, ...DSP.modValues(b.mods, middle, sr, b) } : b)) }
-              : drivenAt(base, middle), moved);
-            moved = false;
+          if (!follows()) {
+            pos += n;
+            if (loop && pos >= loop[1]) pos = loop[0] + ((pos - loop[0]) % (loop[1] - loop[0]));
+            return stage.pull(n);
           }
-          pos += n;
-          if (loop && pos >= loop[1]) pos = loop[0] + ((pos - loop[0]) % (loop[1] - loop[0]));
-          return stage.pull(n);
+          if (!fine()) return piece(n);
+          // Moved by hits: several short blocks, joined.
+          if (!joined || joined[0].length !== n) joined = [new Float32Array(n), new Float32Array(n)];
+          for (let i = 0; i < n; i += DSP.HIT_BLOCK) {
+            const m = Math.min(DSP.HIT_BLOCK, n - i), got = piece(m);
+            for (let c = 0; c < 2; c++) for (let k = 0; k < m; k++) joined[c][i + k] = got[c][k];
+          }
+          return joined;
         },
       };
     };

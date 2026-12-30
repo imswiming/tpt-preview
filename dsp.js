@@ -520,6 +520,80 @@
     });
   }
 
+  // ------------------------------------------- transient bands without an FFT
+
+  // A transient band with `noFft`: no frames, so nothing is smeared or warbles. The band's range is
+  // picked out by one filter, a sudden rise of its volume over what it has been lately is a hit,
+  // and while the hit lasts that whole range is turned by the band's gain. Sample by sample, so
+  // playback and export are the same. It cannot pick single frequencies out of a hit.
+  const isHit = (band) => band.spectral && band.mode === 'transient' && !!band.noFft;
+  function hitBand(sr) {
+    let filter = null, lift = 0, needed = 0, fade = 0;
+    const z = [[0, 0], [0, 0]];
+    const run = new Float64Array(3); // the range's volume now, what it has been lately, how much of a hit is on
+    let held = 0;
+    const HOLD = Math.round(0.012 * sr); // rides over a low note's cycle, so a steady one is no hit
+    const fall = Math.exp(-1 / (0.03 * sr)), up = 1 - Math.exp(-1 / (0.04 * sr)), down = 1 - Math.exp(-1 / (0.2 * sr));
+    const open = 1 - Math.exp(-1 / (0.0002 * sr)); // a fifth of a millisecond: fast, without a click
+    const part = (v, c) => {
+      if (!filter) return v;
+      const [b0, b1, b2, a1, a2] = filter, s = z[c], y = b0 * v + s[0];
+      s[0] = b1 * v - a1 * y + s[1];
+      s[1] = b2 * v - a2 * y;
+      return y;
+    };
+    return {
+      set(band) {
+        const { type, freq, q = 0.71 } = band;
+        filter = type === 'full' || type === 'tilt' ? null
+          : type === 'lowshelf' || type === 'lowcut' ? onePole('highcut', freq, sr)
+            : type === 'highshelf' || type === 'highcut' ? onePole('lowcut', freq, sr)
+              : biquad('bandpass', freq, q, 0, sr);
+        lift = 10 ** ((band.gain || 0) / 20) - 1;
+        needed = band.gated === false ? 0 : band.threshold === undefined ? 3 : band.threshold;
+        const ms = band.release === undefined ? 30 : band.release;
+        fade = ms > 0 ? Math.exp(-1000 / (ms * sr)) : 0;
+      },
+      // Takes a sample of each side and leaves the range's two parts in `out`; returns how much of
+      // a hit is on, 0 to 1.
+      at(l, r, out) {
+        const a = part(l, 0), b = part(r, 1), peak = Math.max(Math.abs(a), Math.abs(b));
+        if (peak >= run[0]) { run[0] = peak; held = HOLD; }
+        else if (held > 0) held--;
+        else run[0] = Math.max(peak, run[0] * fall);
+        const rise = run[0] > 1e-4 ? 20 * Math.log10(run[0] / (run[1] + 1e-4)) : 0;
+        run[1] += (run[0] - run[1]) * (run[0] > run[1] ? up : down);
+        const want = Math.max(0, Math.min(1, (rise - needed - 1) / 6));
+        run[2] = want > run[2] ? run[2] + (want - run[2]) * open : Math.max(want, run[2] * fade);
+        out[0] = a;
+        out[1] = b;
+        return run[2];
+      },
+      lift: () => lift,
+    };
+  }
+
+  // One sample of all the hit bands, in place. Each listens to what comes in; with any soloed, only
+  // what the soloed ones pick out is left.
+  function hitSample(units, bands, L, R, i, part) {
+    const l = L[i], r = R[i];
+    let addL = 0, addR = 0, soloL = 0, soloR = 0, alone = false;
+    for (let u = 0; u < bands.length; u++) {
+      const amount = units[u].at(l, r, part);
+      if (bands[u].solo) { alone = true; soloL += amount * part[0]; soloR += amount * part[1]; }
+      else { const g = amount * units[u].lift(); addL += g * part[0]; addR += g * part[1]; }
+    }
+    L[i] = alone ? soloL : l + addL;
+    if (R !== L) R[i] = alone ? soloR : r + addR;
+  }
+
+  function hitEq(track, sr, bands) {
+    const out = track.map((ch) => Float32Array.from(ch)), part = new Float64Array(2);
+    const units = bands.map((band) => { const unit = hitBand(sr); unit.set(band); return unit; });
+    for (let i = 0; i < out[0].length; i++) hitSample(units, bands, out[0], out[1] || out[0], i, part);
+    return out;
+  }
+
   // --------------------------------------------------------- dynamic equalizer
 
   // One band that gives way when its own range gets loud: the part of the sound in the range is
@@ -1455,7 +1529,7 @@
   // in dB, for drawing. `track` should be what the bands are fed (after the fixed bands).
   function spectralReduction(track, sr, bands, at, leadMs = 400) {
     // The picture shows what the bands do, soloed or not.
-    const spectral = bands.map((b) => (b.solo ? { ...b, solo: false } : b)).filter((b) => b.on !== false && b.spectral && !isDistort(b) && spectralActs(b) && !(b.add && b.add !== 'off'));
+    const spectral = bands.map((b) => (b.solo ? { ...b, solo: false } : b)).filter((b) => b.on !== false && b.spectral && !isDistort(b) && !isHit(b) && spectralActs(b) && !(b.add && b.add !== 'off'));
     if (!spectral.length) return null;
     const gains = spectralEq(track, sr, spectral, { at, lead: (leadMs / 1000) * sr });
     return { db: Float64Array.from(gains, (g) => 20 * Math.log10(g)), binHz: sr / SIZE };
@@ -1619,6 +1693,41 @@
             made[c][i] = shelf(shelves[c][1], v, gHigh, high, true);
           }
         }
+        return made;
+      },
+    };
+  }
+
+  // A compressor. Peak listens to each sample as it is; RMS to the average power over `rmsMs`, which
+  // is nearer to how loud it sounds. Both channels are turned by the same amount. The reduction
+  // follows the attack and release, in dB.
+  function compressorStream(sr) {
+    let power = 0, red = 0;
+    return {
+      reduction: 0, // dB being taken off at the end of the last block
+      level: -200, // and what the detector reads there
+      process(p, l, r, out) {
+        const n = l.length, made = out || [new Float32Array(n), new Float32Array(n)];
+        const rms = !!p.detect, thr = p.thresholdDb ?? -18, knee = Math.max(0, p.kneeDb ?? 6);
+        const slope = (p.ratio ?? 4) >= 50 ? 1 : 1 - 1 / Math.max(1, p.ratio ?? 4);
+        const ease = (ms) => (ms > 0 ? Math.exp(-1000 / (ms * sr)) : 0);
+        const attack = ease(p.attackMs ?? 10), release = ease(p.releaseMs ?? 150), window = ease(p.rmsMs ?? 10);
+        const makeup = p.makeupDb ?? 0, mix = p.mix ?? 1;
+        let db = this.level;
+        for (let i = 0; i < n; i++) {
+          const a = l[i], b = r[i];
+          power = (a * a + b * b) / 2 + (power - (a * a + b * b) / 2) * window;
+          db = 20 * Math.log10((rms ? Math.sqrt(power) : Math.max(Math.abs(a), Math.abs(b))) + 1e-9);
+          const over = db - thr;
+          const past = 2 * over <= -knee ? 0 : 2 * over >= knee ? over : (over + knee / 2) ** 2 / (2 * knee);
+          const want = past * slope;
+          red = want + (red - want) * (want > red ? attack : release);
+          const g = 1 - mix + mix * 10 ** ((makeup - red) / 20);
+          made[0][i] = a * g;
+          made[1][i] = b * g;
+        }
+        this.reduction = red;
+        this.level = db;
         return made;
       },
     };
@@ -2370,6 +2479,116 @@
   // Where the LFO is in its cycle at sample `at`: whole cycles and the part of one. Its speed is a
   // note length in beats at the project's bpm (`beats`; a negative number says use `beatsCustom`,
   // any fraction of a beat), or a rate in Hz.
+  // A modulator set off by the hits (`m.hits`, sample positions in order): from `shift` ms after each
+  // one (negative: before it) it rises over `attack`, stays for `hold`, and falls over `release`.
+  // Where two run into each other, the higher counts.
+  function hitAt(m, at, sr) {
+    const list = m.hits || [], per = sr / 1000;
+    const shift = (m.shift || 0) * per, up = (m.attack || 0) * per, hold = (m.hold || 0) * per, down = (m.release || 0) * per;
+    const last = at - shift; // no hit later than this has started
+    let lo = 0, hi = list.length - 1, found = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (list[mid] <= last) { found = mid; lo = mid + 1; } else hi = mid - 1; }
+    let most = 0;
+    for (let k = found; k >= 0; k--) {
+      const since = last - list[k];
+      if (since >= up + hold + down) break;
+      const u = since < up ? since / up : since < up + hold ? 1 : 1 - (since - up - hold) / down;
+      if (u > most) most = u;
+    }
+    return most;
+  }
+  // ------------------------------------------------------------ pitch steps
+
+  // The pitches of a recording of one voice, as [sample, semitone, sample, semitone...] in MIDI note
+  // numbers: one entry where each note starts, and one where the pitch moves on. It reads ahead: a
+  // note is given its settled pitch from the sample its sound starts, with no slide up to it.
+  function pitchSteps(x, sr) {
+    const d = Math.max(1, Math.round(sr / 12000)), rate = sr / d, m = Math.floor(x.length / d);
+    const low = new Float32Array(m);
+    for (let i = 0; i < m; i++) { let v = 0; for (let k = 0; k < d; k++) v += x[i * d + k]; low[i] = v / d; }
+    const W = 480, hop = 64, longest = Math.floor(rate / 40), shortest = Math.max(2, Math.floor(rate / 1500));
+    const diff = new Float64Array(longest + 2), frames = [];
+    let loudest = 0;
+    for (let at = 0; at < m; at += hop) {
+      // The peak just here, and the period of what follows (YIN).
+      let power = 0;
+      for (let i = at, near = Math.min(m, at + hop); i < near; i++) power = Math.max(power, Math.abs(low[i]));
+      loudest = Math.max(loudest, power);
+      let pitch = null, recent = power;
+      for (let k = Math.max(0, frames.length - 5); k < frames.length; k++) recent = Math.max(recent, frames[k].power);
+      if (recent > 1e-3) {
+        let sum = 0, best = 0, found = 0;
+        diff[0] = 1;
+        for (let lag = 1; lag <= longest + 1; lag++) {
+          let e = 0;
+          for (let i = 0; i < W; i++) { const v = (low[at + i] || 0) - (low[at + i + lag] || 0); e += v * v; }
+          sum += e;
+          diff[lag] = sum ? (e * lag) / sum : 1;
+          if (lag > shortest && diff[lag - 1] < 0.2 && diff[lag] >= diff[lag - 1]) { found = lag - 1; break; }
+        }
+        if (found) {
+          const a = diff[found - 1], b = diff[found], c = diff[found + 1], bend = a - 2 * b + c;
+          best = found + (bend ? (a - c) / (2 * bend) : 0);
+          pitch = 69 + 12 * Math.log2(rate / best / 440);
+        }
+      }
+      frames.push({ at: at * d, power, pitch });
+    }
+    // Notes: a stretch of sound, cut where it gets suddenly louder.
+    const floor = Math.max(1e-3, loudest * 0.03), starts = [];
+    // (A peak is compared over the last 27 ms, longer than a period of the lowest note.)
+    const lately = frames.map((f, i) => { let most = 0; for (let k = Math.max(0, i - 5); k < i; k++) most = Math.max(most, frames[k].power); return most; });
+    const sounding = (i) => Math.max(frames[i].power, lately[i]) >= floor;
+    frames.forEach((f, i) => {
+      if (f.power >= floor && (lately[i] < floor || f.power > lately[i] * 1.6) && (!starts.length || i - starts[starts.length - 1] > 8)) starts.push(i);
+    });
+    const out = [];
+    let last = null;
+    const put = (at, pitch) => { if (last === null || Math.abs(pitch - last) > 0.3) { out.push(at, Math.round(pitch * 100) / 100); last = pitch; } };
+    const middle = (list) => [...list].sort((a, b) => a - b)[list.length >> 1];
+    starts.forEach((from, n) => {
+      const to = n + 1 < starts.length ? starts[n + 1] : frames.length;
+      const heard = [];
+      for (let i = from; i < to && sounding(i); i++) if (frames[i].pitch !== null) heard.push({ i, pitch: frames[i].pitch });
+      if (!heard.length) return;
+      // The note's pitch: what it mostly is once under way, past the noise of its attack.
+      const settled = heard.filter((h) => h.i - from >= 6 && h.i - from < 24);
+      let now = middle((settled.length ? settled : heard).map((h) => h.pitch));
+      // The exact sample the sound begins.
+      let onset = frames[from].at;
+      const gate = frames[from].power * 0.25;
+      for (let i = Math.max(0, onset - hop * d); i < Math.min(x.length, onset + hop * d); i++) if (Math.abs(x[i]) > gate) { onset = i; break; }
+      last = null;
+      put(onset, now);
+      // Later moves to another pitch (a legato change) that last.
+      for (let k = 0; k + 4 < heard.length; k++) {
+        if (heard[k].i - from < 24) continue;
+        const next = heard.slice(k, k + 5).map((h) => h.pitch), mid = middle(next);
+        if (Math.abs(mid - now) > 0.7 && next.every((p) => Math.abs(p - mid) < 0.5)) { now = mid; put(frames[heard[k].i].at, now); }
+      }
+    });
+    return out;
+  }
+
+  // Where a setting stands, 0 to 1, between `m.lowNote` and `m.highNote` for the pitch sounding
+  // `m.shift` ms before sample `at`. The last pitch is held; `m.glide` ms slides from one to the next.
+  function pitchAt(m, at, sr) {
+    const steps = m.steps || [];
+    if (!steps.length) return 0;
+    const when = at - ((m.shift || 0) * sr) / 1000;
+    let lo = 0, hi = steps.length / 2 - 1, found = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (steps[2 * mid] <= when) { found = mid; lo = mid + 1; } else hi = mid - 1; }
+    const low = m.lowNote ?? 36, high = m.highNote ?? 84;
+    const share = (k) => Math.min(1, Math.max(0, (steps[2 * k + 1] - low) / (high - low || 1)));
+    if (found < 0) return share(0); // already there before the first note
+    const glide = ((m.glide || 0) * sr) / 1000, since = when - steps[2 * found];
+    if (!found || since >= glide) return share(found);
+    return share(found - 1) + (share(found) - share(found - 1)) * (since / glide);
+  }
+
+  // Settings moved by hits are worked in blocks this short: they move in milliseconds.
+  const HIT_BLOCK = 32;
+  const quick = (mods) => !!mods && mods.some((m) => (m.kind === 'hits' || m.kind === 'pitch') && m.on !== false);
   const lfoCycles = (m, at, sr) => {
     const beats = m.beats < 0 ? m.beatsCustom || 1 : m.beats;
     return (beats ? (at / sr) * ((m.bpm || 120) / 60) / beats : (at / sr) * (m.rateHz ?? 1)) + (m.phase || 0) / 360;
@@ -2540,10 +2759,10 @@
         if (ms !== null) out[m.key] = Math.min(m.max, Math.max(m.min, ms));
         continue;
       }
-      let u = m.kind === 'env' ? envAt(m, at) : lfoAt(m, at, sr);
+      let u = m.kind === 'env' ? envAt(m, at) : m.kind === 'hits' ? hitAt(m, at, sr) : m.kind === 'pitch' ? pitchAt(m, at, sr) : lfoAt(m, at, sr);
       if (m.invert) u = 1 - u;
       let x = m.log && m.min > 0 && m.max > 0 ? m.min * (m.max / m.min) ** u : m.min + u * (m.max - m.min); // frequencies move by ratio
-      if (m.step) x = Math.round(x / m.step) * m.step;
+      if (m.step && m.kind !== 'hits' && m.kind !== 'pitch') x = Math.round(x / m.step) * m.step; // (a fast move in steps would buzz)
       out[m.key] = Math.min(Math.max(m.min, m.max), Math.max(Math.min(m.min, m.max), x));
     }
     return out;
@@ -2946,7 +3165,7 @@
   // A band whose frequency, gain or Q is moved by LFOs or followers (`band.mods`): worked through in
   // short blocks, each with the settings the modulators give at its middle. Done in place.
   function modulatedBand(out, sr, band) {
-    const BLOCK = 256, n = out[0].length, memory = out.map(() => []);
+    const BLOCK = quick(band.mods) ? HIT_BLOCK : 256, n = out[0].length, memory = out.map(() => []);
     for (let i = 0; i < n; i += BLOCK) {
       const len = Math.min(BLOCK, n - i), sections = eqSections({ ...band, ...modValues(band.mods, i + len / 2, sr, band) }, sr);
       out.forEach((ch, c) => {
@@ -2992,8 +3211,10 @@
       }
     }
     for (const band of active.filter(isDynamic)) out = dynamicEq(out, sr, band);
-    const spectral = active.filter((b) => b.spectral && !isDistort(b) && spectralActs(b));
+    const spectral = active.filter((b) => b.spectral && !isDistort(b) && !isHit(b) && spectralActs(b));
     if (spectral.length) out = spectralEq(out, sr, spectral);
+    const struck = active.filter((b) => isHit(b) && spectralActs(b));
+    if (struck.length) out = hitEq(out, sr, struck);
     for (const band of active.filter(isDistort)) out = distortTones(out, sr, band);
     // New sound is made from the input and laid on top, the same in every channel.
     if (added.length) {
@@ -3869,7 +4090,7 @@
     return v.buffer;
   }
 
-  const api = { CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
+  const api = { pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
   api.source = String(dspModule); // for the background worker
   if (typeof module !== 'undefined') module.exports = api;
   else root.DSP = api;

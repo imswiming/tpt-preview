@@ -319,6 +319,7 @@
   <button id="addMidi">Add MIDI track</button>
   <button id="addSampler">Add sampler</button>
   <button id="addSpectral" title="An instrument that rebuilds a recording from its spectrum, so you can move through it">Add spectral</button>
+  <button id="addSlices" title="An instrument that plays chosen slices of a recording one after another">Add slice sequencer</button>
   <button id="addGranular" title="An instrument that plays short overlapping pieces of a recording">Add granular</button>
   <button id="exportMix">Export mix</button>
   <button id="exportTracks" class="only-multi">Export each track</button>
@@ -400,6 +401,7 @@
     <label class="spectralOnly timing">Attack <input id="bandAttack" type="number" min="0" max="500" step="1"> ms</label>
     <label class="spectralOnly timing"><span id="releaseName">Release</span> <input id="bandRelease" type="number" min="0" max="2000" step="10"> ms</label>
     <label class="transientOnly" title="How narrow a stretch of frequencies each hit is picked out in: low is broad and smooth, high is precise">Sharpness <input id="bandSharpness" type="number" min="0" max="10" step="0.5"></label>
+    <label class="transientOnly" title="Works on the sound as it comes, with no FFT: no watery or vocoder tone and no smearing, but it turns the node’s whole range at each hit instead of picking out single frequencies"><input id="bandNoFft" type="checkbox"> No FFT</label>
     <label class="transientOnly" title="Hear only the transients this node is picking out. Exports are not affected."><input id="bandSolo" type="checkbox"> Solo transients</label>
     <button id="bandToTrack" title="Takes this band off the master and puts it in an equalizer at the end of the selected track’s effects">Make on track</button>
     <button id="bandRemove">Delete band</button>
@@ -692,6 +694,11 @@
 <script src="modulation.js"></script>
 <script src="modrack.js"></script>
 <script src="macros.js"></script>
+<script src="harmony.js"></script>
+<script src="miditools.js"></script>
+<script src="rhythm.js"></script>
+<script src="sliceui.js"></script>
+<script src="examples.js"></script>
 <script src="layout.js"></script>
 <script src="knobs.js"></script>
 <script src="compview.js"></script>

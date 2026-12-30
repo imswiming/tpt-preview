@@ -35,10 +35,13 @@
     const on = bands.filter((b) => b.on !== false);
     const added = on.filter((b) => b.add && b.add !== 'off'), kept = on.filter((b) => !added.includes(b));
     if (!quick && added.some((b) => b.add === 'harmonics')) return null;
-    const fixed = kept.filter((b) => !b.spectral), moving = kept.filter((b) => b.spectral && b.mode !== 'distort' && (b.mode === 'compress' || (b.mode === 'transient' && b.solo) || Math.abs(b.gain || 0) >= 0.1));
+    const fixed = kept.filter((b) => !b.spectral);
+    const acting = kept.filter((b) => b.spectral && b.mode !== 'distort' && (b.mode === 'compress' || (b.mode === 'transient' && b.solo) || Math.abs(b.gain || 0) >= 0.1));
+    const struck = acting.filter((b) => b.mode === 'transient' && b.noFft), moving = acting.filter((b) => !struck.includes(b));
     const dynamic = fixed.filter((b) => b.mode === 'compress');
     const changed = [...fixedStages(fixed, linear), dynamic.length && { type: 'dyneq', bands: dynamic },
       moving.length && { type: 'spectralEq', bands: moving },
+      struck.length && { type: 'hiteq', bands: struck },
       ...kept.filter((b) => b.spectral && b.mode === 'distort').map((band) => ({ type: 'distort', band }))].filter(Boolean);
     const sounds = added.filter((b) => b.add !== 'harmonics');
     if (!sounds.length) return changed;
@@ -223,6 +226,19 @@
       live: (p) => ({ type: 'multiband', ...p }),
       apply: (DSP, t, sr, p) => {
         const out = DSP.multibandStream(sr).process(p, t[0], t[1] || t[0]);
+        return t.length > 1 ? out : [out[0]];
+      },
+    },
+    compressor: {
+      name: 'Compressor', controls: [['detect', 'Detection', 0, 1, 1, 0, ''], ['thresholdDb', 'Threshold', -60, 0, 0.5, -18, ' dB'],
+        ['ratio', 'Ratio', 1, 50, 0.5, 4, ':1'], ['attackMs', 'Attack', 0, 200, 0.5, 10, ' ms'], ['releaseMs', 'Release', 5, 1000, 5, 150, ' ms'],
+        ['kneeDb', 'Knee', 0, 24, 1, 6, ' dB'], ['rmsMs', 'RMS window', 1, 100, 1, 10, ' ms'], ['makeupDb', 'Make-up gain', 0, 30, 0.5, 0, ' dB'],
+        ['mix', 'Mix', 0, 1, 0.01, 1, '']],
+      get choices() { return { detect: ['Peak', 'RMS'] }; },
+      stream: (DSP, sr) => { const s = DSP.compressorStream(sr); return { process: (p, l, r) => s.process(p, l, r) }; },
+      live: (p) => ({ type: 'compressor', ...p }),
+      apply: (DSP, t, sr, p) => {
+        const out = DSP.compressorStream(sr).process(p, t[0], t[1] || t[0]);
         return t.length > 1 ? out : [out[0]];
       },
     },
@@ -447,12 +463,15 @@
   function applyFx(DSP, fx, input, sr, onsets) {
     if (!curved(fx)) return FX[fx.type].apply(DSP, input, sr, settingsOf(fx), onsets);
     // Modulators can be quicker than curves: with them, blocks as short as the player's.
-    const stream = FX[fx.type].stream(DSP, sr), [l, r] = stereo(input), n = l.length, BLOCK = fx.driven && fx.driven.length ? 128 : 256;
+    const stream = FX[fx.type].stream(DSP, sr), [l, r] = stereo(input), n = l.length, BLOCK = DSP.quick(fx.mods) ? DSP.HIT_BLOCK : fx.driven && fx.driven.length ? 128 : 256;
     const out = [new Float32Array(n), new Float32Array(n)];
     for (let i = 0; i < n; i += BLOCK) {
       const m = Math.min(BLOCK, n - i);
-      const set = { ...fx.params, ...DSP.autoValues(fx.auto, i + m / 2) };
-      Object.assign(set, DSP.modValues([...(fx.mods || []), ...(fx.driven || [])], i + m / 2, sr, set));
+      // Settings are those of the block's middle. Moved by hits, those of its end: an effect eases
+      // from the last block's to these across the block, so it is then where it should be, not behind.
+      const at = DSP.quick(fx.mods) ? i + m : i + m / 2;
+      const set = { ...fx.params, ...DSP.autoValues(fx.auto, at) };
+      Object.assign(set, DSP.modValues([...(fx.mods || []), ...(fx.driven || [])], at, sr, set));
       const done = stream.process(set, l.subarray(i, i + m), r.subarray(i, i + m));
       out[0].set(done[0], i);
       out[1].set(done[1], i);

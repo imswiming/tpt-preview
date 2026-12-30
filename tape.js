@@ -68,9 +68,11 @@
   const TAIL = {
     gain: () => 0.05,
     clipper: () => 0.05,
+    compressor: (s) => 0.2 + (9.2 * most(s, 'releaseMs', 150)) / 1000,
     sections: (s) => 0.1 + ringing(s.bands),
     dyneq: (s) => 0.2 + ringing(s.bands) + 9.2 * longestRelease(s.bands),
     linear: () => 0.5,
+    hiteq: (s) => 0.5 + 9.2 * longestRelease(s.bands),
     bands: () => 1.5,
     transient: (s) => 0.5 + (s.hitMs || 80) / 1000 + (s.layerMs || 180) / 100,
     shifter: () => 0.5,

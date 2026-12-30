@@ -148,7 +148,7 @@ function process(redetect = false) {
 // An instrument track's hits are where its notes start: there is no recording to find them in.
 const noteHits = (tracks) => {
   const { offset } = grid(), beat = beatSamples(), at = new Set();
-  for (const t of tracks) for (const n of t.notes || []) at.add(Math.round(offset * state.sr + n.start * beat));
+  for (const t of tracks) for (const n of (t.notes ? MidiTools.played(t) : [])) at.add(Math.round(offset * state.sr + n.start * beat));
   return [...at].sort((a, b) => a - b);
 };
 const hitsOf = (track) => (track.hits && track.hits.length ? track.hits : track.midi ? noteHits([track]) : state.onsets);
@@ -1263,6 +1263,7 @@ function lanes() {
       select(track);
       if (event.altKey && event.button === 0 && !track.midi) return toggleTrackHit(canvas, track, event);
       if (event.shiftKey && multi && !track.midi) return nudge(canvas, track, event);
+      if (!track.midi && event.button === 2) return clipMenu(canvas, track, event);
       if (!track.midi && event.button === 0) return clipDown(canvas, track, event);
       state.cursor = Math.max(0, snapAt(canvas, event));
       if (source) play(state.cursor);

@@ -7,6 +7,29 @@
 'use strict';
 
 const ENV_DEFAULTS = { source: 'self', floorDb: -48, ceilDb: -6, attack: 10, release: 120 };
+const HIT_DEFAULTS = { source: 'self', shift: 0, attack: 1, hold: 20, release: 120 };
+const PITCH_DEFAULTS = { source: 'self', shift: 0, glide: 0, lowNote: 36, highNote: 84 };
+const KIND_DEFAULTS = { env: ENV_DEFAULTS, hits: HIT_DEFAULTS, pitch: PITCH_DEFAULTS, lfo: { shape: 0, rateHz: 1, beats: 0, phase: 0 } };
+const KIND_NAMES = { env: 'Envelope follower', hits: 'Transient', pitch: 'Pitch', lfo: 'LFO' };
+
+// The pitch over time of what a modulator listens to: the notes of an instrument, else what is heard
+// in the recording.
+const heardPitches = new WeakMap(); // recording -> its steps
+function pitchesOf(from) {
+  if (!from) return [];
+  if (from.midi && from.instrument !== 'Drum kit' && !sliced(from)) {
+    const { bpm, offset } = grid(), beat = (60 / bpm) * state.sr, at = new Map();
+    for (const n of MidiTools.played(from)) {
+      const start = Math.round(offset * state.sr + n.start * beat); // of notes together, the highest
+      at.set(start, Math.max(at.get(start) ?? 0, n.pitch + (n.fine || 0)));
+    }
+    return [...at].sort((a, b) => a[0] - b[0]).flat();
+  }
+  const audio = from.audio && from.audio[0];
+  if (!audio) return [];
+  if (!heardPitches.has(audio)) heardPitches.set(audio, DSP.pitchSteps(audio, state.sr));
+  return heardPitches.get(audio).map((v, i) => (i % 2 ? v : v + (from.offset || 0)));
+}
 // Speeds as note lengths: triplets and dotted ones too, and "Fraction of a beat" for anything in between.
 const BEAT_LENGTHS = [[0, 'Free (Hz)'], [-1, 'Any fraction of a beat…'], [0.125, '1/32'], [0.1667, '1/16 triplet'], [0.25, '1/16'], [0.375, '1/16 dotted'], [0.3333, '1/8 triplet'], [0.5, '1/8'], [0.75, '1/8 dotted'],
   [0.6667, '1/4 triplet'], [1, '1/4'], [1.5, '1/4 dotted'], [1.3333, '1/2 triplet'], [2, '1/2'], [3, '1/2 dotted'], [4, '1 bar'], [6, '1.5 bars'], [8, '2 bars'], [16, '4 bars'], [32, '8 bars']];
@@ -22,6 +45,19 @@ function feedMods() {
     for (const fx of [...(holder.fx || []), ...eqBands(holder).map((b) => ({ mods: b.mods }))]) {
       for (const m of fx.mods || []) {
         m.bpm = bpm;
+        if (m.kind === 'hits') { // the hits of the track it listens to: its notes, for an instrument
+          const from = !m.source || m.source === 'self' ? holder : state.tracks.find((t) => t.id === m.source);
+          const hits = !from ? [] : from === state.masterTrack ? songHits() : hitsOf(from);
+          const key = hits.join();
+          if (m.hitsKey !== key) { m.hits = hits.slice(); Object.defineProperty(m, 'hitsKey', { value: key, enumerable: false, writable: true, configurable: true }); }
+          continue;
+        }
+        if (m.kind === 'pitch') {
+          const from = !m.source || m.source === 'self' ? holder : state.tracks.find((t) => t.id === m.source);
+          const steps = pitchesOf(from === state.masterTrack ? null : from), key = steps.join();
+          if (m.stepsKey !== key) { m.steps = steps; Object.defineProperty(m, 'stepsKey', { value: key, enumerable: false, writable: true, configurable: true }); }
+          continue;
+        }
         if (m.kind !== 'env') continue;
         const from = !m.source || m.source === 'self' ? holder : state.tracks.find((t) => t.id === m.source);
         const audio = from && from.audio, key = [from && from.id, from && from.offset, total, m.floorDb, m.ceilDb, m.attack, m.release].join();
@@ -62,9 +98,17 @@ const bandInfo = (key) => BAND_INFO[key];
 
 // A modulator for one setting of `owner` (an effect or an equalizer band: anything with a mods list).
 function addMod(owner, info, key, kind, refresh) {
-  const [label, min, max, step] = info(key);
+  let [label, min, max, step] = info(key);
+  if (kind === 'hits') {
+    // It rests where the setting is now. A level in dB starts by ducking 12 dB at each hit.
+    const now = (owner.params || owner)[key];
+    if (typeof now === 'number') {
+      if (label !== 'Threshold' && min < 0 && max <= 48 && now - 12 >= min) max = now - 12;
+      min = now;
+    }
+  }
   owner.mods = (owner.mods || []).filter((m) => m.key !== key); // one for each setting
-  owner.mods.push({ key, label, kind, on: true, min, max, step, invert: false, log: min > 0 && max / min >= 50, ...(kind === 'lfo' ? { shape: 0, rateHz: 1, beats: 0, phase: 0 } : ENV_DEFAULTS) });
+  owner.mods.push({ key, label, kind, on: true, min, max, step, invert: false, log: min > 0 && max / min >= 50, ...KIND_DEFAULTS[kind] });
   owner.modOpen = true;
   refresh();
 }
@@ -87,6 +131,8 @@ function modMenuFor(event, owner, info, key, refresh) {
   modMenuBox = make('div', { className: 'modMenu' },
     item(have && have.kind === 'lfo' ? 'LFO on this (reset)' : 'Add an LFO to this', () => addMod(owner, info, key, 'lfo', refresh)),
     item(have && have.kind === 'env' ? 'Envelope follower on this (reset)' : 'Add an envelope follower to this', () => addMod(owner, info, key, 'env', refresh)),
+    item(have && have.kind === 'hits' ? 'Transient modulator on this (reset)' : 'Add a transient modulator to this (ducking style)', () => addMod(owner, info, key, 'hits', refresh)),
+    item(have && have.kind === 'pitch' ? 'Pitch modulator on this (reset)' : 'Add a pitch modulator to this', () => addMod(owner, info, key, 'pitch', refresh)),
     ...(have ? [item('Remove the modulation', () => { owner.mods = owner.mods.filter((m) => m !== have); refresh(); })] : []));
   Object.assign(modMenuBox.style, { left: `${event.clientX}px`, top: `${event.clientY}px` });
   document.body.append(modMenuBox);
@@ -124,20 +170,39 @@ function modList(fx, info, track, refresh) {
     };
     const on = make('input', { type: 'checkbox', checked: m.on !== false, onchange() { m.on = this.checked; audioChanged(); } });
     const invert = make('input', { type: 'checkbox', checked: !!m.invert, onchange() { m.invert = this.checked; audioChanged(); } });
-    const preview = make('canvas', { className: 'modPreview', title: m.kind === 'lfo' ? 'The shape and the range it moves through; the dot is where it is now' : 'How loud the track is now, between Quiet and Loud' });
-    modPreviews.set(preview, { fx, m });
+    const hits = m.kind === 'hits', tuned = m.kind === 'pitch';
+    const preview = make('canvas', { className: 'modPreview', title: m.kind === 'lfo' ? 'The shape and the range it moves through; the dot is where it is now' : hits ? 'Grey: the track whose hits it follows. White marks: the hits. Yellow: what the setting does. Wheel to zoom.' : 'How loud the track is now, between Quiet and Loud' });
+    if (tuned) preview.title = 'Grey: what it listens to. Yellow: the pitch, as it moves the setting. Wheel to zoom.';
+    modPreviews.set(preview, { fx, m, track });
+    if (hits || tuned) {
+      preview.style.cssText = 'height: 96px; width: 100%; grid-column: 1 / -1';
+      preview.onwheel = (e) => { e.preventDefault(); e.stopPropagation(); m.viewMs = Math.max(20, Math.min(4000, (m.viewMs || 1000) * (e.deltaY < 0 ? 0.7 : 1.4))); drawModPreviews(); };
+    }
     const row = make('div', { className: 'mod' },
-      make('div', { className: 'modTitle' }, make('label', {}, on, `${m.label} · ${m.kind === 'lfo' ? 'LFO' : 'Envelope follower'}`),
+      make('div', { className: 'modTitle' }, make('label', {}, on, `${m.label} · ${KIND_NAMES[m.kind]}`),
         make('label', { title: 'Turns the direction upside down' }, invert, 'Invert'),
         make('button', { textContent: '✕', title: 'Remove', onclick: () => { fx.mods = fx.mods.filter((x) => x !== m); refresh(); } })),
-      dial('From', 'min', lo, hi, step, (v) => `${v}${unit}`, 'The setting at the bottom of the modulation'),
-      dial('To', 'max', lo, hi, step, (v) => `${v}${unit}`, 'The setting at the top of the modulation'), preview);
+      dial(hits ? 'Resting' : tuned ? 'At low note' : 'From', 'min', lo, hi, step, (v) => `${v}${unit}`, hits ? 'The setting between hits' : tuned ? 'The setting when the pitch is the low note or under' : 'The setting at the bottom of the modulation'),
+      dial(hits ? 'At a hit' : tuned ? 'At high note' : 'To', 'max', lo, hi, step, (v) => `${v}${unit}`, hits ? 'The setting a hit takes it to' : tuned ? 'The setting when the pitch is the high note or over' : 'The setting at the top of the modulation'), preview);
     if (m.kind === 'lfo') {
       row.append(make('label', {}, 'Shape ', pick('shape', DSP.MOD_SHAPES.map((n, i) => [i, n]))),
         make('label', {}, 'Speed ', pick('beats', BEAT_LENGTHS, () => { refresh(); })),
         ...(m.beats < 0 ? [dial('Beats', 'beatsCustom', 0.0625, 32, 0.0625, (v) => `${v} beat${v === 1 ? '' : 's'} a cycle`, 'Length of one cycle in beats at the project BPM: any fraction')] : []),
         ...(m.beats ? [] : [dial('Rate', 'rateHz', 0.02, 20, 0.01, (v) => `${v} Hz`, 'Cycles a second')]),
         dial('Phase', 'phase', 0, 360, 1, (v) => `${v}°`, 'Where in its cycle it starts'));
+    } else if (tuned) {
+      const note = (v) => `${Harmony.NAMES[v % 12]}${Math.floor(v / 12) - 1}`;
+      row.append(make('label', { title: 'An instrument gives its notes; a recording is listened to for its pitch' }, 'Pitch of ', pick('source', [['self', 'This track'], ...other.map((t) => [t.id, t.name])])),
+        dial('Shift', 'shift', -200, 200, 0.5, (v) => `${v} ms`, 'Moves the changes earlier (negative) or later than where the pitch is found'),
+        dial('Low note', 'lowNote', 0, 127, 1, note, 'This pitch and under give the first setting'),
+        dial('High note', 'highNote', 0, 127, 1, note, 'This pitch and over give the second'),
+        dial('Glide', 'glide', 0, 500, 1, (v) => `${v} ms`, 'Slides from one pitch to the next; 0 jumps'));
+    } else if (hits) {
+      row.append(make('label', {}, 'Hits of ', pick('source', [['self', 'This track'], ...other.map((t) => [t.id, t.name])])),
+        dial('Shift', 'shift', -200, 200, 0.5, (v) => `${v} ms`, 'When it starts: before the hit (negative) or after it'),
+        dial('Attack', 'attack', 0, 200, 0.5, (v) => `${v} ms`, 'How long it takes to get there'),
+        dial('Hold', 'hold', 0, 500, 1, (v) => `${v} ms`, 'How long it stays'),
+        dial('Release', 'release', 0, 2000, 1, (v) => `${v} ms`, 'How long it takes to come back'));
     } else {
       row.append(make('label', {}, 'Listens to ', pick('source', [['self', 'This track'], ...other.map((t) => [t.id, t.name])])),
         dial('Attack', 'attack', 0.5, 500, 0.5, (v) => `${v} ms`, 'How fast it rises with the sound'), dial('Release', 'release', 5, 3000, 5, (v) => `${v} ms`, 'How slowly it falls back'),
@@ -160,10 +225,11 @@ function modNow(m) {
 
 function drawModPreviews() {
   const at = position();
-  for (const [canvas, { m }] of modPreviews) {
+  for (const [canvas, { m, track }] of modPreviews) {
     if (!canvas.isConnected) { modPreviews.delete(canvas); continue; }
     if (!canvas.clientWidth) continue;
     const { g, w, h, ratio } = fit(canvas), pad = 5 * ratio, top = pad, bottom = h - pad;
+    if (m.kind === 'hits' || m.kind === 'pitch') { drawHitView(g, w, h, ratio, m, track, at); continue; }
     g.fillStyle = '#15171b';
     g.fillRect(0, 0, w, h);
     g.fillStyle = '#242830';
@@ -194,6 +260,55 @@ function drawModPreviews() {
       void level;
     }
   }
+}
+
+// As the ducker's picture: the sound whose hits are followed, with what they do to the setting
+// drawn over it. A second of it around the playback bar; zoomed in, around the hit nearest the bar.
+function drawHitView(g, w, h, ratio, m, track, at) {
+  const from = !m.source || m.source === 'self' ? track : state.tracks.find((t) => t.id === m.source);
+  const audio = from && (from.processed || from.audio), ms = m.viewMs || 1000, length = Math.round((ms / 1000) * state.sr);
+  const tuned = m.kind === 'pitch', hits = tuned ? (m.steps || []).filter((_, i) => !(i % 2)) : m.hits || [];
+  const valueAt = tuned ? DSP.pitchAt : DSP.hitAt;
+  let start;
+  if (ms >= 500) start = Math.floor(at / (length / 2)) * (length / 2) - (at % length < length / 2 ? length / 2 : 0);
+  else {
+    let near = hits[0] || 0;
+    for (const o of hits) if (o <= at + length * 0.2) near = o;
+    start = near - length * 0.2 + Math.min(0, m.shift || 0) * (state.sr / 1000);
+  }
+  start = Math.max(0, Math.round(start));
+  const x = (i) => ((i - start) / length) * w;
+  g.fillStyle = '#15171b';
+  g.fillRect(0, 0, w, h);
+  if (audio) {
+    const ch = audio[0];
+    g.fillStyle = 'rgba(152, 160, 171, .55)';
+    for (let px = 0; px < w; px++) {
+      const a = start + Math.floor((px / w) * length), b = Math.min(ch.length, start + Math.floor(((px + 1) / w) * length) + 1);
+      let lo = 0, hi = 0;
+      for (let i = a; i < b; i++) { if (ch[i] < lo) lo = ch[i]; if (ch[i] > hi) hi = ch[i]; }
+      g.fillRect(px, h / 2 - Math.min(1, hi) * (h / 2), 1, Math.max(1, (Math.min(1, hi) - Math.max(-1, lo)) * (h / 2)));
+    }
+  }
+  g.fillStyle = 'rgba(255, 255, 255, .5)';
+  for (const o of hits) if (o >= start && o < start + length) g.fillRect(x(o), 0, ratio, h);
+  // Higher up is a higher value of the setting: ducking goes down.
+  const flipped = (m.max < m.min) !== !!m.invert, pad = 4 * ratio;
+  g.strokeStyle = m.on === false ? '#6b7380' : '#ffcd28';
+  g.lineWidth = 2 * ratio;
+  g.beginPath();
+  for (let px = 0; px <= w; px++) {
+    const u = valueAt(m, start + (px / w) * length, state.sr), line = pad + (flipped ? u : 1 - u) * (h - 2 * pad);
+    if (px) g.lineTo(px, line); else g.moveTo(px, line);
+  }
+  g.stroke();
+  g.fillStyle = '#fff';
+  g.fillRect(x(at), 0, ratio, h);
+  g.fillStyle = '#c8cdd6';
+  g.font = `${10 * ratio}px system-ui`;
+  g.textAlign = 'right';
+  g.fillText(`${Math.round(ms)} ms`, w - 4 * ratio, h - 4 * ratio);
+  g.textAlign = 'left';
 }
 
 function drawModRings() {
