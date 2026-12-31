@@ -13,7 +13,7 @@ const PatchScope = (() => {
 
   // One scope: what comes out of one output, with a window of its own.
   function scopeOf(open, cable, name, closed) {
-    let span = 0.02, run = null, made = null, data = null;
+    let span = 0.5, run = null, made = null, data = null;
     const from = cable.as ? [...cable.from, cable.as] : cable.from.slice();
     const marks = () => [...box.querySelectorAll('.spans button')].forEach((b, i) => { b.className = SPANS[i][0] === span ? 'on' : ''; });
     const spans = el('span', { className: 'spans' }, ...SPANS.map(([s, label]) => el('button', { textContent: label, onclick: () => { span = s; run = data = null; marks(); } })));

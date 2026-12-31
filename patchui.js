@@ -17,9 +17,45 @@ const PatchUI = (() => {
   function edit(change, redraw = false) {
     const next = { ...open.patch(), modules: open.patch().modules.map((m) => ({ ...m, params: { ...m.params } })), cables: open.patch().cables.slice() };
     change(next);
+    const moved = follow(next);
     open.set(next);
     open.changed();
     if (redraw) show(); else wires();
+    if (moved && chosen) rangeBar();
+  }
+
+  // Knobs set to follow their signal: its range is worked out again after every change, from the
+  // settings where that can be done, and by listening (a moment after the last change) where not.
+  let listening = 0;
+  const round = (span) => span.map((v) => Number(v.toPrecision(4)));
+  const followers = (p) => p.modules.flatMap((m) => Object.keys(m.params).filter((k) => k[0] === '~' && m.params[k]?.auto).map((k) => [m, k]));
+  function take(m, key, span) {
+    const range = m.params[key], from = span && span[1] - span[0] > 1e-6 ? round(span) : null;
+    if (!from || String(from) === String(range.from)) return false;
+    m.params[key] = { ...range, from };
+    return true;
+  }
+  function follow(p) {
+    let moved = false, unknown = false;
+    for (const [m, key] of followers(p)) {
+      const span = Modular.reach(p, m.id, key.slice(1));
+      if (span) moved = take(m, key, span) || moved; else unknown = true;
+    }
+    clearTimeout(listening);
+    if (unknown) listening = setTimeout(() => {
+      if (panel.hidden) return;
+      const now = open.patch();
+      const heard = followers(now).filter(([m, key]) => !Modular.reach(now, m.id, key.slice(1))).map(([m, key]) => [m.id, key, Modular.inputSpan(now, m.id, key.slice(1))]);
+      const next = { ...now, modules: now.modules.map((m) => ({ ...m, params: { ...m.params } })) };
+      let any = false;
+      for (const [id, key, span] of heard) any = take(next.modules.find((m) => m.id === id), key, span) || any;
+      if (!any) return;
+      open.set(next);
+      open.changed();
+      wires();
+      if (chosen) rangeBar();
+    }, 400);
+    return moved;
   }
 
   const pan = { x: 0, y: 0 };
@@ -40,6 +76,11 @@ const PatchUI = (() => {
     // on a touchpad or by the wheel.
     const view = panel.querySelector('#patchScroll');
     const empty = (e) => e.target === view || e.target === world || e.target === cables;
+    view.addEventListener('pointerdown', (e) => {
+      const hit = e.target.closest('.patchModule')?.querySelector('[data-port]')?.dataset.port.split(':')[0];
+      if (e.target.closest('.copies')) return;
+      if (hit ? hit !== active : empty(e) && active) { active = hit || null; marked(); }
+    }, true);
     view.addEventListener('pointerdown', (e) => {
       if (!empty(e) || e.button > 1) return;
       e.preventDefault();
@@ -167,8 +208,201 @@ const PatchUI = (() => {
     useSample(file);
   }
 
+  // After a module has gone into a cable, the ones round it move so that nothing is covered: what
+  // the cable went on to (and everything from there rightwards) goes right, and anything still
+  // underneath goes down.
+  function makeRoom(id, fromId, toId) {
+    const GAP = 36, size = (m) => world.querySelector(`[data-port^="${m.id}:"]`)?.closest('.patchModule');
+    const boxes = new Map(open.patch().modules.map((m) => [m.id, { id: m.id, x: m.x, y: m.y, w: size(m)?.offsetWidth || 160, h: size(m)?.offsetHeight || 120 }]));
+    const added = boxes.get(id), before = boxes.get(fromId), after = boxes.get(toId);
+    if (!added) return;
+    if (after && (!before || after.x > before.x)) {
+      added.x = before ? Math.max(added.x, before.x + before.w + GAP) : added.x;
+      const short = added.x + added.w + GAP - after.x, edge = after.x;
+      if (short > 0) for (const b of boxes.values()) if (b !== added && b !== before && b.x >= edge) b.x += short;
+    }
+    const over = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    const moved = [added];
+    for (const b of [...boxes.values()].sort((a, c) => a.y - c.y)) {
+      if (b === added) continue;
+      let hit, under = false;
+      while ((hit = moved.find((m) => over(m, b)))) { b.y = hit.y + hit.h + GAP / 2; under = true; }
+      if (under) moved.push(b);
+    }
+    edit((p) => { for (const m of p.modules) { const b = boxes.get(m.id); m.x = Math.round(b.x); m.y = Math.round(b.y); } }, true);
+  }
+
+  // ---- stereo: a socket for left and right together, and the pair of cables it makes
+  const sidesOf = (names) => { const l = names.indexOf('left'), r = names.indexOf('right'); return l >= 0 && r >= 0 ? [l, r] : null; };
+  const sidesIn = (type) => sidesOf(MODULES[type].inputs.map((i) => i[0]));
+  const sidesOut = (type) => sidesOf(MODULES[type].outputs);
+  // The right-hand cable that goes with `c`, if `c` is the left of a pair running side to side.
+  function twinOf(p, c) {
+    const type = (id) => p.modules.find((m) => m.id === id)?.type;
+    const a = type(c.from[0]), b = type(c.to[0]), out = a && sidesOut(a), into = b && sidesIn(b);
+    if (!out || !into || c.from[1] !== out[0] || c.to[1] !== into[0]) return null;
+    return p.cables.find((x) => x.from[0] === c.from[0] && x.from[1] === out[1] && x.to[0] === c.to[0] && x.to[1] === into[1]) || null;
+  }
+  // What an end of a cable stands for: one socket, or both of a stereo one.
+  function ends(p, [id, i], out) {
+    if (i !== 'lr') return [[id, i]];
+    return (out ? sidesOut : sidesIn)(p.modules.find((m) => m.id === id).type).map((n) => [id, n]);
+  }
+  const pairs = (froms, tos) => Array.from({ length: Math.max(froms.length, tos.length) }, (_, k) => ({ from: froms[Math.min(k, froms.length - 1)], to: tos[Math.min(k, tos.length - 1)] }));
+  // The right-hand cable of a pair a module has just gone into the left of: taken through the module's
+  // right side, or (a module with one side) given the same as the left.
+  function throughRight(p, id, type, twin) {
+    if (!twin) return;
+    const into = sidesIn(type), out = sidesOut(type);
+    p.cables = p.cables.filter((c) => c !== twin);
+    if (into) p.cables.push({ from: twin.from, to: [id, into[1]] });
+    p.cables.push({ from: [id, out ? out[1] : 0], to: twin.to });
+  }
+
+  // ---- the module last pressed, and copying it
+  let active = null;
+  const elementOf = (id) => world.querySelector(`[data-port^="${id}:"]`)?.closest('.patchModule');
+  // The input a signal goes through a module by, or -1 for one that only makes signals.
+  const mainInput = (type) => ['in', 'left', 'a'].map((k) => MODULES[type].inputs.findIndex((i) => i[0] === k)).find((i) => i >= 0) ?? -1;
+
+  // A copy of a module, with its settings: 'before' or 'after' it in series, or in 'parallel', fed
+  // as it is and adding into what it feeds.
+  function duplicate(id, how) {
+    const patch = open.patch(), m = patch.modules.find((x) => x.id === id), el = elementOf(id);
+    if (!m || !el) return;
+    const params = Object.fromEntries(Object.entries(m.params).map(([k, v]) => [k, k[0] === '~' && typeof v === 'object' ? { ...v } : v]));
+    const copy = { id: `m${Date.now().toString(36)}${patch.modules.length}`, type: m.type, params,
+      x: how === 'after' ? m.x + el.offsetWidth + 36 : m.x, y: how === 'parallel' ? m.y + el.offsetHeight + 36 : m.y };
+    const main = mainInput(m.type), into = patch.cables.filter((c) => c.to[0] === id), from = patch.cables.filter((c) => c.from[0] === id);
+    const source = into.find((c) => c.to[1] === main)?.from[0], target = from[0]?.to[0];
+    // (Two ins and two outs go across in pairs: left to left, right to right.)
+    const right = MODULES[m.type].inputs.findIndex((i) => i[0] === 'right');
+    const through = right >= 0 && MODULES[m.type].outputs.length > 1 ? [[0, main], [1, right]] : [[from[0]?.from[1] ?? 0, main]];
+    const onMain = (c) => through.some(([, i]) => c.to[1] === i);
+    edit((p) => {
+      p.modules.push(copy);
+      const again = (c, to) => ({ ...c, to: [to, c.to[1]] });
+      if (how === 'parallel') {
+        p.cables.push(...into.map((c) => again(c, copy.id)), ...from.map((c) => ({ ...c, from: [copy.id, c.from[1]] })));
+      } else if (how === 'after') {
+        p.cables = p.cables.map((c) => (c.from[0] === id ? { ...c, from: [copy.id, c.from[1]] } : c));
+        p.cables.push(...through.map(([o, i]) => ({ from: [id, o], to: [copy.id, i] })), ...into.filter((c) => !onMain(c)).map((c) => again(c, copy.id)));
+      } else {
+        p.cables = p.cables.map((c) => (c.to[0] === id && onMain(c) ? again(c, copy.id) : c));
+        p.cables.push(...through.map(([o, i]) => ({ from: [copy.id, o], to: [id, i] })), ...into.filter((c) => !onMain(c)).map((c) => again(c, copy.id)));
+      }
+    }, true);
+    active = copy.id;
+    if (how === 'after') makeRoom(copy.id, id, target);
+    else if (how === 'before') makeRoom(copy.id, source, id);
+    else makeRoom(copy.id);
+    marked();
+  }
+
+  // The buttons over the module last pressed.
+  function marked() {
+    for (const el of world.querySelectorAll('.patchModule.active')) el.classList.remove('active');
+    for (const el of world.querySelectorAll('.copies')) el.remove();
+    const m = active && open.patch().modules.find((x) => x.id === active), el = m && elementOf(active);
+    if (!el || m.type === 'out' || m.type === 'midi') return;
+    el.classList.add('active');
+    const series = mainInput(m.type) >= 0 && MODULES[m.type].outputs.length > 0;
+    const button = (text, how, title, can) => make('button', { textContent: text, title: can ? title : 'This module takes no signal in, so a copy can only go beside it', disabled: !can, onclick: (e) => { e.stopPropagation(); duplicate(m.id, how); } });
+    el.append(make('div', { className: 'copies', onpointerdown: (e) => e.stopPropagation() },
+      button('Copy before', 'before', 'A copy in series, ahead of this one', series), button('Copy after', 'after', 'A copy in series, following this one', series),
+      button('Parallel', 'parallel', 'A copy beside this one: the same signal in, added to the same places', true)));
+  }
+
+  // A module dragged by its title. With Ctrl held a copy of it is dragged and it stays put. Let go
+  // with the pointer on a cable, it goes into that cable.
+  function carry(e, id, box) {
+    e.preventDefault();
+    const copying = e.ctrlKey || e.metaKey, began = [e.clientX, e.clientY];
+    const x = box.offsetLeft - e.clientX, y = box.offsetTop - e.clientY, type = open.patch().modules.find((m) => m.id === id).type;
+    // (There is only the one output and the one MIDI input.)
+    if (copying && (type === 'out' || type === 'midi')) return;
+    const splices = MODULES[type].inputs.length > 0 && MODULES[type].outputs.length > 0;
+    let dragged = null, onto = null;
+    const under = (ev) => splices && document.elementsFromPoint(ev.clientX, ev.clientY).find((el) => el.classList.contains('grip') && (copying || (el.cable.from[0] !== id && el.cable.to[0] !== id)));
+    const move = (ev) => {
+      if (!dragged) {
+        if (Math.hypot(ev.clientX - began[0], ev.clientY - began[1]) < 4) return;
+        dragged = box;
+        if (copying) {
+          dragged = box.cloneNode(true);
+          dragged.querySelector('.copies')?.remove();
+          for (const el of dragged.querySelectorAll('[data-port], [data-knob]')) { delete el.dataset.port; delete el.dataset.knob; }
+          dragged.style.opacity = 0.7;
+          dragged.style.pointerEvents = 'none';
+          world.append(dragged);
+        }
+      }
+      dragged.style.left = `${ev.clientX + x}px`;
+      dragged.style.top = `${ev.clientY + y}px`;
+      if (!copying) wires();
+      const grip = under(ev);
+      onto = grip ? grip.cable : null;
+      // The cable it would go into is picked out.
+      for (const el of cables.querySelectorAll('.over')) el.classList.remove('over');
+      grip?.previousSibling.classList.add('over');
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      if (!dragged) return;
+      const at = { x: dragged.offsetLeft, y: dragged.offsetTop };
+      let put = id;
+      if (copying) {
+        dragged.remove();
+        const patch = open.patch(), m = patch.modules.find((z) => z.id === id);
+        const params = Object.fromEntries(Object.entries(m.params).map(([k, v]) => [k, k[0] === '~' && typeof v === 'object' ? { ...v } : v]));
+        put = `m${Date.now().toString(36)}${patch.modules.length}`;
+        active = put;
+        edit((p) => p.modules.push({ id: put, type, params, ...at }), true);
+      } else {
+        // Where it sits makes no difference to the sound, so nothing is played again.
+        const now = open.patch().modules.find((z) => z.id === id);
+        if (now) Object.assign(now, at);
+      }
+      if (onto) splice(put, onto);
+      else wires();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  }
+
+  // The input of `type` that answers to the one a cable went to, else its main one.
+  function inputFor(patch, type, cable) {
+    const names = MODULES[type].inputs.map((i) => i[0]), end = patch.modules.find((m) => m.id === cable.to[0]);
+    const wanted = typeof cable.to[1] === 'string' ? null : MODULES[end.type].inputs[cable.to[1]][0];
+    return [wanted, 'in', 'left', 'phase'].map((k) => names.indexOf(k)).find((i) => i >= 0) ?? 0;
+  }
+
+  // Takes a module into a cable. If it was in the middle of a chain already, the chain it leaves is
+  // joined up behind it. The others move to make room.
+  function splice(id, cable) {
+    const patch = open.patch(), m = patch.modules.find((z) => z.id === id), key = cableKey(cable);
+    const into = inputFor(patch, m.type, cable), main = mainInput(m.type);
+    const before = patch.modules.find((z) => z.id === cable.from[0]), after = patch.modules.find((z) => z.id === cable.to[0]);
+    edit((p) => {
+      const fed = p.cables.find((c) => c.to[0] === id && c.to[1] === main), out = p.cables.filter((c) => c.from[0] === id);
+      if (fed && out.length) p.cables = p.cables.filter((c) => c !== fed).map((c) => (c.from[0] === id ? { ...c, from: fed.from } : c));
+      else p.cables = p.cables.filter((c) => c.from[0] !== id && !(c.to[0] === id && c.to[1] === into));
+      const at = p.cables.findIndex((c) => cableKey(c) === key);
+      if (at < 0) return;
+      const c = p.cables[at], twin = twinOf(p, c);
+      p.cables = p.cables.filter((z) => !(z.to[0] === id && z.to[1] === into));
+      p.cables.splice(p.cables.findIndex((z) => cableKey(z) === key), 1, { from: c.from, to: [id, into] }, { from: [id, 0], to: c.to });
+      throughRight(p, id, m.type, twin);
+      // Level with what is on each side of it.
+      p.modules.find((z) => z.id === id).y = Math.round((before.y + after.y) / 2);
+    }, true);
+    makeRoom(id, cable.from[0], cable.to[0]);
+  }
+
   // Puts a new module at x, y; with `cable` (its number), in the middle of that cable.
   function insert(type, x, y, cable) {
+    const was = cable === undefined ? null : open.patch().cables[cable];
     const module = { id: `m${Date.now().toString(36)}${open.patch().modules.length}`, type, x: Math.round(x), y: Math.round(y), params: defaults(type) };
     edit((p) => {
       if (type === 'midi' && open.kind === 'synth') Object.assign(p, Modular.withMidi(p, module));
@@ -182,9 +416,12 @@ const PatchUI = (() => {
       const names = MODULES[type].inputs.map((i) => i[0]), end = p.modules.find((m) => m.id === c.to[0]);
       const wanted = typeof c.to[1] === 'string' ? null : MODULES[end.type].inputs[c.to[1]][0];
       const into = [wanted, 'in', 'left', 'phase'].map((k) => names.indexOf(k)).find((i) => i >= 0) ?? 0;
+      const twin = twinOf(p, c);
       p.cables.splice(cable, 1, { from: c.from, to: [module.id, into] }, { from: [module.id, 0], to: c.to });
+      throughRight(p, module.id, type, twin);
       follow();
     }, true);
+    if (was) makeRoom(module.id, was.from[0], was.to[0]);
   }
 
   let menu = null;
@@ -247,9 +484,11 @@ const PatchUI = (() => {
   function join(a, b) {
     if (a.out === b.out) return;
     const [from, to] = a.out ? [a, b] : [b, a];
-    const onKnob = typeof to.i === 'string'; // its socket has to be drawn
+    const onKnob = typeof to.i === 'string' && to.i !== 'lr'; // its socket has to be drawn
     edit((p) => {
-      if (!p.cables.some((c) => c.from[0] === from.id && c.from[1] === from.i && c.to[0] === to.id && c.to[1] === to.i)) p.cables.push({ from: [from.id, from.i], to: [to.id, to.i] });
+      let froms = ends(p, [from.id, from.i], true);
+      if (onKnob) froms = froms.slice(0, 1); // (one knob takes one side)
+      for (const add of pairs(froms, ends(p, [to.id, to.i], false))) if (!p.cables.some((c) => cableKey(c) === cableKey(add))) p.cables.push(add);
     }, onKnob);
   }
 
@@ -313,9 +552,70 @@ const PatchUI = (() => {
   function removeChosen() {
     const c = open.patch().cables.find((x) => cableKey(x) === chosenCable);
     chosenCable = null;
-    if (c) edit((p) => { p.cables = p.cables.filter((x) => cableKey(x) !== cableKey(c)); }, typeof c.to[1] === 'string');
+    if (c) edit((p) => {
+      const gone = [c, twinOf(p, c)].filter(Boolean).map(cableKey);
+      p.cables = p.cables.filter((x) => !gone.includes(cableKey(x)));
+    }, typeof c.to[1] === 'string');
     wires();
   }
+  // A cable taken hold of and dragged: the nearer end comes away and can be put on another socket
+  // (or, for the end that goes in, a knob). Let go anywhere else and it stays as it was. A click
+  // that doesn't move selects it.
+  function dragCable(e, c, path, start, end) {
+    if (e.button) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const began = [e.clientX, e.clientY], box = world.getBoundingClientRect();
+    const at = [e.clientX - box.left, e.clientY - box.top];
+    const input = Math.hypot(at[0] - end[0], at[1] - end[1]) <= Math.hypot(at[0] - start[0], at[1] - start[1]);
+    let line = null;
+    const move = (ev) => {
+      if (!line) {
+        if (Math.hypot(ev.clientX - began[0], ev.clientY - began[1]) < 5) return;
+        line = svg('path', { class: 'loose', stroke: '#fff' });
+        cables.append(line);
+        path.style.opacity = 0.2;
+      }
+      const now = world.getBoundingClientRect(), p = [ev.clientX - now.left, ev.clientY - now.top];
+      line.setAttribute('d', input ? curve(start, p) : curve(p, end));
+    };
+    const up = (ev) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      if (!line) { select(c); return; }
+      line.remove();
+      path.style.opacity = '';
+      const under = document.elementFromPoint(ev.clientX, ev.clientY), port_ = under?.closest('.port'), knob = under?.closest('[data-knob]');
+      let to = c.to, from = c.from;
+      if (port_) {
+        const [id, way, i] = port_.dataset.port.split(':'), n = Number.isNaN(Number(i)) ? i : Number(i);
+        if (input && way === 'i') to = [id, n];
+        if (!input && way === 'o') from = [id, n];
+      } else if (input && knob) {
+        const [id, key] = knob.dataset.knob.split(':');
+        to = [id, key];
+        chosen = { id, key };
+      }
+      if (to !== c.to || from !== c.from) move_(c, from, to);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  }
+  function move_(cable, from, to) {
+    const patch = open.patch(), twin = twinOf(patch, cable), onKnob = typeof to[1] === 'string' && to[1] !== 'lr';
+    let froms = from === cable.from ? [cable, twin].filter(Boolean).map((c) => c.from) : ends(patch, from, true);
+    const tos = to === cable.to ? [cable, twin].filter(Boolean).map((c) => c.to) : ends(patch, to, false);
+    if (onKnob) froms = froms.slice(0, 1);
+    const next = pairs(froms, tos).map((c) => ({ ...c, ...(cable.as && from === cable.from ? { as: cable.as } : {}) }));
+    const gone = [cable, twin].filter(Boolean).map(cableKey);
+    if (String(next.map(cableKey)) === String(gone)) return;
+    if (chosenCable === cableKey(cable)) chosenCable = cableKey(next[0]);
+    edit((p) => {
+      p.cables = p.cables.filter((x) => !gone.includes(cableKey(x)));
+      for (const add of next) if (!p.cables.some((x) => cableKey(x) === cableKey(add))) p.cables.push(add);
+    }, onKnob || (typeof cable.to[1] === 'string'));
+  }
+
   function scope() {
     const patch = open.patch(), c = chosenCable && patch.cables.find((x) => cableKey(x) === chosenCable);
     // (Shutting a scope lets go of the cable it was showing, or it would come straight back.)
@@ -352,15 +652,24 @@ const PatchUI = (() => {
   function wires() {
     cables.replaceChildren();
     const patch = open.patch();
+    const twins = new Set(patch.cables.map((c) => twinOf(patch, c)).filter(Boolean));
     patch.cables.forEach((c, n) => {
-      const a = world.querySelector(`[data-port="${c.from[0]}:o:${c.from[1]}"]`), b = world.querySelector(`[data-port="${c.to[0]}:i:${c.to[1]}"]`);
+      if (twins.has(c)) return; // drawn with its left
+      const twin = twinOf(patch, c);
+      const a = world.querySelector(`[data-port="${c.from[0]}:o:${twin ? 'lr' : c.from[1]}"]`), b = world.querySelector(`[data-port="${c.to[0]}:i:${twin ? 'lr' : c.to[1]}"]`);
       if (!a || !b) return;
       const type = patch.modules.find((m) => m.id === c.from[0]).type;
-      const path = svg('path', { d: curve(centre(a), centre(b)), stroke: hue(type) });
-      path.onclick = () => select(c);
+      // What is seen, and over it a much wider unseen line that is what the pointer finds.
+      const d = curve(centre(a), centre(b));
+      const path = svg('path', { d, stroke: hue(type) }), grip = svg('path', { d, class: 'grip', stroke: 'transparent' });
       if (cableKey(c) === chosenCable) path.classList.add('chosen');
-      path.oncontextmenu = (e) => offer(e, n);
-      cables.append(path);
+      if (twin) path.classList.add('stereo');
+      grip.onpointerenter = () => path.classList.add('over');
+      grip.onpointerleave = () => path.classList.remove('over');
+      grip.onpointerdown = (e) => dragCable(e, c, path, centre(a), centre(b));
+      grip.oncontextmenu = (e) => offer(e, n);
+      grip.cable = c;
+      cables.append(path, grip);
       if (c.as) {
         const [p, q] = [centre(a), centre(b)];
         const label = svg('text', { x: (p[0] + q[0]) / 2, y: (p[1] + q[1]) / 2 - 4, class: 'unit' });
@@ -368,6 +677,7 @@ const PatchUI = (() => {
         cables.append(label);
       }
     });
+    marked();
     // A loop that can't go round as often as asked says so.
     scope();
     const notes = Modular.loopNotes(patch);
@@ -470,8 +780,17 @@ const PatchUI = (() => {
     const invert = make('button', { textContent: 'Invert', title: 'The signal moves the knob the other way', className: range.inv ? 'on' : '', onclick: () => { range.inv = !range.inv; invert.className = range.inv ? 'on' : ''; keep(); } });
     // What the signal's own low and high are: it is stretched from those onto the range on the slider.
     const usual = Modular.upward(patch, m.id, c.key) ? [0, 1] : [-1, 1];
+    const follows = make('button', { textContent: 'Auto', title: 'While this is on, the signal’s lowest and highest are worked out again whenever they change, and scaled onto the knob’s range', className: range.auto ? 'on' : '', onclick: () => {
+      if (range.auto) { delete range.auto; follows.className = ''; keep(); return; }
+      const span = Modular.reach(open.patch(), m.id, c.key) || measured();
+      if (!span) return;
+      range.auto = true;
+      follows.className = 'on';
+      takes(round(span), true);
+    } });
     const boxes = [0, 1].map((i) => make('input', { type: 'text', inputMode: 'decimal', className: 'inputEnd', title: i ? 'The signal value that takes the knob to the top of the range' : 'The signal value that takes the knob to the bottom of the range', value: (range.from || usual)[i] }));
-    const takes = (from) => {
+    const takes = (from, following) => {
+      if (!following) { delete range.auto; follows.className = ''; }
       range.from = from;
       boxes.forEach((box, i) => { box.value = (from || usual)[i]; });
       keep();
@@ -484,10 +803,19 @@ const PatchUI = (() => {
       };
       box.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') box.blur(); };
     });
-    const auto = make('button', { textContent: 'Auto', title: 'Listen to the signal (the first 8 seconds of a note) and use its lowest and highest', onclick: () => {
+    const measured = () => {
       const span = Modular.inputSpan(open.patch(), m.id, c.key);
-      if (!span || span[1] - span[0] < 1e-6) { status('That signal does not move, so it has no range to measure.'); return; }
-      takes(span.map((v) => Number(v.toPrecision(4))));
+      if (span && span[1] - span[0] >= 1e-6) return span.map((v) => Number(v.toPrecision(4)));
+      status('That signal does not move, so it has no range to measure.');
+      return null;
+    };
+    // Both ends at once: the signal's own lowest and highest, onto the whole of the knob.
+    const scale = make('button', { textContent: 'Auto scale', title: 'Stretch the signal over the whole of the knob, and keep it so (turns Auto on)', onclick: () => {
+      const span = measured();
+      if (!span) return;
+      Object.assign(range, { lo: 0, hi: 1, auto: true });
+      follows.className = 'on';
+      takes(span, true);
     } });
     // Slides the signal's window up or down without changing its width: dragged left or right, and
     // back to the middle when let go, so there is no end to how far it goes.
@@ -509,10 +837,10 @@ const PatchUI = (() => {
       window.addEventListener('pointerup', up);
     };
     bar.replaceChildren(make('strong', { textContent: `${def.name} · ${c.label}` }),
-      make('span', { className: 'inputSpan' }, 'Signal from', boxes[0], 'to', boxes[1], auto, 'Shift', shift),
+      make('span', { className: 'inputSpan' }, 'Signal from', boxes[0], 'to', boxes[1], follows, 'Shift', shift),
       make('span', { className: 'inputSpan' }, 'Knob from', knobEnds[0], 'to', knobEnds[1]),
       make('small', { textContent: c.text(c.min) }), line, make('small', { textContent: c.text(c.max) }),
-      shown, invert, make('button', { textContent: '✕', title: 'Close', onclick: () => { chosen = null; rangeBar(); } }));
+      shown, scale, invert, make('button', { textContent: '✕', title: 'Close', onclick: () => { chosen = null; rangeBar(); } }));
     paint();
   }
 
@@ -575,7 +903,13 @@ const PatchUI = (() => {
     if (open.patch().cables.some((x) => x.to[0] === m.id && x.to[1] === c.key)) {
       cell.classList.add('wired');
       cell.prepend(port(m.id, false, c.key, ''));
-      cell.addEventListener('pointerdown', () => { chosen = { id: m.id, key: c.key }; rangeBar(); }, true);
+      // Pressing it also puts the signal that drives it on the scope.
+      cell.addEventListener('pointerdown', (e) => {
+        chosen = { id: m.id, key: c.key };
+        rangeBar();
+        const cable = !e.target.closest('.port') && open.patch().cables.find((x) => x.to[0] === m.id && x.to[1] === c.key);
+        if (cable && cableKey(cable) !== chosenCable) select(cable);
+      }, true);
     }
     return cell;
   }
@@ -1007,8 +1341,8 @@ const PatchUI = (() => {
       const name = make('div', { className: 'name' }, def.name, remove);
       const box = make('div', { className: 'patchModule' }, name,
         make('div', { className: 'ports' },
-          make('div', {}, ...def.inputs.map(([, label], i) => port(m.id, false, i, label))),
-          make('div', {}, ...def.outputs.map((label, i) => port(m.id, true, i, label)))),
+          make('div', {}, ...(sidesIn(m.type) ? [port(m.id, false, 'lr', 'stereo')] : []), ...def.inputs.map(([, label], i) => port(m.id, false, i, label))),
+          make('div', {}, ...(sidesOut(m.type) ? [port(m.id, true, 'lr', 'stereo')] : []), ...def.outputs.map((label, i) => port(m.id, true, i, label)))),
         make('div', { className: 'params' }, ...def.params.filter((c) => !(STEPPED.includes(m.type) && /^s\d+$/.test(c.key))).map((c) => control(m, c))));
       if (PICTURED.includes(m.type)) {
         const seen = picture(m);
@@ -1060,25 +1394,7 @@ const PatchUI = (() => {
       }
       Object.assign(box.style, { left: `${m.x}px`, top: `${m.y}px` });
       box.style.setProperty('--hue', hue(m.type));
-      name.onpointerdown = (e) => {
-        if (e.target === remove) return;
-        e.preventDefault();
-        const x = box.offsetLeft - e.clientX, y = box.offsetTop - e.clientY;
-        const move = (ev) => {
-          box.style.left = `${ev.clientX + x}px`;
-          box.style.top = `${ev.clientY + y}px`;
-          wires();
-        };
-        const up = () => {
-          window.removeEventListener('pointermove', move);
-          window.removeEventListener('pointerup', up);
-          // Where it sits makes no difference to the sound, so nothing is played again.
-          const now = open.patch().modules.find((x2) => x2.id === m.id);
-          if (now) Object.assign(now, { x: box.offsetLeft, y: box.offsetTop });
-        };
-        window.addEventListener('pointermove', move);
-        window.addEventListener('pointerup', up);
-      };
+      name.onpointerdown = (e) => { if (e.target !== remove && !e.button) carry(e, m.id, box); };
       return box;
     });
     world.replaceChildren(cables, ...boxes);

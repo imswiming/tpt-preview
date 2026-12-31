@@ -190,7 +190,7 @@ function macrosRestored(list) {
 
 (function () {
   const style = make('style', { textContent: `
-    #macroPanel { position: fixed; right: 12px; top: 90px; width: min(640px, 94vw); max-height: 75vh; z-index: 49; display: flex; flex-direction: column; background: #15171b; border: 1px solid #000; border-radius: 6px; box-shadow: 0 6px 24px #000a; }
+    #macroPanel { position: fixed; right: 12px; top: 90px; width: min(640px, calc(94vw / var(--zoom, 1))); max-height: calc(75vh / var(--zoom, 1)); z-index: 49; display: flex; flex-direction: column; background: #15171b; border: 1px solid #000; border-radius: 6px; box-shadow: 0 6px 24px #000a; }
     #macroPanel[hidden] { display: none; }
     #macroPanel > div:first-child { display: flex; gap: 6px; padding: 6px; align-items: center; }
     #macroPanel > div:first-child b { flex: 1; }

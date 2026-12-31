@@ -41,7 +41,7 @@ const AppLog = (() => {
 
   addEventListener('DOMContentLoaded', () => {
     document.head.append(Object.assign(document.createElement('style'), { textContent: `
-      #logPanel { position: fixed; right: 12px; top: 90px; width: min(520px, 90vw); height: 55vh; z-index: 50; display: flex; flex-direction: column; background: #15171b; border: 1px solid #000; border-radius: 6px; box-shadow: 0 6px 24px #000a; }
+      #logPanel { position: fixed; right: 12px; top: 90px; width: min(520px, calc(90vw / var(--zoom, 1))); height: calc(55vh / var(--zoom, 1)); z-index: 50; display: flex; flex-direction: column; background: #15171b; border: 1px solid #000; border-radius: 6px; box-shadow: 0 6px 24px #000a; }
       #logPanel[hidden] { display: none; }
       #logPanel > div:first-child { display: flex; gap: 6px; padding: 6px; align-items: center; }
       #logPanel b { flex: 1; }

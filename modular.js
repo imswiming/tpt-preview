@@ -1664,14 +1664,17 @@
   }
   // How loud each of `freqs` comes out of the filter, in dB, found by sending a click through it.
   function filterResponse(p, sr, freqs) {
-    const n = 8192, hit = new Float32Array(n);
+    // (This is drawn on every movement of a knob, so it has to be quick: 4096 samples of what comes
+    // out of a click, and one transform of them rather than a sum for each frequency drawn.)
+    const n = 4096, hit = new Float32Array(n);
     hit[0] = 0.1; // small, so the drive doesn't flatten it
     const [out] = filterStream(sr).process(p, hit, hit);
+    const re = Float64Array.from(out), im = new Float64Array(n);
+    dsp().fft(re, im);
+    const at = (k) => Math.hypot(re[k], im[k]);
     return freqs.map((f) => {
-      const w = (2 * Math.PI * f) / sr;
-      let re = 0, im = 0;
-      for (let i = 0; i < n; i++) { re += out[i] * Math.cos(w * i); im += out[i] * Math.sin(w * i); }
-      return 20 * Math.log10(Math.max(1e-6, Math.hypot(re, im) / 0.1));
+      const x = Math.min(n / 2 - 1.001, (f * n) / sr), k = x | 0;
+      return 20 * Math.log10(Math.max(1e-6, (at(k) + (at(k + 1) - at(k)) * (x - k)) / 0.1));
     });
   }
 
@@ -2043,7 +2046,7 @@
         [[0, 0, 1, 0], [0, 0, 2, 0], [1, 0, 2, 1], [2, 0, 3, 0]]),
       'Ring wobble': () => build([['audioin', 0, 0], ['osc', 0, 2, { wave: 0, track: 0, semi: -24 }], ['lfo', 0, 4, { rate: 0.4 }], ['math', 1, 1], ['out', 2, 1]],
         [[2, 0, 1, 0], [0, 0, 3, 0], [1, 0, 3, 1], [3, 0, 4, 0]]),
-      'App effects in a row': () => build([['audioin', 0, 0], ['lfo', 0, 2, { rate: 0.2 }], ['fx_graph', 1, 0, { bands: [{ type: 'comb', freq: 500, gain: 9, q: 2, slope: 12 }], sweep: 1.5 }], ['fx_flanger', 2, 0], ['fx_delayfx', 3, 0], ['fx_reverb', 4, 0, { mix: 0.25 }], ['out', 5, 0]],
+      'App effects in a row': () => build([['audioin', 0, 0], ['lfo', 0, 2, { rate: 0.2 }], ['fx_graph', 1, 0, { bands: [{ type: 'comb', freq: 500, gain: 9, q: 2, slope: 12 }], sweep: 1.5 }], ['fx_flanger', 2, 0], ['fx_delayfx', 3, 0], ['fx_reverb', 4, 0, { blend: 25 }], ['out', 5, 0]],
         [[0, 0, 2, 0], [0, 1, 2, 1], [1, 0, 2, 2], [2, 0, 3, 0], [2, 1, 3, 1], [3, 0, 4, 0], [3, 1, 4, 1], [4, 0, 5, 0], [4, 1, 5, 1], [5, 0, 6, 0], [5, 1, 6, 1]]),
       'Drawn tempo gate': () => build([['audioin', 0, 0], ['shape', 1, 0, { mode: 1, timing: 1, beats: 7, points: [[0, 1, 0], [0.45, 1, 0], [0.5, 0, 0], [0.75, 0, 0], [0.751, 1, 0], [1, 0, 0.4]] }], ['vca', 2, 0], ['vca', 2, 2], ['out', 3, 0]],
         [[0, 0, 2, 0], [0, 1, 3, 0], [1, 0, 2, 1], [1, 0, 3, 1], [2, 0, 4, 0], [3, 0, 4, 1]]),
@@ -2074,6 +2077,45 @@
 
   // The lowest and highest the signal on a knob goes in the first `seconds` of a note of C4, or null
   // if nothing comes: what "Auto" sets the input range to.
+  // The furthest a knob's signal could go, [lowest, highest], worked out from the settings of what
+  // makes it, without playing anything: null where that can't be known (a filter, a loop, audio
+  // from outside), and it has to be listened to instead. Keys are taken as C1 to C7.
+  function reach(patch, id, key) {
+    const seen = new Set();
+    const into = (to, i) => {
+      const found = patch.cables.filter((c) => c.to[0] === to && c.to[1] === i);
+      let lo = 0, hi = 0;
+      for (const c of found) {
+        let r = from(c.from[0], c.from[1]);
+        if (!r) return null;
+        if (c.as) r = r.map(UNITS[c.as]).sort((a, b) => a - b);
+        lo += r[0];
+        hi += r[1];
+      }
+      return [lo, hi];
+    };
+    const from = (source, out) => {
+      const m = patch.modules.find((x) => x.id === source);
+      // (A module with a knob of its own on a cable can reach anywhere that knob takes it.)
+      if (!m || seen.has(source) || patch.cables.some((c) => c.to[0] === source && typeof c.to[1] === 'string')) return null;
+      if (m.type === 'midi' || (m.type === 'note' && !m.params.data)) return out === 0 ? [-3, 3] : [0, 1];
+      if (m.type === 'lfo' || m.type === 'noise') return [-1, 1];
+      if (m.type === 'macro' || m.type === 'logic' || ((m.type === 'adsr' || m.type === 'ad') && out === 0)) return [0, 1];
+      if (m.type !== 'scale' && m.type !== 'math') return null;
+      seen.add(source);
+      const p = { ...defaults(m.type), ...m.params }, a = into(source, 0), b = m.type === 'math' ? into(source, 1) : null;
+      seen.delete(source);
+      if (!a) return null;
+      if (m.type === 'scale') return [a[0] * p.mul + p.add, a[1] * p.mul + p.add].sort((x, y) => x - y);
+      if (!b) return null;
+      if (p.op === 0) { const all = [a[0] * b[0], a[0] * b[1], a[1] * b[0], a[1] * b[1]]; return [Math.min(...all), Math.max(...all)]; }
+      if (p.op === 1) return [a[0] + b[0], a[1] + b[1]];
+      if (p.op === 2) return [a[0] - b[1], a[1] - b[0]];
+      const pick = p.op === 3 ? Math.min : Math.max;
+      return [pick(a[0], b[0]), pick(a[1], b[1])];
+    };
+    return patch.cables.some((c) => c.to[0] === id && c.to[1] === key) ? into(id, key) : null;
+  }
   function inputSpan(patch, id, key, seconds = 8) {
     const sources = patch.cables.filter((c) => c.to[0] === id && c.to[1] === key).map((c) => (c.as ? [...c.from, c.as] : c.from));
     if (!sources.length) return null;
@@ -2095,7 +2137,7 @@
   MODULES.pitchunit = { name: 'Pitch unit', group: 'Data', hidden: true, inputs: [['in', 'pitch']], outputs: ['out'], params: [],
     make: (x) => (i, out) => { out[0] = UNITS[x.p.as](i(0)); } };
 
-  const api = { inputSpan, upward, wavetableFrom, wavetableView, WARPS, SPREADS, TABLE_NAMES, rangeOf, travelOf, valueAt, filterStream, filterResponse, BARE, keyed, wireKeys, stepAt, preview, sampleOf, withMidi, DEPTH, turned, knobOf, EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, TIMES, loopNotes, ringing, defaults, compile, voice, stream, stereo, tail };
+  const api = { inputSpan, reach, upward, wavetableFrom, wavetableView, WARPS, SPREADS, TABLE_NAMES, rangeOf, travelOf, valueAt, filterStream, filterResponse, BARE, keyed, wireKeys, stepAt, preview, sampleOf, withMidi, DEPTH, turned, knobOf, EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, TIMES, loopNotes, ringing, defaults, compile, voice, stream, stereo, tail };
   api.source = String(modularModule); // for the audio thread and the workers
   if (typeof module !== 'undefined') module.exports = api;
   else root.Modular = api;

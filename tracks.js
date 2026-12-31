@@ -444,6 +444,8 @@ function effectDevice(track, fx, index) {
   // What of this effect modulators can move.
   fx.id = fx.id || newId();
   const targets = track.owner ? [] : ModRack.ofEffect(fx), device = `fx ${fx.id}`;
+  // (A reverb saved before it was rebuilt keeps its sound as near as these settings can.)
+  if (fx.type === 'reverb') fx.params = DSP.reverbUpgrade(fx.params);
   for (const [key, label, min, max, step, start, unit, scale] of def.controls) {
     const names = def.choices && def.choices[key];
     if (names) { // a list of names, the value being the place in it
@@ -462,7 +464,7 @@ function effectDevice(track, fx, index) {
     input.value = log ? Math.log(fx.params[key] / min) / Math.log(max / min) : fx.params[key];
     const output = make('output', { textContent: `${fx.params[key]}${unit}` });
     input.oninput = () => {
-      fx.params[key] = log ? Math.round(min * (max / min) ** Number(input.value)) : Number(input.value);
+      fx.params[key] = log ? Number((min * (max / min) ** Number(input.value)).toFixed(step < 1 ? 2 : 0)) : Number(input.value);
       output.textContent = `${fx.params[key]}${unit}`;
       if (typeof recordAuto === 'function' && !track.owner) recordAuto(track, fx, key, fx.params[key]); // when recording
       audioChanged();
@@ -487,6 +489,7 @@ function effectDevice(track, fx, index) {
   if (fx.type === 'patch') PatchUI.effectControls(body, track, fx);
   if (fx.type === 'blockfx') BlockFxUI.controls(body, track, fx);
   if (fx.type === 'vise') ViseUI.controls(body, fx);
+  if (fx.type === 'reverb') ReverbUI.controls(body, fx);
   if (fx.type === 'ridgeline') RidgelineUI.controls(body, track, fx);
   if (fx.type === 'glitch') ShatterUI.controls(body, track, fx);
   if (fx.type === 'unmix') UnmixUI.controls(body, track);
@@ -494,7 +497,7 @@ function effectDevice(track, fx, index) {
   const modules = modPanel(track, fx);
   if (modules) body.append(modules);
   if (targets.length) body.append(ModRack.panel(track, device, targets));
-  const section = make('section', { className: `device fx${fx.type === 'duck' || fx.type === 'vst' || fx.type === 'flanger' || fx.type === 'bandsplit' || fx.type === 'trash' || fx.type === 'transient' || fx.type === 'multiband' || fx.type === 'compressor' || fx.type === 'fshift' ? ' wide' : fx.type === 'graph' ? ' graphDevice' : ''}${fx.on ? '' : ' off'}` }, title, body);
+  const section = make('section', { className: `device fx${fx.type === 'duck' || fx.type === 'vst' || fx.type === 'flanger' || fx.type === 'bandsplit' || fx.type === 'trash' || fx.type === 'transient' || fx.type === 'multiband' || fx.type === 'compressor' || fx.type === 'fshift' ? ' wide' : fx.type === 'reverb' ? ' reverbDevice' : fx.type === 'graph' ? ' graphDevice' : ''}${fx.on ? '' : ' off'}` }, title, body);
   title.ondragstart = (e) => e.dataTransfer.setData('text/fx', String(index));
   section.ondragover = (e) => { if (e.dataTransfer.types.includes('text/fx')) e.preventDefault(); };
   section.ondrop = (e) => { e.preventDefault(); moveEffect(track, Number(e.dataTransfer.getData('text/fx')), index); };

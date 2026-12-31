@@ -321,7 +321,7 @@ const UnmixUI = (() => {
       #unmixPanel label { display: flex; align-items: center; gap: 4px; margin: 0; }
       #unmixPanel button.on { background: #1f5d8f; border-color: #4db4ff; color: #fff; }
       #unmixPanel input[type=number] { width: 70px; }
-      #unmixPanel .unmixPicture { width: 100%; height: 42vh; display: block; background: #000; }
+      #unmixPanel .unmixPicture { width: 100%; height: calc(42vh / var(--zoom, 1)); display: block; background: #000; }
       #unmixPanel .unmixNote { display: block; margin: 2px 0 8px; }
       #unmixPanel .unmixPart { border-left: 5px solid; padding-left: 8px; }
       #unmixPanel .unmixPart strong { width: 90px; }

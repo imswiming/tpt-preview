@@ -1800,69 +1800,213 @@
     return track.length > 1 || p.pingPong ? out : [out[0]];
   }
 
-  // A room: eight damped echoes in parallel and four all-pass smearers in series for each ear
-  // (after Freeverb), with the right ear's a little longer so the two differ. `size` sets how long
-  // it rings, `damping` how fast the highs die, `preMs` the gap before it starts, `width` how
-  // different the two ears are, and `mix` how much of it is added to the sound. A block at a time,
-  // like delayStream.
+  // ----------------------------------------------------------------- reverb
+  // The sound is held back (pre-delay), smeared (diffusion), and then heard two ways: as early
+  // reflections (a dozen echoes within `earlySize`, natural or gated, optionally fed back into
+  // themselves by `space`) and as a late tail (eight delays feeding each other, dying away over
+  // `decay` seconds, the lows and highs each at their own rate). `depth` goes from all early to all
+  // late, and the wet sound is cut at both ends before being mixed with the dry. Left and right stay
+  // apart all the way through, crossing over only as far as the two `cross` settings say.
+  // [name, how long its delays are, extra diffusion, how far apart its early echoes are, how dark,
+  // how much its delays wander]
+  const ROOMS = [['Large room', 1, 0, 1, 1, 1], ['Small room', 0.45, 0, 0.5, 1, 1], ['Medium room', 0.7, 0, 0.75, 1, 1], ['Bright room', 0.8, 0.05, 0.8, 1.7, 1], ['Large chamber', 1.25, 0.08, 0.9, 1, 1], ['Dense room', 0.6, 0.14, 0.35, 1, 1],
+    ['Dark room', 0.7, 0.05, 0.7, 0.4, 1], ['Dark chamber', 1.2, 0.08, 1, 0.35, 1], ['Deep space', 2.2, 0.1, 1.5, 0.35, 2], ['Nebula', 1.8, 0.14, 1.3, 0.8, 4], ['Glass orbit', 1.4, 0, 1.1, 2, 3], ['Abyss', 2.6, 0.14, 1.6, 0.2, 2.5]];
+  const REVERB_MODES = ROOMS.map((r) => r[0]);
+  const REVERB_START = { blend: 30, preMs: 10, decay: 2, loCut: 0, hiCut: 6000, depth: 50, mode: 0,
+    earlySize: 120, earlyShape: 0, earlyCross: 0.1, earlyRate: 0.5, earlyDepth: 0.3, earlySend: 0.5, diffusion: 0.8, space: 0,
+    lateSize: 0.6, lateCross: 0.5, lateRate: 0.8, lateDepth: 0.3, bass: 1, bassFreq: 250, highMult: 0.6, highFreq: 4000, width: 1 };
+  const preset = (name, set) => [name, { ...REVERB_START, ...set }];
+  const REVERB_PRESETS = [
+    preset('Wide open room', {}),
+    preset('Tight booth', { mode: 1, decay: 0.4, preMs: 0, earlySize: 45, depth: 25, blend: 20, loCut: 120, hiCut: 9000 }),
+    preset('Drum room', { mode: 2, decay: 0.8, preMs: 4, earlySize: 80, depth: 40, blend: 22, hiCut: 9000 }),
+    preset('Fat snare', { mode: 5, decay: 1.4, preMs: 8, depth: 65, diffusion: 1, loCut: 160, blend: 28, bass: 1.2 }),
+    preset('Gated snare', { mode: 5, earlySize: 320, earlyShape: 1, depth: 0, preMs: 0, diffusion: 1, blend: 40, hiCut: 10000 }),
+    preset('Big gate', { mode: 4, earlySize: 700, earlyShape: 1, depth: 0, diffusion: 0.9, blend: 45 }),
+    preset('Vocal chamber', { mode: 4, decay: 1.6, preMs: 28, loCut: 180, hiCut: 8000, blend: 25, depth: 60 }),
+    preset('Bright vocal', { mode: 3, decay: 1.9, preMs: 40, loCut: 250, hiCut: 14000, highMult: 0.9, blend: 24, depth: 65 }),
+    preset('Warm keys', { mode: 6, decay: 2.2, preMs: 18, hiCut: 5000, bass: 1.25, blend: 28 }),
+    preset('Guitar space', { mode: 2, decay: 2.6, preMs: 60, loCut: 140, hiCut: 6500, blend: 26, depth: 70 }),
+    preset('Concert hall', { mode: 0, decay: 3.4, preMs: 25, earlySize: 220, depth: 62, lateSize: 0.85, bass: 1.2, hiCut: 7500 }),
+    preset('Long hall', { mode: 4, decay: 6, preMs: 35, earlySize: 280, depth: 70, lateSize: 0.9, bass: 1.3, hiCut: 6000 }),
+    preset('Dark chamber', { mode: 7, decay: 3, preMs: 20, hiCut: 3500, highMult: 0.35, blend: 32 }),
+    preset('Stone cathedral', { mode: 8, decay: 8, preMs: 45, earlySize: 420, depth: 70, hiCut: 4500, bass: 1.35, blend: 40 }),
+    preset('Far away', { mode: 6, decay: 4.5, preMs: 90, depth: 90, hiCut: 3000, blend: 55 }),
+    preset('Short air', { mode: 1, decay: 0.3, preMs: 0, earlySize: 30, depth: 30, blend: 35, hiCut: 14000 }),
+    preset('Shimmering glass', { mode: 10, decay: 7, depth: 80, lateDepth: 0.7, lateRate: 1.6, hiCut: 16000, highMult: 1.1, loCut: 300, blend: 40 }),
+    preset('Ambient wash', { mode: 9, decay: 12, space: 70, earlySize: 500, depth: 70, lateDepth: 0.6, blend: 50, loCut: 150 }),
+    preset('Slow drift', { mode: 9, decay: 25, lateDepth: 0.8, lateRate: 0.35, depth: 85, earlySend: 0.8, blend: 55, loCut: 150 }),
+    preset('Deep space', { mode: 8, decay: 40, preMs: 80, depth: 90, hiCut: 3800, blend: 55, bass: 1.2, loCut: 80 }),
+    preset('The abyss', { mode: 11, decay: 60, preMs: 120, depth: 95, hiCut: 2500, bass: 1.5, highMult: 0.3, blend: 60 }),
+    preset('Frozen', { mode: 9, decay: 100, depth: 100, earlySend: 1, bass: 1, highMult: 1, hiCut: 9000, blend: 60 }),
+    preset('Slapback room', { mode: 0, preMs: 110, decay: 0.7, depth: 20, earlySize: 90, blend: 25 }),
+    preset('Wide ambience', { mode: 3, decay: 1.1, space: 40, depth: 35, lateCross: 0.9, earlyCross: 0.6, blend: 30 }),
+  ];
+  // Settings saved for the reverb there was before (size, damping, mix out of 1) as this one's.
+  function reverbUpgrade(set) {
+    if (set.blend !== undefined || (set.size === undefined && set.mix === undefined)) return set;
+    const { size = 0.6, damping = 0.5, preMs = 20, width = 1, mix = 0.25 } = set;
+    const decay = Math.min(30, (-3 * 0.031) / Math.log10(0.7 + 0.28 * size));
+    return { ...set, blend: Math.round(mix * 100), preMs, width, decay: Math.round(decay * 100) / 100, lateSize: size, highMult: Math.round((1 - 0.8 * damping) * 100) / 100, hiCut: Math.round(20000 * 0.1 ** damping) };
+  }
+  const LATE_MS = [29.7, 37.1, 41.1, 43.7, 53.9, 59.3, 67.7, 73.1];
+  const TAPS = [0.043, 0.097, 0.171, 0.229, 0.307, 0.383, 0.461, 0.552, 0.663, 0.781, 0.887, 1];
+  const SIGNS = [1, -1, 1, 1, -1, 1, -1, -1, 1, -1, 1, -1];
+  const SMEAR_MS = [4.71, 3.57, 12.73, 9.31];
+
+  // A block at a time, like delayStream. Everything that changes glides a sample at a time, so the
+  // size of the blocks makes no difference to what comes out.
   function reverbStream(sr) {
-    const k = sr / 44100;
-    const combs = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617], passes = [556, 441, 341, 225];
-    const room = (extra) => ({
-      comb: combs.map((n) => ({ buf: new Float32Array(Math.round((n + extra) * k)), at: 0 })),
-      held: new Float64Array(combs.length), // each comb's damping filter
-      pass: passes.map((n) => ({ buf: new Float32Array(Math.round((n + extra) * k)), at: 0 })),
-    });
-    const ears = [room(0), room(23)], wet = new Float64Array(2);
-    const pre = new Float32Array(Math.ceil(0.25 * sr));
-    const kept = new Float64Array(1), was = new Float64Array(4); // the gap before it starts; size, damping, width, mix
-    let p = 0, started = false;
-    const slide = 1 - Math.exp(-1 / (sr * 0.03));
+    const line = (seconds) => new Float32Array(Math.ceil(seconds * sr) + 4);
+    const ms = sr / 1000, NAMES = Object.keys(REVERB_START);
+    const pre = [line(0.21), line(0.21)], early = [line(1.15), line(1.15)], back = [line(0.07), line(0.07)];
+    const smear = [0, 1].map((c) => SMEAR_MS.map((t) => new Float32Array(Math.round((t + c * 0.37) * ms))));
+    const smearAt = [[0, 0, 0, 0], [0, 0, 0, 0]];
+    const late = LATE_MS.map((t) => line((t * 2.6 * 1.6 + 8) / 1000));
+    const lateAt = new Int32Array(8), lows = new Float64Array(8), highs = new Float64Array(8), fedBack = [0, 0], out8 = new Float64Array(8), cut = new Float64Array(8);
+    const seen = new Array(NAMES.length), aim = {}, now = {}, dry = [0, 0], wet = [0, 0], tap = [0, 0], fed = [0, 0];
+    let w = 0, w2 = 0, w3 = 0, started = false, phaseA = 0, phaseB = 0;
+    const glide = 1 - Math.exp(-1 / (sr * 0.03)), slow = 1 - Math.exp(-1 / (sr * 0.12));
+    // `back` samples before what is at `at`, between two samples.
+    const read = (buf, at, behind) => {
+      let p = at - behind;
+      if (p < 0) p += buf.length;
+      const i = p | 0, f = p - i, j = i + 1 === buf.length ? 0 : i + 1;
+      return buf[i] + (buf[j] - buf[i]) * f;
+    };
+    // What the knobs come to, worked out only when one of them has moved.
+    function take(set) {
+      const p = reverbUpgrade(set);
+      let moved = !started;
+      for (let i = 0; i < NAMES.length; i++) {
+        const v = p[NAMES[i]] === undefined ? REVERB_START[NAMES[i]] : p[NAMES[i]];
+        if (v !== seen[i]) { seen[i] = v; moved = true; }
+      }
+      if (!moved) return;
+      const q = {};
+      NAMES.forEach((name, i) => { q[name] = seen[i]; });
+      const [, length, extra, apart, tone, wander] = ROOMS[Math.round(q.mode)] || ROOMS[0], depth = q.depth / 100;
+      const decay = Math.max(0.1, q.decay);
+      aim.mix = q.blend / 100;
+      aim.pre = Math.max(1, q.preMs * ms);
+      aim.smear = Math.min(0.78, 0.7 * q.diffusion + extra);
+      // Depth is a crossfade: both full in the middle, one alone at each end.
+      aim.early = Math.min(1, 2 * (1 - depth));
+      aim.late = Math.min(1, 2 * depth);
+      aim.spread = Math.max(1, Math.min(1.05 * sr, q.earlySize * ms * apart));
+      aim.shape = q.earlyShape;
+      aim.space = (q.space / 100) * 0.55;
+      aim.cross = q.earlyCross / 2;
+      aim.send = q.earlySend;
+      aim.wobbleA = q.earlyDepth * ms;
+      aim.lateCross = q.lateCross / 2;
+      aim.wobbleB = q.lateDepth * ms * 0.9 * wander;
+      aim.width = q.width;
+      const split = (hzAt) => 1 - Math.exp((-2 * Math.PI * Math.min(hzAt, sr * 0.45)) / sr);
+      aim.lowSplit = split(q.bassFreq);
+      aim.highSplit = split(q.highFreq * tone);
+      aim.low = q.loCut > 0 ? 1 - Math.exp((-2 * Math.PI * q.loCut) / sr) : 0;
+      aim.high = split(q.hiCut * Math.min(1.5, tone));
+      aim.rateA = q.earlyRate / sr;
+      aim.rateB = q.lateRate / sr;
+      for (let n = 0; n < 8; n++) {
+        const len = LATE_MS[n] * ms * length * (0.4 + 1.2 * q.lateSize);
+        aim[`len${n}`] = len;
+        aim[`g${n}`] = 10 ** ((-3 * len) / (decay * sr));
+        aim[`b${n}`] = 10 ** ((-3 * len) / (decay * q.bass * sr));
+        aim[`h${n}`] = 10 ** ((-3 * len) / (decay * q.highMult * tone * sr));
+      }
+      if (!started) Object.assign(now, aim);
+      started = true;
+    }
+    const KEYS = [];
     return {
       process(set, left, right, out) {
-        const { size = 0.6, damping = 0.5, preMs = 20, width = 1, mix = 0.25 } = set;
-        const want = Math.max(1, Math.min(pre.length - 2, (preMs / 1000) * sr));
-        let d = kept[0] || want;
-        const size0 = started ? was[0] : size, damp0 = started ? was[1] : damping, width0 = started ? was[2] : width, mix0 = started ? was[3] : mix;
+        take(set);
+        if (!KEYS.length) KEYS.push(...Object.keys(aim));
         const n = left.length;
         if (!out) out = [new Float32Array(n), new Float32Array(n)];
-        const outL = out[0], outR = out[1];
         for (let i = 0; i < n; i++) {
-          const t = (i + 1) / n;
-          const feedback = 0.7 + 0.28 * (size0 + (size - size0) * t), damp = (damp0 + (damping - damp0) * t) * 0.4;
-          const wd = width0 + (width - width0) * t, mx = mix0 + (mix - mix0) * t;
-          d += (want - d) * slide;
-          let at = p - d;
-          if (at < 0) at += pre.length;
-          const i0 = Math.floor(at), i1 = i0 + 1 === pre.length ? 0 : i0 + 1, fr = at - i0;
-          const input = (pre[i0] * (1 - fr) + pre[i1] * fr) * 0.015;
-          pre[p] = (left[i] + right[i]) / 2;
-          p = p + 1 === pre.length ? 0 : p + 1;
-          for (let c = 0; c < 2; c++) {
-            const ear = ears[c], comb = ear.comb, held = ear.held, pass = ear.pass;
-            let sum = 0;
-            for (let j = 0; j < comb.length; j++) {
-              const f = comb[j], v = f.buf[f.at];
-              const h = (held[j] = v * (1 - damp) + held[j] * damp);
-              f.buf[f.at] = input + h * feedback;
-              f.at = f.at + 1 === f.buf.length ? 0 : f.at + 1;
-              sum += v;
-            }
-            for (let j = 0; j < pass.length; j++) {
-              const a = pass[j], v = a.buf[a.at];
-              a.buf[a.at] = sum + v * 0.5;
-              sum = v - sum;
-              a.at = a.at + 1 === a.buf.length ? 0 : a.at + 1;
-            }
-            wet[c] = sum;
+          for (let k = 0; k < KEYS.length; k++) {
+            const key = KEYS[k], to = aim[key], from = now[key];
+            // (Lengths glide slowly, so that a change of size bends the pitch rather than clicking.)
+            if (from !== to) now[key] = Math.abs(to - from) < 1e-7 ? to : from + (to - from) * (key === 'spread' || key === 'pre' || key.startsWith('len') ? slow : glide);
           }
-          // Width 1 keeps the ears apart; 0 puts the same room in both.
-          outL[i] = left[i] + 3 * mx * (wet[0] * (1 + wd) / 2 + wet[1] * (1 - wd) / 2);
-          outR[i] = right[i] + 3 * mx * (wet[1] * (1 + wd) / 2 + wet[0] * (1 - wd) / 2);
+          dry[0] = left[i];
+          dry[1] = right[i];
+          phaseA = (phaseA + now.rateA) % 1;
+          phaseB = (phaseB + now.rateB) % 1;
+          for (let c = 0; c < 2; c++) {
+            pre[c][w] = dry[c];
+            let x = read(pre[c], w, now.pre);
+            for (let j = 0; j < 4; j++) {
+              const buf = smear[c][j], at = smearAt[c][j], held = buf[at], y = held - now.smear * x;
+              buf[at] = x + now.smear * y;
+              smearAt[c][j] = at + 1 === buf.length ? 0 : at + 1;
+              x = y;
+            }
+            early[c][w2] = x + fedBack[c] * now.space;
+            fed[c] = x;
+          }
+          // Early reflections.
+          for (let c = 0; c < 2; c++) {
+            let sum = 0, size = 0;
+            for (let j = 0; j < TAPS.length; j++) {
+              const wobble = now.wobbleA ? now.wobbleA * Math.sin(2 * Math.PI * (phaseA + j / 12 + c * 0.25)) : 0;
+              // Each echo quieter than the last, or (gated) all alike.
+              const loud = (1 - 0.65 * TAPS[j]) * (1 - now.shape) + 0.7 * now.shape;
+              const heard = read(early[c], w2, Math.max(1, now.spread * TAPS[j] * (1 + c * 0.031) + wobble));
+              sum += heard * SIGNS[(j + c * 5) % 12] * loud;
+              if (j >= 8) size += heard * SIGNS[(j + c * 3) % 12];
+            }
+            tap[c] = sum * 0.42;
+            fedBack[c] = Math.tanh(size * 0.45); // (held in bounds, however much is fed back)
+          }
+          const eL = tap[0] * (1 - now.cross) + tap[1] * now.cross, eR = tap[1] * (1 - now.cross) + tap[0] * now.cross;
+          // The tail.
+          back[0][w3] = fed[0] + eL * now.send;
+          back[1][w3] = fed[1] + eR * now.send;
+          const aL = back[0][w3], aR = back[1][w3];
+          const inL = aL * (1 - now.lateCross) + aR * now.lateCross, inR = aR * (1 - now.lateCross) + aL * now.lateCross;
+          let total = 0, lateL = 0, lateR = 0;
+          for (let k = 0; k < 8; k++) {
+            const buf = late[k], wobble = now.wobbleB ? now.wobbleB * Math.sin(2 * Math.PI * (phaseB + k / 8)) : 0;
+            const v = read(buf, lateAt[k], Math.max(2, now[`len${k}`] + wobble));
+            // The decay in three bands: a shelf for the lows and one for the highs.
+            const mid = now[`g${k}`];
+            let y = v * mid;
+            lows[k] += now.lowSplit * (y - lows[k]);
+            y += (now[`b${k}`] / mid - 1) * lows[k];
+            highs[k] += now.highSplit * (y - highs[k]);
+            out8[k] = highs[k] + (y - highs[k]) * Math.min(1, now[`h${k}`] / mid);
+            total += out8[k];
+            const signed = (k >> 1) & 1 ? -v : v;
+            if (k & 1) lateR += signed; else lateL += signed;
+          }
+          for (let k = 0; k < 8; k++) {
+            late[k][lateAt[k]] = out8[k] - total * 0.25 + (k & 1 ? inR : inL) * 0.5 + 1e-20;
+            lateAt[k] = lateAt[k] + 1 === late[k].length ? 0 : lateAt[k] + 1;
+          }
+          wet[0] = eL * now.early + lateL * 0.55 * now.late;
+          wet[1] = eR * now.early + lateR * 0.55 * now.late;
+          for (let c = 0; c < 2; c++) {
+            let v = wet[c];
+            for (let j = 0; j < 2; j++) {
+              const s = c * 4 + j;
+              cut[s] += now.low * (v - cut[s]);
+              v -= cut[s];
+              cut[s + 2] += now.high * (v - cut[s + 2]);
+              v = cut[s + 2];
+            }
+            wet[c] = v;
+          }
+          const mid = (wet[0] + wet[1]) / 2, side = ((wet[0] - wet[1]) / 2) * now.width;
+          out[0][i] = dry[0] * (1 - now.mix) + (mid + side) * now.mix;
+          out[1][i] = dry[1] * (1 - now.mix) + (mid - side) * now.mix;
+          w = w + 1 === pre[0].length ? 0 : w + 1;
+          w2 = w2 + 1 === early[0].length ? 0 : w2 + 1;
+          w3 = w3 + 1 === back[0].length ? 0 : w3 + 1;
         }
-        kept[0] = d;
-        was[0] = size; was[1] = damping; was[2] = width; was[3] = mix;
-        started = true;
         return out;
       },
     };
@@ -4157,7 +4301,7 @@
     return v.buffer;
   }
 
-  const api = { noteSteps, pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, shiftTones, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
+  const api = { noteSteps, pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, REVERB_MODES, REVERB_PRESETS, REVERB_START, reverbUpgrade, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, shiftTones, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
   api.source = String(dspModule); // for the background worker
   if (typeof module !== 'undefined') module.exports = api;
   else root.DSP = api;
