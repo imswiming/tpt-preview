@@ -7,6 +7,9 @@ const PaintUI = (() => {
   let panel = null, track = null, canvas, over, tool = 'paint', chosen = 0, alone = false;
   const brush = { ...P.BRUSH };
   let undo = [], redo = [], player = null, started = 0, settle = null, redraw = 0;
+  let wav = null; // the waveform view and the selections, in paintwave.js
+  // Tools that pick part of the spectrogram rather than paint on it.
+  const PICKERS = [['select', 'Select'], ['lasso', 'Lasso']];
 
   const spec = () => track.paint;
   const current = () => spec().layers[Math.min(chosen, spec().layers.length - 1)];
@@ -19,7 +22,7 @@ const PaintUI = (() => {
   }
   const remember = () => { undo.push(spec()); if (undo.length > 40) undo.shift(); redo = []; };
   const setLayer = (more, keep) => { if (!keep) remember(); commit({ layers: spec().layers.map((l, n) => (n === chosen ? { ...l, ...more } : l)) }); };
-  const step = (from, to) => { if (!from.length) return; to.push(spec()); track.paint = from.pop(); chosen = Math.min(chosen, spec().layers.length - 1); commit({}); show(); };
+  const step = (from, to) => { if (!from.length) return; to.push(spec()); track.paint = from.pop(); chosen = Math.min(chosen, spec().layers.length - 1); wav.reset(); commit({}); show(); };
 
   // ------------------------------------------------------------------ picture
   const RAMP = [[0, 12, 14, 20], [0.25, 45, 30, 110], [0.5, 170, 40, 120], [0.75, 250, 120, 40], [1, 255, 250, 200]];
@@ -32,6 +35,7 @@ const PaintUI = (() => {
     redraw = requestAnimationFrame(() => {
       redraw = 0;
       if (!panel || panel.hidden) return;
+      wav.later();
       const g = canvas.getContext('2d'), img = g.createImageData(W, H);
       const [tone, noise] = P.composite(alone ? [{ ...current(), visible: true, opacity: 1, blend: 'add' }] : spec().layers);
       for (let y = 0; y < H; y++) {
@@ -52,7 +56,10 @@ const PaintUI = (() => {
     requestAnimationFrame(guides);
     const w = over.clientWidth, h = over.clientHeight;
     if (over.width !== w || over.height !== h) { over.width = w; over.height = h; }
-    const g = over.getContext('2d'), sx = w / W, sy = h / H, s = spec();
+    const s = spec(), [va, vb] = wav.shared(), sx = w / (W * (vb - va)), sy = h / H, left = va * W;
+    // Cells and time (0 to 1) to pixels, at whatever stretch of time is in view.
+    const X = (x) => (x - left) * sx, U = (u) => ((u - va) / (vb - va)) * w;
+    const g = over.getContext('2d');
     g.clearRect(0, 0, w, h);
     g.font = '10px sans-serif';
     for (let f = 55; f < 16000; f *= 2) {
@@ -62,22 +69,23 @@ const PaintUI = (() => {
     }
     const beats = s.sync ? s.beats : 8;
     g.fillStyle = 'rgba(255,255,255,0.1)';
-    for (let i = 1; i < beats; i++) g.fillRect((i / beats) * w, 0, 1, h);
+    for (let i = 1; i < beats; i++) g.fillRect(U(i / beats), 0, 1, h);
+    wav.paintGuides(g, (x) => X(x + 0.5), (y) => h - (y + 0.5) * sy, w, h);
     g.strokeStyle = '#fff';
     if (dragged) {
       const [a, b] = dragged;
       g.beginPath();
-      if (tool === 'line') { g.moveTo(a[0] * sx, h - a[1] * sy); g.lineTo(b[0] * sx, h - b[1] * sy); }
-      else if (tool === 'rect') g.rect(a[0] * sx, h - a[1] * sy, (b[0] - a[0]) * sx, (a[1] - b[1]) * sy);
-      else g.ellipse(((a[0] + b[0]) / 2) * sx, h - ((a[1] + b[1]) / 2) * sy, Math.abs(b[0] - a[0]) * sx / 2, Math.abs(b[1] - a[1]) * sy / 2, 0, 0, 2 * Math.PI);
+      if (tool === 'line') { g.moveTo(X(a[0]), h - a[1] * sy); g.lineTo(X(b[0]), h - b[1] * sy); }
+      else if (tool === 'rect') g.rect(X(a[0]), h - a[1] * sy, (b[0] - a[0]) * sx, (a[1] - b[1]) * sy);
+      else g.ellipse(X((a[0] + b[0]) / 2), h - ((a[1] + b[1]) / 2) * sy, Math.abs(b[0] - a[0]) * sx / 2, Math.abs(b[1] - a[1]) * sy / 2, 0, 0, 2 * Math.PI);
       g.stroke();
-    } else if (pointer && tool !== 'move') {
+    } else if (pointer && tool !== 'move' && !picking()) {
       // The brush's edge, found from what it would paint.
       const rx = brush.width, ry = brush.height, r = Math.max(rx, ry);
       g.fillStyle = 'rgba(255,255,255,0.8)';
       for (let dy = -r; dy <= r; dy += 0.5) {
         for (let dx = -r; dx <= r; dx += 0.5) {
-          if (P.weight(brush, dx, dy) > 0 && (!P.weight(brush, dx + 0.5, dy) || !P.weight(brush, dx - 0.5, dy) || !P.weight(brush, dx, dy + 0.5) || !P.weight(brush, dx, dy - 0.5))) g.fillRect((pointer[0] + dx) * sx, h - (pointer[1] + dy) * sy, 1.5, 1.5);
+          if (P.weight(brush, dx, dy) > 0 && (!P.weight(brush, dx + 0.5, dy) || !P.weight(brush, dx - 0.5, dy) || !P.weight(brush, dx, dy + 0.5) || !P.weight(brush, dx, dy - 0.5))) g.fillRect(X(pointer[0] + dx), h - (pointer[1] + dy) * sy, 1.5, 1.5);
         }
       }
     }
@@ -86,9 +94,19 @@ const PaintUI = (() => {
       let u = (audioContext.currentTime - started) / L;
       if (s.direction === 'ping-pong') { u %= 2; if (u > 1) u = 2 - u; } else { u = s.mode === 'loop' ? u % 1 : Math.min(1, u); if (s.direction === 'backward') u = 1 - u; }
       g.fillStyle = '#7fffd4';
-      g.fillRect(u * w - 1, 0, 2, h);
-    }
+      g.fillRect(U(u) - 1, 0, 2, h);
+      wav.frame(u);
+    } else wav.frame(-1);
   }
+  // Selecting, or drawing an envelope over a selection, takes the pointer from the brushes.
+  const picking = () => PICKERS.some(([id]) => id === tool) || (wav.hasPaintSelection() && !!wav.envelope());
+  // The spectrogram is stretched and slid to show the same stretch of time as the waveform.
+  function place([va, vb]) {
+    canvas.style.width = `${100 / (vb - va)}%`;
+    canvas.style.left = `${(-va / (vb - va)) * 100}%`;
+  }
+  // A playing loop picks a change up while the pointer is still down.
+  const hearNow = () => { if (player && player.loop) start(true); };
 
   // ------------------------------------------------------------------ playing
   function stopIt() { if (player) { player.onended = null; player.stop(); player = null; } if (panel) panel.querySelector('.playPaint').textContent = '▶ Play'; }
@@ -98,7 +116,7 @@ const PaintUI = (() => {
     audioContext = audioContext || new AudioContext();
     audioContext.resume();
     const loops = s.mode === 'loop', period = loops && s.direction === 'ping-pong' ? 2 * L : L;
-    const data = P.render({ ...s, mode: loops ? 'loop' : 'once' }, 0, loops ? period : L, sr, bpm);
+    const data = wav.soundFor(loops ? period : L);
     const buffer = audioContext.createBuffer(1, loops ? period : data.length, sr);
     buffer.copyToChannel(data.subarray(0, buffer.length), 0);
     const was = keep && player ? (audioContext.currentTime - started) % (period / sr) : 0;
@@ -115,11 +133,12 @@ const PaintUI = (() => {
 
   // ------------------------------------------------------------------ painting
   function wire() {
-    const cell = (e) => { const r = over.getBoundingClientRect(); return [((e.clientX - r.left) / r.width) * W - 0.5, (1 - (e.clientY - r.top) / r.height) * H - 0.5]; };
+    const cell = (e) => { const r = over.getBoundingClientRect(), [va, vb] = wav.shared(); return [(va + ((e.clientX - r.left) / r.width) * (vb - va)) * W - 0.5, (1 - (e.clientY - r.top) / r.height) * H - 0.5]; };
     over.onpointerleave = () => { pointer = null; };
     over.onpointermove = (e) => { pointer = cell(e); };
     over.onpointerdown = (down) => {
       down.preventDefault();
+      if (picking()) return wav.paintDown(down, cell, over);
       if (!current().visible) return status('That layer is hidden.');
       const from = cell(down), shaped = tool === 'line' || tool === 'rect' || tool === 'ellipse';
       remember();
@@ -137,7 +156,7 @@ const PaintUI = (() => {
         last = to;
         picture();
         // A loop that is playing picks the change up while the brush is still moving.
-        if (player && player.loop && !shaped && performance.now() - heard > 350) { start(true); heard = performance.now(); }
+        if (player && player.loop && !shaped && performance.now() - heard > 350) { wav.forget(); start(true); heard = performance.now(); }
       };
       const up = () => {
         window.removeEventListener('pointermove', move);
@@ -210,7 +229,7 @@ const PaintUI = (() => {
         button('▲', 'Move up', () => swap(1)), button('▼', 'Move down', () => swap(-1)),
         button('✕', 'Delete layer', () => { if (spec().layers.length < 2) return; remember(); const next = spec().layers.filter((_, n) => n !== chosen); chosen = Math.max(0, chosen - 1); commit({ layers: next }); show(); })),
       choice('Sounds as ', l.kind, [['tone', 'Tones'], ['noise', 'Noise']], (v) => { setLayer({ kind: v }); show(); }, 'Tones are clean pitches; noise is breathy, for drums and air'),
-      choice('Blend ', l.blend, [['add', 'Add'], ['subtract', 'Subtract'], ['mask', 'Mask']], (v) => { setLayer({ blend: v }); show(); }, 'Subtract cuts into the layers below; mask keeps only what it covers'),
+      choice('Blend ', l.blend, [['add', 'Add'], ['subtract', 'Subtract'], ['replace', 'Replace'], ['mask', 'Mask']], (v) => { setLayer({ blend: v }); show(); }, 'Subtract cuts into the layers below; replace is all that is heard where it is painted; mask keeps only what it covers'),
       slider('Opacity ', l.opacity, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => setLayer({ opacity: v }, true)),
       choice('Filter ', '', [['', 'Apply to this layer…'], ...P.FILTERS.map((f) => [f, f])], (v) => { if (v) { setLayer({ data: P.filter(current().data, v) }); show(); } }),
       button('Load a sound as a layer', 'Turns a recording into paint you can edit', () => file.click()), file);
@@ -235,7 +254,7 @@ const PaintUI = (() => {
     const only = make('input', { type: 'checkbox', checked: alone });
     only.onchange = () => { alone = only.checked; picture(); };
     panel.querySelector('.paintTools').replaceChildren(
-      ...P.TOOLS.map(([id, name]) => button(name, '', () => { tool = id; show(); }, tool === id ? 'on' : '')));
+      ...[...PICKERS, ...P.TOOLS].map(([id, name]) => button(name, '', () => { tool = id; show(); }, tool === id ? 'on' : '')));
     panel.querySelector('.paintBrush').replaceChildren(
       choice('Shape ', brush.shape, P.SHAPES.map((v) => [v, v]), (v) => { brush.shape = v; }),
       slider('Width ', brush.width, 1, 200, 1, px, set('width'), 'Along time (wheel over the canvas resizes)'),
@@ -244,7 +263,8 @@ const PaintUI = (() => {
       slider('Strength ', brush.strength, 0.05, 1, 0.05, pct, set('strength'), 'How loud it paints, or how hard the tool works'),
       ...(tool === 'harmonics' ? [slider('Harmonics ', brush.harmonics, 2, 24, 1, px, set('harmonics')), slider('Fall-off ', brush.falloff, 0, 3, 0.1, (v) => v.toFixed(1), set('falloff'))] : []),
       make('label', {}, only, ' Show only this layer'));
-    panel.querySelector('.paintSide').replaceChildren(layerList());
+    panel.querySelector('.paintSide').replaceChildren(layerList(), wav.layerList());
+    wav.refresh();
     picture();
   }
 
@@ -254,14 +274,18 @@ const PaintUI = (() => {
     if (!panel) {
       canvas = make('canvas', { width: W, height: H, className: 'paintCanvas' });
       over = make('canvas', { className: 'paintOver' });
+      wav = PaintWave({ P, make, button, choice, slider, spec, commit: () => commit({}), remember, place, picture, show, hear: hearNow,
+        set: (next) => { track.paint = next; }, data: () => current().data, visible: () => current().visible, tool: () => tool,
+        setData: (data) => { track.paint = { ...spec(), layers: spec().layers.map((l, n) => (n === chosen ? { ...l, data } : l)) }; } });
       panel = make('div', { id: 'paintPanel', hidden: true }, make('div', { className: 'paintHead beatHead' }), make('div', { className: 'paintBrush' }),
-        make('div', { className: 'paintBody' }, make('div', { className: 'paintTools' }), make('div', { className: 'paintStage' }, canvas, over), make('div', { className: 'paintSide' })));
+        make('div', { className: 'paintBody' }, make('div', { className: 'paintTools' }), make('div', { className: 'paintMain' }, make('div', { className: 'paintStage' }, canvas, over), wav.mount()), make('div', { className: 'paintSide' })));
       document.body.append(panel);
       wire();
       window.addEventListener('keydown', (e) => {
-        if (panel.hidden || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'range') return;
+        if (panel.hidden || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && !['range', 'checkbox'].includes(e.target.type)) return;
         const key = e.key.toLowerCase();
-        if (e.key === 'Escape') close();
+        if (wav.key(e)) { /* used on the selection */ }
+        else if (e.key === 'Escape') close();
         else if (e.key === ' ') { if (player) stopIt(); else start(); }
         else if ((e.ctrlKey || e.metaKey) && key === 'z') { if (e.shiftKey) step(redo, undo); else step(undo, redo); }
         else if ((e.ctrlKey || e.metaKey) && key === 'y') step(redo, undo);
@@ -271,7 +295,7 @@ const PaintUI = (() => {
         e.stopImmediatePropagation();
       }, true);
     }
-    if (track !== t) { undo = []; redo = []; chosen = 0; }
+    if (track !== t) { undo = []; redo = []; chosen = 0; if (wav) wav.newTrack(); }
     track = t;
     soundOf(track);
     panel.hidden = false;

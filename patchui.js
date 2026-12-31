@@ -155,6 +155,9 @@ const PatchUI = (() => {
       path.onclick = () => edit((p) => p.cables.splice(n, 1));
       cables.append(path);
     });
+    // A loop that can't go round as often as asked says so.
+    const notes = Modular.loopNotes(patch);
+    for (const el of world.querySelectorAll('[data-loop]')) el.textContent = notes.get(el.dataset.loop) || '';
   }
 
   function control(m, c) {
@@ -163,8 +166,8 @@ const PatchUI = (() => {
     if (c.names) {
       const pickOne = make('select');
       if (c.tracks) {
-        pickOne.add(new Option('Choose a track…', 0));
-        for (const t of state.tracks) if (!(open.kind === 'synth' && t.patch === open.patch())) pickOne.add(new Option(t.name, t.id));
+        pickOne.add(new Option(!c.midi ? 'Choose a track…' : open.kind === 'synth' ? 'The note played' : 'None (middle C, held)', 0));
+        for (const t of state.tracks) if (!(open.kind === 'synth' && t.patch === open.patch()) && (!c.midi || t.midi)) pickOne.add(new Option(t.name, t.id));
       } else c.names.forEach((name, n) => pickOne.add(new Option(name, n)));
       pickOne.value = value;
       pickOne.onchange = () => {
@@ -434,6 +437,12 @@ const PatchUI = (() => {
           make('div', {}, ...def.outputs.map((label, i) => port(m.id, true, i, label)))),
         make('div', { className: 'params' }, ...def.params.map((c) => control(m, c))));
       if (m.type === 'life') box.append(lifeGrid(m));
+      if (m.type === 'loop') {
+        const note = make('small', { title: 'Wire send through any modules back to return' });
+        note.dataset.loop = m.id;
+        box.append(note);
+        box.addEventListener('change', wires);
+      }
       const editor = m.type === 'shape' ? shapeEditor(m) : m.type === 'fx_graph' ? eqEditor(m) : null;
       if (editor) {
         box.classList.add(m.type);

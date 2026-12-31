@@ -40,7 +40,7 @@ const Instruments = (() => {
       // (Where modulators move the blocks, a note has the hit they make of it.)
       const links = Midi.linksOf(drive), beat = (60 / bpm) * sr, start = grid().offset * sr;
       for (const n of notes) {
-        const timing = { start: Math.max(0, Math.round(start + n.start * beat)), held: Math.round(n.length * beat) };
+        const timing = Midi.timingOf(n, Math.max(0, Math.round(start + n.start * beat)), Math.round(n.length * beat));
         const made = Midi.drumHitKey(n, links, voice, sr, timing);
         if (!(made.key in hits)) hits[made.key] = Midi.drumHit(made.voice, made.semis, sr);
       }

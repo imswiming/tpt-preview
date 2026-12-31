@@ -5,74 +5,243 @@
   'use strict';
 
   const DSP = () => root.DSP || require('./dsp.js');
-  const TAU = 2 * Math.PI, N = 4096, H = 256, BLOCK = 128, MOST = 100;
+  const TAU = 2 * Math.PI, H = 256, BLOCK = 128, MOST = 120;
+  // The fewest frames a partial must last, how much smoothness is asked of it, and the steps of the
+  // two goes at finding its values.
+  const SHORTEST = 6, SMOOTH = 0.01, ROUNDS = [9, 7];
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-  const hann = Float64Array.from({ length: N }, (_, i) => 0.5 - 0.5 * Math.cos((TAU * i) / N));
 
   // ------------------------------------------------------------------ analysis
-  function analyse(data, sr) {
-    const frames = Math.ceil(data.length / H) + 1, re = new Float64Array(N), im = new Float64Array(N);
-    const left = new Float64Array(data.length + N), weight = new Float64Array(data.length + N);
-    const partials = [];
-    let active = [], top = 1e-9;
+  // Peaks are looked for through long windows for low pitches and shorter ones further up, as
+  // [window, from Hz, to Hz]. Moving sounds (vibrato, sweeps) are best followed with the first set; steady
+  // ones with tones close together (chords, detuned pads) are told apart better by the second.
+  const QUICK = [[4096, 0, 900], [2048, 900, 4000], [1024, 4000, 1e9]];
+  const FINE = [[4096, 0, 2500], [2048, 2500, 6000], [1024, 6000, 1e9]];
+  // Then what those missed is looked through once more, low down, through a shorter window: a kick or
+  // tom falls in pitch and strength too fast for the long one. (Higher up is left as noise.)
+  const AGAIN = [[2048, 0, 1000]];
+  function peaksOf(data, sr, frames, bands) {
+    let top = 1e-9;
     for (let i = 0; i < data.length; i++) top = Math.max(top, Math.abs(data[i]));
-    const floor = top * 10 ** (-75 / 20), windowSum = N / 2;
-    for (let f = 0; f < frames; f++) {
-      const from = f * H - N / 2;
-      for (let i = 0; i < N; i++) { const j = from + i; re[i] = j >= 0 && j < data.length ? data[j] * hann[i] : 0; im[i] = 0; }
-      DSP().fft(re, im, false);
-      const mag = new Float64Array(N / 2 + 1);
-      let most = 0;
-      for (let b = 0; b <= N / 2; b++) { mag[b] = Math.hypot(re[b], im[b]); if (mag[b] > most) most = mag[b]; }
-      let peaks = [];
-      for (let b = 2; b < N / 2 - 2; b++) {
-        if (!(mag[b] > mag[b - 1] && mag[b] >= mag[b + 1] && mag[b] > mag[b - 2] && mag[b] > mag[b + 2])) continue;
-        const a = Math.log(mag[b - 1] + 1e-12), m = Math.log(mag[b] + 1e-12), c = Math.log(mag[b + 1] + 1e-12), d = (0.5 * (a - c)) / (a - 2 * m + c || 1);
-        const amp = (2 * Math.exp(m - 0.25 * (a - c) * d)) / windowSum;
-        // A steady sine stands well clear of its surroundings; noise does not.
-        // (It falls well away on both sides, within a few bins: the next harmonic may be only nine off.)
-        let below = mag[b], above = mag[b];
-        for (let k = 1; k <= 5; k++) { if (mag[b - k] < below) below = mag[b - k]; if (mag[b + k] < above) above = mag[b + k]; }
-        if (amp < floor || mag[b] < most * 0.001 || mag[b] < Math.max(below, above) * 3) continue;
-        // (The phase at the frame's middle: the window starts half a frame before it.)
-        peaks.push({ b, freq: ((b + d) * sr) / N, amp, phase: Math.atan2(im[b], re[b]) + Math.PI * b });
+    const floor = top * 10 ** (-75 / 20), found = Array.from({ length: frames }, () => []);
+    for (const [N, lowest, highest] of bands) {
+      const re = new Float64Array(N), im = new Float64Array(N), mag = new Float64Array(N / 2 + 1);
+      const hann = Float64Array.from({ length: N }, (_, i) => 0.5 - 0.5 * Math.cos((TAU * i) / N));
+          for (let f = 0; f < frames; f++) {
+        const from = f * H - N / 2;
+        for (let i = 0; i < N; i++) { const j = from + i; re[i] = j >= 0 && j < data.length ? data[j] * hann[i] : 0; im[i] = 0; }
+        DSP().fft(re, im, false);
+        let most = 0;
+        for (let b = 0; b <= N / 2; b++) { mag[b] = Math.hypot(re[b], im[b]); if (mag[b] > most) most = mag[b]; }
+        for (let b = 2; b < N / 2 - 5; b++) {
+          if (!(mag[b] > mag[b - 1] && mag[b] >= mag[b + 1] && mag[b] > mag[b - 2] && mag[b] > mag[b + 2])) continue;
+          const a = Math.log(mag[b - 1] + 1e-12), m = Math.log(mag[b] + 1e-12), c = Math.log(mag[b + 1] + 1e-12), d = (0.5 * (a - c)) / (a - 2 * m + c || 1);
+          const freq = ((b + d) * sr) / N, amp = (4 * Math.exp(m - 0.25 * (a - c) * d)) / N;
+          if (freq < lowest || freq >= highest || freq < 18 || freq > sr * 0.45) continue;
+          // A steady sine stands well clear of its surroundings; noise does not.
+          // (It falls well away on both sides, within a few bins: the next harmonic may be only nine off.)
+          let below = mag[b], above = mag[b];
+          for (let k = 1; k <= 5; k++) { const l = mag[Math.abs(b - k)]; if (l < below) below = l; if (mag[b + k] < above) above = mag[b + k]; }
+          if (amp < floor || mag[b] < most * 0.001 || mag[b] < Math.max(below, above) * 3) continue;
+          found[f].push({ freq, amp });
+        }
       }
-      peaks = peaks.sort((x, y) => y.amp - x.amp).slice(0, MOST);
+    }
+    return found.map((list) => list.sort((x, y) => y.amp - x.amp).slice(0, MOST));
+  }
+  // The peaks joined up frame to frame into partials.
+  function tracksOf(found, sr) {
+    const tracks = [];
+    let active = [];
+    found.forEach((peaks, f) => {
       const taken = new Set(), next = [];
       for (const p of peaks) {
-        let best = null, gap = Math.max((1.5 * sr) / N, p.freq * 0.03);
+        let best = null, gap = Math.max((1.5 * sr) / 4096, p.freq * 0.03);
         for (const t of active) { const g = Math.abs(t.last - p.freq); if (!taken.has(t) && g < gap) { best = t; gap = g; } }
-        if (!best) { best = { start: f, freq: [], amp: [], phase: p.phase, bins: [] }; partials.push(best); }
+        if (!best) { best = { start: f, freq: [] }; tracks.push(best); }
         taken.add(best);
-        best.freq.push(p.freq); best.amp.push(p.amp); best.bins.push(p.b); best.last = p.freq;
+        best.freq.push(p.freq); best.last = p.freq;
         next.push(best);
       }
       active = next;
+    });
+    // (A low drum is over in a few frames. Higher up, anything that short is most likely noise.)
+    return tracks.filter((t) => t.freq.length >= (t.freq[0] < 600 ? 3 : SHORTEST));
+  }
+
+  // A partial's wave: a steady turn from each frame to the next (rad per sample), and where the turn
+  // has got to at each frame. Its strength and shift of phase at each frame sit on top of that.
+  function carrier(p, sr) {
+    const n = p.freq.length, turn = new Float64Array(n), phi = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      turn[i] = (Math.PI * (p.freq[i] + p.freq[Math.min(n - 1, i + 1)])) / sr;
+      if (i) phi[i] = phi[i - 1] + turn[i - 1] * H;
     }
-    const kept = partials.filter((p) => p.freq.length >= 4);
-    // What the kept partials don't claim is the leftover, as sound.
-    const claimed = Array.from({ length: frames }, () => []);
-    for (const p of kept) p.bins.forEach((b, i) => claimed[p.start + i].push(b));
-    for (let f = 0; f < frames; f++) {
-      const from = f * H - N / 2;
-      for (let i = 0; i < N; i++) { const j = from + i; re[i] = j >= 0 && j < data.length ? data[j] * hann[i] : 0; im[i] = 0; }
-      DSP().fft(re, im, false);
-      for (const b of claimed[f]) {
-        for (let k = -2; k <= 2; k++) {
-          const at = b + k;
-          if (at <= 0 || at >= N / 2) continue;
-          re[at] = im[at] = re[N - at] = im[N - at] = 0;
+    return { turn, phi };
+  }
+  // Adds the partial (re, im at each frame, straight between them) to `out`; or, given `from`, adds to
+  // gr and gi how much each frame's re and im would take up of `from` (the other way round).
+  function walk(start, wave, re, im, out, from, gr, gi, length) {
+    for (let i = 0; i + 1 < re.length; i++) {
+      const at = (start + i) * H, end = Math.min(H, length - at);
+      if (end <= 0) break;
+      const c = Math.cos(wave.turn[i]), s = Math.sin(wave.turn[i]);
+      let x = Math.cos(wave.phi[i]), y = Math.sin(wave.phi[i]);
+      if (from) {
+        let a0 = 0, a1 = 0, b0 = 0, b1 = 0;
+        for (let j = 0; j < end; j++) {
+          const v = from[at + j], w = j / H, p = v * x, q = v * y, next = x * c - y * s;
+          a0 += p - p * w; a1 += p * w; b0 -= q - q * w; b1 -= q * w;
+          y = x * s + y * c; x = next;
+        }
+        gr[i] += a0; gr[i + 1] += a1; gi[i] += b0; gi[i + 1] += b1;
+      } else {
+        let a = re[i], b = im[i];
+        const da = (re[i + 1] - a) / H, db = (im[i + 1] - b) / H;
+        for (let j = 0; j < end; j++) {
+          out[at + j] += a * x - b * y;
+          a += da; b += db;
+          const next = x * c - y * s;
+          y = x * s + y * c; x = next;
         }
       }
-      DSP().fft(re, im, true);
-      for (let i = 0; i < N; i++) { const j = from + i; if (j >= 0 && j < data.length) { left[j] += re[i] * hann[i]; weight[j] += hann[i] * hann[i]; } }
     }
-    const noise = new Float32Array(data.length);
-    for (let i = 0; i < data.length; i++) noise[i] = left[i] / (weight[i] || 1);
-    return {
-      sr, length: data.length, frames, noise,
-      partials: kept.map((p) => ({ start: p.start, phase: p.phase, freq: Float32Array.from(p.freq), amp: Float32Array.from(p.amp) })),
+  }
+
+  // How strong and at what phase each partial is at each frame: the values that together leave the
+  // least of the recording unexplained (least squares, by conjugate gradients), all partials at once, so
+  // ones close together don't both claim the same sound. A little smoothness is asked of each, so that
+  // noise is left as noise.
+  function solve(data, sr, tracks, rounds) {
+    const offsets = [];
+    let size = 0;
+    for (const t of tracks) { offsets.push(size); size += t.freq.length; }
+    const z = new Float64Array(2 * size), free = new Uint8Array(size);
+    tracks.forEach((t, n) => { for (let i = 0; i < t.freq.length; i++) free[offsets[n] + i] = (i > 0 || !t.fadeIn) && (i + 1 < t.freq.length || !t.fadeOut) ? 1 : 0; });
+    const part = (v, n, side) => v.subarray(side * size + offsets[n], side * size + offsets[n] + tracks[n].freq.length);
+    let waves = tracks.map((t) => carrier(t, sr));
+    const made = new Float64Array(data.length);
+    const forward = (v) => { made.fill(0); tracks.forEach((t, n) => walk(t.start, waves[n], part(v, n, 0), part(v, n, 1), made, null, null, null, data.length)); return made; };
+    const back = (signal, g) => { g.fill(0); tracks.forEach((t, n) => walk(t.start, waves[n], part(g, n, 0), part(g, n, 1), null, signal, part(g, n, 0), part(g, n, 1), data.length)); };
+    const own = H / 3, smooth = SMOOTH * own, small = 0.002 * own;
+    const penalty = (v, g) => {
+      tracks.forEach((t, n) => {
+        for (let side = 0; side < 2; side++) {
+          const x = part(v, n, side), y = part(g, n, side);
+          for (let i = 1; i + 1 < x.length; i++) { const d = smooth * (x[i - 1] - 2 * x[i] + x[i + 1]); y[i - 1] += d; y[i] -= 2 * d; y[i + 1] += d; }
+          for (let i = 0; i < x.length; i++) y[i] += small * x[i];
+        }
+      });
+      for (let i = 0; i < size; i++) if (!free[i]) g[i] = g[i + size] = 0;
     };
+    const r = new Float64Array(2 * size), d = new Float64Array(2 * size), q = new Float64Array(2 * size), diag = own + 6 * smooth + small;
+    const descend = (times) => {
+      // What is left to explain, seen from each value.
+      const rest = forward(z);
+      for (let i = 0; i < data.length; i++) rest[i] = data[i] - rest[i];
+      back(rest, r);
+      q.fill(0); penalty(z, q);
+      let rho = 0;
+      for (let i = 0; i < 2 * size; i++) { r[i] = free[i % size] ? r[i] - q[i] : 0; d[i] = r[i] / diag; rho += r[i] * d[i]; }
+      for (let it = 0; it < times && rho > 1e-20; it++) {
+        back(forward(d), q);
+        penalty(d, q);
+        let dq = 0;
+        for (let i = 0; i < 2 * size; i++) dq += d[i] * q[i];
+        const step = rho / (dq || 1);
+        let next = 0;
+        for (let i = 0; i < 2 * size; i++) { z[i] += step * d[i]; r[i] -= step * q[i]; next += (r[i] * r[i]) / diag; }
+        for (let i = 0; i < 2 * size; i++) d[i] = r[i] / diag + (next / rho) * d[i];
+        rho = next;
+      }
+    };
+    rounds.forEach((times, round) => {
+      descend(times);
+      if (round === rounds.length - 1) return;
+      // A phase that keeps turning means the pitch was a little out: the wave takes the turn over.
+      tracks.forEach((t, n) => {
+        const re = part(z, n, 0), im = part(z, n, 1), before = waves[n], freq = t.freq.slice();
+        for (let i = 0; i < freq.length; i++) {
+          const a = Math.max(0, i - 1), b = Math.min(freq.length - 1, i + 1);
+          const turned = Math.atan2(im[b] * re[a] - re[b] * im[a], re[b] * re[a] + im[b] * im[a]) / (b - a || 1);
+          freq[i] = clamp(t.freq[i] + clamp((turned * sr) / (TAU * H), -sr / H / 6, sr / H / 6), 1, sr * 0.47);
+        }
+        t.freq = freq;
+        const after = (waves[n] = carrier(t, sr));
+        for (let i = 0; i < freq.length; i++) {
+          const by = before.phi[i] - after.phi[i], c = Math.cos(by), s = Math.sin(by), a = re[i], b = im[i];
+          re[i] = a * c - b * s; im[i] = a * s + b * c;
+        }
+      });
+    });
+    return tracks.map((t, n) => ({ re: part(z, n, 0), im: part(z, n, 1) }));
+  }
+
+  // The partials of a model added back up, at the model's own rate, exactly as they play unchanged.
+  function sines(model) {
+    const out = new Float64Array(model.length);
+    for (const p of model.partials) {
+      const re = Float64Array.from(p.amp, (a, i) => a * Math.cos(p.ph[i])), im = Float64Array.from(p.amp, (a, i) => a * Math.sin(p.ph[i]));
+      walk(p.start, carrier(p, model.sr), re, im, out, null, null, null, model.length);
+    }
+    return out;
+  }
+
+  // Whichever set of windows accounts for more of the loudest second and a half. (It takes a clear win
+  // to pick the long ones, which would otherwise take more of any noise into the sines.)
+  function bandsFor(data, sr) {
+    const most = Math.round(1.5 * sr);
+    let from = 0;
+    if (data.length > most) {
+      let best = -1;
+      for (let at = 0; at + most <= data.length; at += most >> 2) {
+        let e = 0;
+        for (let i = at; i < at + most; i += 4) e += data[i] * data[i];
+        if (e > best) { best = e; from = at; }
+      }
+    }
+    const piece = data.subarray(from, from + most), frames = Math.ceil(piece.length / H) + 1;
+    const missed = (bands) => {
+      const made = sines({ sr, length: piece.length, partials: fit(piece, sr, frames, bands) });
+      let e = 0;
+      for (let i = 0; i < piece.length; i++) e += (piece[i] - made[i]) ** 2;
+      return e;
+    };
+    return missed(FINE) < 0.7 * missed(QUICK) ? FINE : QUICK;
+  }
+  // The partials found through these windows, with their values fitted to `data`.
+  function fit(data, sr, frames, bands) {
+    const tracks = tracksOf(peaksOf(data, sr, frames, bands), sr);
+    // Each is given a frame to fade in from nothing and one to fade out to it.
+    for (const t of tracks) {
+      t.fadeIn = t.start > 0;
+      t.fadeOut = t.start + t.freq.length < frames;
+      if (t.fadeIn) { t.start--; t.freq.unshift(t.freq[0]); }
+      if (t.fadeOut) t.freq.push(t.freq[t.freq.length - 1]);
+    }
+    const values = solve(data, sr, tracks, ROUNDS);
+    return tracks.map((t, n) => {
+      const { re, im } = values[n];
+      const amp = Float32Array.from(re, (a, i) => Math.hypot(a, im[i])), ph = Float32Array.from(re, (a, i) => Math.atan2(im[i], a));
+      // (`phase` is where its wave is at its first frame, for making it afresh at another pitch.)
+      return { start: t.start, phase: ph[Math.min(1, ph.length - 1)], freq: Float32Array.from(t.freq), amp, ph };
+    });
+  }
+
+  function analyse(data, sr) {
+    const frames = Math.ceil(data.length / H) + 1;
+    const partials = [];
+    let rest = data;
+    for (const bands of [bandsFor(data, sr), AGAIN]) {
+      const found = fit(rest, sr, frames, bands);
+      partials.push(...found);
+      // The leftover is what the partials, made just as they will be played, don't account for: added
+      // back together they are the recording.
+      const made = sines({ sr, length: data.length, partials: found }), before = rest;
+      rest = Float32Array.from(before, (v, i) => v - made[i]);
+    }
+    // (The last subtraction is rounded once, so sines plus leftover is the recording to within a float.)
+    return { v: 2, sr, length: data.length, frames, noise: rest, partials };
   }
 
   // The pitch (Hz) whose harmonics hold the most of the sound.
@@ -129,6 +298,95 @@
   }
 
   // ----------------------------------------------------------------- synthesis
+  // The leftover at the rate being played at (band-limited, so it still cancels with nothing it shouldn't).
+  const resampled = new WeakMap(); // leftover -> rate -> the sound
+  function leftover(model, sr) {
+    if (sr === model.sr) return model.noise;
+    let made = resampled.get(model.noise);
+    if (!made) resampled.set(model.noise, (made = new Map()));
+    let out = made.get(sr);
+    if (out) return out;
+    const src = model.noise, step = model.sr / sr, cut = Math.min(1, sr / model.sr), reach = 16 / cut;
+    out = new Float32Array(Math.round(src.length / step));
+    for (let i = 0; i < out.length; i++) {
+      const x = i * step;
+      let v = 0;
+      for (let k = Math.max(0, Math.ceil(x - reach)); k <= Math.min(src.length - 1, x + reach); k++) {
+        const d = x - k, a = Math.PI * d * cut;
+        v += src[k] * (d === 0 ? cut : Math.sin(a) / (Math.PI * d)) * (0.5 + 0.5 * Math.cos((Math.PI * d) / reach));
+      }
+      out[i] = v;
+    }
+    made.set(sr, out);
+    return out;
+  }
+
+  // The partials of a model whose phases are known. Each is heard as recorded, plus however far its
+  // wave has been moved from the recording's by the settings: nothing moved, nothing differs, and a
+  // setting that is turned only moves it on from there, without a jump.
+  // A voice is one reading through the recording: output samples i0..i1, reading `from` (samples of
+  // the model) and moving `ds` of them a sample, faded in and out where a loop joins.
+  function known(out, model, voices, sr, semis, get, f0) {
+    const rate = sr / model.sr, parts = model.partials;
+    const waves = parts.map((p) => carrier(p, model.sr));
+    const reals = parts.map((p) => Float64Array.from(p.amp, (a, i) => a * Math.cos(p.ph[i])));
+    const imags = parts.map((p) => Float64Array.from(p.amp, (a, i) => a * Math.sin(p.ph[i])));
+    for (const voice of voices) {
+      const { i0, i1, from, ds } = voice, blocks = new Map();
+      // The settings as they are over one block of output.
+      const settings = (b) => {
+        let c = blocks.get(b);
+        if (!c) {
+          const u = clamp((from + (Math.max(i0, b * BLOCK) - i0) * ds) / model.length, 0, 1);
+          blocks.set(b, (c = { ratio: 2 ** ((semis + get('pitch', u)) / 12), stretch: get('stretch', u), tone: 10 ** (get('tone', u) / 20), tilt: get('tilt', u), even: 10 ** (get('odd', u) / 20), eqF: get('eqFreq', u), eqG: get('eqGain', u), cutoff: get('cutoff', u) }));
+        }
+        return c;
+      };
+      parts.forEach((p, n) => {
+        const begin = p.start * H, end = (p.start + p.freq.length - 1) * H;
+        let first = i0, last = i1;
+        if (ds > 0) { first = Math.max(i0, i0 + Math.ceil((begin - from) / ds - 1e-9)); last = Math.min(i1, i0 + Math.ceil((end - from) / ds - 1e-9)); }
+        else if (from < begin || from >= end) return;
+        const re = reals[n], im = imags[n], wave = waves[n];
+        let moved = 0, gain = 0, before = null, inBlock = -1;
+        for (let i = first; i < last;) {
+          const s = from + (i - i0) * ds, k = clamp(Math.floor(s / H + 1e-9) - p.start, 0, p.freq.length - 2);
+          const block = Math.floor(i / BLOCK), c = settings(block);
+          let stop = Math.min(last, (block + 1) * BLOCK);
+          if (ds > 0) stop = Math.min(stop, Math.max(i + 1, i0 + Math.ceil(((p.start + k + 1) * H - from) / ds - 1e-9)));
+          const turn = wave.turn[k], here = (turn * model.sr) / TAU, h = here / f0;
+          const mult = c.ratio * (c.stretch === 1 || !(h > 0) ? 1 : h ** (c.stretch - 1)), freq = here * mult;
+          // (The gain moves over one block from where it was to where the settings now put it.)
+          if (block !== inBlock) { inBlock = block; before = before === null ? null : gain; }
+          gain = 0;
+          if (freq > 0 && freq < sr * 0.49) {
+            const oct = Math.log2(freq / 1000), near = Math.log2(freq / c.eqF) / 0.6, whole = Math.round(h);
+            let db = c.tilt * oct + c.eqG * Math.exp(-near * near);
+            if (freq > c.cutoff) db -= 24 * Math.log2(freq / c.cutoff);
+            gain = c.tone * 10 ** (db / 20) * (whole > 1 && whole % 2 === 0 && Math.abs(h - whole) < 0.2 ? c.even : 1);
+          }
+          if (before === null) before = gain;
+          const count = stop - i, step = (turn * mult) / rate, into = s - (p.start + k) * H;
+          const phase = wave.phi[k] + turn * into + moved, cos = Math.cos(step), sin = Math.sin(step);
+          const dg = (gain - before) / BLOCK;
+          let x = Math.cos(phase), y = Math.sin(phase), g = before + dg * (i - block * BLOCK);
+          const da = ((re[k + 1] - re[k]) / H) * ds, db2 = ((im[k + 1] - im[k]) / H) * ds;
+          let a = re[k] + ((re[k + 1] - re[k]) * into) / H, b = im[k] + ((im[k + 1] - im[k]) * into) / H;
+          for (let j = i; j < stop; j++) {
+            g += dg;
+            let v = (a * x - b * y) * g;
+            if (voice.weight) v *= voice.weight(j);
+            out[j] += v;
+            a += da; b += db2;
+            const next = x * cos - y * sin;
+            y = x * sin + y * cos; x = next;
+          }
+          moved += count * turn * (mult / rate - ds);
+          i = stop;
+        }
+      });
+    }
+  }
   // One note: `semis` away from the recording's own pitch, held for `held` samples.
   function render(model, set, semis, held, sr) {
     const rate = sr / model.sr, speed = Math.max(0.05, set.speed || 1), release = Math.max(64, Math.round(((set.release ?? 120) / 1000) * sr));
@@ -164,7 +422,24 @@
     const specs = Object.fromEntries(settingsOf(engine).map((p) => [p[0], p]));
     const get = (key, u) => valueAt(set, specs[key], u);
 
-    for (let i0 = 0; engine === 'additive' && i0 < sounding; i0 += BLOCK) {
+    // With the phases known (models made by this version), the partials are the recording's own waves.
+    const exact = model.v === 2;
+    if (engine === 'additive' && exact) {
+      const voices = [];
+      if (frozen) voices.push({ i0: 0, i1: sounding, from: (clamp(set.position, 0, 1) * long) / rate, ds: 0 });
+      else if (!loop) voices.push({ i0: 0, i1: sounding, from: 0, ds: speed / rate });
+      else {
+        // Each time round the loop is a reading of its own, fading in as the one before fades out.
+        for (let m = 0; !m || (a + m * size) / speed < sounding; m++) {
+          const opens = m ? a + m * size : 0, closes = a + (m + 1) * size;
+          const i0 = Math.ceil(opens / speed), i1 = Math.min(sounding, Math.ceil((closes + cross) / speed));
+          const weight = (j) => { const p = j * speed; return p >= closes ? 1 - (p - closes) / cross : m && p < opens + cross ? (p - opens) / cross : 1; };
+          if (i1 > i0) voices.push({ i0, i1, from: (i0 * speed - m * size) / rate, ds: speed / rate, weight });
+        }
+      }
+      known(out, model, voices, sr, semis, get, f0);
+    }
+    for (let i0 = 0; engine === 'additive' && !exact && i0 < sounding; i0 += BLOCK) {
       const n = Math.min(BLOCK, sounding - i0), reading = heads(i0 + n), u = clamp(reading[0][0] / long, 0, 1);
       const ratio = 2 ** ((semis + get('pitch', u)) / 12), stretch = get('stretch', u), tone = 10 ** (get('tone', u) / 20), tilt = get('tilt', u), even = 10 ** (get('odd', u) / 20);
       const eqF = get('eqFreq', u), eqG = get('eqGain', u), cutoff = get('cutoff', u);
@@ -206,16 +481,18 @@
     }
 
     // The leftover, in overlapping pieces from wherever is being read.
-    const G = 1024, hop = G / 4;
+    const G = 1024, hop = G / 4, rest = engine === 'additive' ? leftover(model, sr) : null;
     for (let g0 = -G + hop; engine === 'additive' && g0 < sounding; g0 += hop) {
-      for (const [pos, w] of heads(Math.max(0, g0 + G / 2))) {
+      const middle = g0 + G / 2;
+      for (const [pos, w] of heads(Math.max(0, middle))) {
         const u = clamp(pos / long, 0, 1), level = 10 ** (get('noise', u) / 20);
-        // (Frozen, the pieces are taken from a little round the spot, so it does not buzz.)
-        const from = frozen ? pos - G / 2 + ((g0 * 7919) % (4 * G)) - 2 * G : pos - (G / 2) * speed;
-        for (let i = 0; i < G; i++) {
-          const j = g0 + i, s = (from + i) / rate, k = Math.floor(s);
-          if (j < 0 || j >= sounding || k < 0 || k + 1 >= model.noise.length) continue;
-          noise[j] += (model.noise[k] + (model.noise[k + 1] - model.noise[k]) * (s - k)) * (0.5 - 0.5 * Math.cos((TAU * i) / G)) * 0.5 * level * w;
+        // (Frozen, the pieces are taken from a little round the spot, so it does not buzz. A piece
+        // centred before the start is lined up as if the reading had been going already.)
+        const from = frozen ? pos - G / 2 + ((g0 * 7919) % (4 * G)) - 2 * G : pos + Math.min(0, middle) * speed - (G / 2) * speed;
+        for (let i = Math.max(0, -g0); i < G; i++) {
+          const j = g0 + i, s = from + i, k = Math.floor(s);
+          if (j >= sounding || k < 0 || k >= rest.length) continue;
+          noise[j] += (rest[k] + ((k + 1 < rest.length ? rest[k + 1] : 0) - rest[k]) * (s - k)) * (0.5 - 0.5 * Math.cos((TAU * i) / G)) * 0.5 * level * w;
         }
       }
     }
@@ -227,7 +504,10 @@
       if (i % BLOCK === 0) {
         const u = clamp(heads(i)[0][0] / long, 0, 1), eqG = get('eqGain', u), w = (TAU * clamp(get('eqFreq', u), 20, sr * 0.45)) / sr, A = 10 ** (eqG / 40), alpha = Math.sin(w) / 1.6, a0 = 1 + alpha / A;
         const cut = get('cutoff', u);
-        c = { b0: (1 + alpha * A) / a0, b1: (-2 * Math.cos(w)) / a0, b2: (1 - alpha * A) / a0, a2: (1 - alpha / A) / a0, k: cut >= 21000 ? 1 : 1 - Math.exp((-TAU * cut) / sr), tilt: 10 ** (get('tilt', u) / 20) };
+        // (Near the top of its range the low-pass fades out altogether, so reaching it is no jump.)
+        let k = 1 - Math.exp((-TAU * cut) / sr);
+        if (cut > 16000) k += (1 - k) * Math.min(1, (cut - 16000) / 6000);
+        c = { b0: (1 + alpha * A) / a0, b1: (-2 * Math.cos(w)) / a0, b2: (1 - alpha * A) / a0, a2: (1 - alpha / A) / a0, k, tilt: 10 ** (get('tilt', u) / 20) };
       }
       const x = noise[i];
       let y = c.b0 * x + z1;
@@ -241,7 +521,9 @@
     for (let i = 0; i < sounding; i++) {
       const u = clamp(heads(i - (i % BLOCK))[0][0] / long, 0, 1);
       const letGo = loop || frozen ? (i < held ? 1 : Math.max(0, 1 - (i - held) / release)) : 1;
-      out[i] *= 10 ** (get('volume', u) / 20) * letGo * Math.min(1, (sounding - i) / 64);
+      // (A sound cut off early is faded over its last moment. One that ends where the recording ends is left alone.)
+      const cut = !(exact && !rings && !loop && !frozen && sounding >= Math.round(long / speed));
+      out[i] *= 10 ** (get('volume', u) / 20) * letGo * (cut ? Math.min(1, (sounding - i) / 64) : 1);
     }
     // Delay, then reverb, each as much as its setting says at that point.
     for (const [key, most, make] of [['delay', delayMost, () => [DSP().delayStream(sr), { timeMs: set.delayMs, feedback: 0.4, toneHz: 6000, pingpong: 0, mix: 1 }]],

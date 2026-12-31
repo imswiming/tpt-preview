@@ -1,7 +1,7 @@
-// Modulators: envelopes, LFOs and volume followers that belong to a track (or the master) and can be
-// assigned to settings of its instrument and effects, each assignment with its own depth.
+// Modulators: envelopes, LFOs, volume followers and MIDI notes' pitch and velocity, that belong to a
+// track (or the master) and can be assigned to settings of its instrument and effects, each assignment with its own depth.
 //
-//   holder.modulators  [{ id, type: 'env' | 'lfo' | 'follow', ...settings }]
+//   holder.modulators  [{ id, type: 'env' | 'lfo' | 'follow' | 'pitch' | 'vel', ...settings }]
 //   holder.modLinks    [{ id, mod (a modulator's id), where: 'inst' | 'fx', fx (an effect's id), key, depth }]
 //
 // The page compiles them into plain data (see "modulators" in dsp.js): an effect gets `fx.driven`, an
@@ -16,12 +16,16 @@
 
 const ModRack = (() => {
   const MOST = 3; // of each type, on one track
-  const TYPES = { env: { name: 'ENV', title: 'Envelope', colour: '#4cc2ff' }, lfo: { name: 'LFO', title: 'LFO', colour: '#7ee28a' }, follow: { name: 'FOL', title: 'Volume follower', colour: '#b08cff' } };
+  const TYPES = { env: { name: 'ENV', title: 'Envelope', colour: '#4cc2ff' }, lfo: { name: 'LFO', title: 'LFO', colour: '#7ee28a' }, follow: { name: 'FOL', title: 'Volume follower', colour: '#b08cff' },
+    pitch: { name: 'NOTE', title: 'Note pitch', colour: '#ffcd28' }, vel: { name: 'VEL', title: 'Note velocity', colour: '#ff8fd0' } };
   const DEFAULTS = {
     env: () => ({ a: 5, h: 0, d: 400, s: 0.5, r: 300, ca: -0.35, cd: -0.6, cr: -0.6, trigger: 'auto', sens: 0.5, gate: 120 }),
     lfo: () => ({ shape: 0, points: null, rateHz: 2, beats: 1, beatsCustom: 1, phase: 0, retrig: 'off', sens: 0.5 }),
     follow: () => ({ source: 'self', attack: 10, release: 150, gain: 0 }),
+    pitch: () => ({ source: 'self', lowNote: 36, highNote: 84, glide: 0 }),
+    vel: () => ({ source: 'self', glide: 0 }),
   };
+  const fromNotes = (m) => m.type === 'pitch' || m.type === 'vel';
   // The shapes offered, as points [x, y, bend] that can then be dragged about.
   const SHAPES = {
     Triangle: [[0, 0, 0], [0.5, 1, 0]], 'Saw up': [[0, 0, 0], [0.9999, 1, 0]], 'Saw down': [[0, 1, 0], [0.9999, 0, 0]],
@@ -113,8 +117,14 @@ const ModRack = (() => {
   function compileSource(holder, m) {
     const bpm = grid().bpm, sr = state.sr;
     const how = triggerKind(holder, m);
-    let audio = null, key;
-    if (m.type === 'follow') {
+    let audio = null, key, notes = null, own = false;
+    if (fromNotes(m)) {
+      const from = sourceOf(holder, m);
+      // (As the instrument plays them, motion and all.)
+      notes = !from || !from.midi ? [] : typeof MidiTools === 'undefined' ? from.notes : MidiTools.played(from);
+      own = from === holder;
+      key = JSON.stringify([m, own, sr, bpm, grid().offset, notes.map((n) => [n.start, n.pitch, n.fine, n.velocity])]);
+    } else if (m.type === 'follow') {
       const from = sourceOf(holder, m);
       audio = from && from.audio;
       key = JSON.stringify([from && from.id, from && from.offset, length(), m.attack, m.release, m.gain, sr]);
@@ -127,7 +137,10 @@ const ModRack = (() => {
     const kept = made.get(name);
     if (kept && kept.key === key && kept.audio === audio) return kept.src;
     let src;
-    if (m.type === 'follow') {
+    if (notes) {
+      const vel = m.type === 'vel';
+      src = { type: 'note', of: m.type, own, lowNote: vel ? 0 : m.lowNote, highNote: vel ? 1 : m.highNote, glide: m.glide, steps: Float64Array.from(DSP.noteSteps(notes, sr, bpm, grid().offset, m.type)) };
+    } else if (m.type === 'follow') {
       const from = sourceOf(holder, m);
       const levels = audio ? DSP.envelopeLevels(audio, sr, from.offset || 0, length(), { floorDb: -48 - m.gain, ceilDb: -6 - m.gain, attack: m.attack, release: m.release }) : new Float32Array(0);
       src = { type: 'follow', levels };
@@ -159,6 +172,8 @@ const ModRack = (() => {
       // An instrument times its modulators from each note, so has no use for the list of them (and a
       // note moved would otherwise look like a change to every note).
       if (byNote && src.trig) src = { ...src, trig: [] };
+      // (The granular instrument's own effects are not a note's, so they go by the written notes.)
+      if (byNote && src.own && holder.instrument !== 'Granular') src = { ...src, steps: [] };
       entry.parts.push({ depth: link.depth, src });
       // How far it can reach, for what has to allow for the extremes (echo tails, hit shifts).
       const at = DSP.along(entry, Math.min(entry.hi, Math.max(entry.lo, entry.base)));
@@ -233,6 +248,8 @@ const ModRack = (() => {
     const m = { id: fresh(list(holder)), type, ...DEFAULTS[type]() };
     // A follower listens to another track where there is one.
     if (type === 'follow') m.source = (state.tracks.find((t) => t !== holder) || {}).id ?? 'self';
+    // Notes come from the track itself where it has them, else from the first MIDI track.
+    if (fromNotes(m) && !holder.midi) m.source = (state.tracks.find((t) => t.midi) || {}).id ?? 'self';
     holder.modulators = [...list(holder), m];
     ui(holder).tab = m.id;
     return m;
@@ -686,8 +703,9 @@ const ModRack = (() => {
   }
 
   // ------------------------------------------------------------ the follower
-  function followEditor(holder, m) {
-    const view = surface('modGraph', 'What the follower reads: the last few seconds, and the level now.');
+  // What a follower or a note modulator says: a few seconds round now, and the level now.
+  function history(holder, m, title) {
+    const view = surface('modGraph', title);
     const { canvas } = view;
     view.paint = () => {
       if (!canvas.clientWidth) return;
@@ -697,7 +715,7 @@ const ModRack = (() => {
       g.fillStyle = '#12151b';
       g.fillRect(0, 0, w, h);
       const src = compileSource(holder, m), at = position(), seconds = 4;
-      g.fillStyle = 'rgba(176, 140, 255, .45)';
+      g.fillStyle = `${TYPES[m.type].colour}73`;
       for (let x = 0; x < w - meter - 4; x++) {
         const t = at - (seconds / 2) * state.sr + (x / (w - meter - 4)) * seconds * state.sr;
         const v = t < 0 ? 0 : DSP.sourceValue(src, t, state.sr);
@@ -708,9 +726,14 @@ const ModRack = (() => {
       const now = DSP.sourceValue(src, at, state.sr);
       g.fillStyle = '#20242b';
       g.fillRect(w - meter, 0, meter, h);
-      g.fillStyle = TYPES.follow.colour;
+      g.fillStyle = TYPES[m.type].colour;
       g.fillRect(w - meter, h - now * h, meter, now * h);
     };
+    return view;
+  }
+  function followEditor(holder, m) {
+    const view = history(holder, m, 'What the follower reads: the last few seconds, and the level now.');
+    const { canvas } = view;
     const knobs = [
       knob(holder, m, 'attack', 'ATTACK', 0.5, 500, 0.5, time), knob(holder, m, 'release', 'RELEASE', 5, 3000, 5, time),
       knob(holder, m, 'gain', 'GAIN', -24, 36, 0.5, (v) => `${v} dB`),
@@ -721,6 +744,24 @@ const ModRack = (() => {
       make('div', { className: 'modOptions' }, make('label', {}, 'Listens to ', from),
         make('small', { textContent: 'It reads that track’s own sound, before its effects and fader, so muting or turning it down changes nothing.' }),
         ...(loop ? [make('small', { className: 'modWarn', textContent: 'An assignment to the instrument is switched off: it would loop.' })] : []))];
+  }
+
+  // ------------------------------------------------------- note pitch, velocity
+  function noteEditor(holder, m) {
+    const pitch = m.type === 'pitch';
+    const view = history(holder, m, pitch ? 'Where the written notes put the pitch between the low and high note.' : 'How hard the written notes are struck.');
+    const noteName = (v) => `${Harmony.NAMES[v % 12]}${Math.floor(v / 12) - 1}`;
+    const knobs = [
+      ...(pitch ? [knob(holder, m, 'lowNote', 'LOW NOTE', 0, 127, 1, noteName), knob(holder, m, 'highNote', 'HIGH NOTE', 0, 127, 1, noteName)] : []),
+      knob(holder, m, 'glide', 'GLIDE', 0, 1000, 1, time),
+    ];
+    const midi = state.tracks.filter((t) => t.midi && t !== holder);
+    const from = pick(holder, m, 'source', [...(holder.midi || !midi.length ? [['self', 'This track']] : []), ...midi.map((t) => [t.id, t.name])], showChain);
+    const none = !(sourceOf(holder, m) || {}).midi;
+    return [view.canvas, make('div', { className: 'modKnobs' }, ...knobs.map((k) => k.el)),
+      make('div', { className: 'modOptions' }, make('label', {}, 'Notes of ', from),
+        make('small', { textContent: `${pitch ? 'At the low note or under it adds nothing; at the high note or over, the whole depth.' : 'It adds the depth times the note’s velocity (set it with Velocity above the note grid).'} This track’s instrument takes each note’s own, without the glide; effects and other tracks go by the written notes, not keys played live.` }),
+        ...(none ? [make('small', { className: 'modWarn', textContent: 'There are no notes to take: choose a MIDI track.' })] : []))];
   }
 
   // --------------------------------------------------------------- the panel
@@ -758,7 +799,7 @@ const ModRack = (() => {
     for (const t of targets) Object.assign(t, { holder, device });
     const mine = links(holder).filter((l) => targets.some((t) => t.key === l.key && t.where === l.where && (t.where !== 'fx' || t.fx.id === l.fx)));
     const head = make('button', { className: 'modHead', textContent: `${open ? '▾' : '▸'} Modulators${mine.length ? ` (${mine.length} here)` : ''}`,
-      title: 'Envelopes, LFOs and volume followers for this track, to move the settings here', onclick: () => { state_.open[open ? 'delete' : 'add'](device); showChain(); } });
+      title: 'Envelopes, LFOs, volume followers, note pitch and velocity for this track, to move the settings here', onclick: () => { state_.open[open ? 'delete' : 'add'](device); showChain(); } });
     const root = make('div', { className: 'modRack' }, head);
     if (!open) return root;
     const all = list(holder);
@@ -790,7 +831,7 @@ const ModRack = (() => {
       return root;
     }
     const m = chosen;
-    const editor = m.type === 'env' ? envelopeEditor(holder, m) : m.type === 'lfo' ? lfoEditor(holder, m) : followEditor(holder, m);
+    const editor = m.type === 'env' ? envelopeEditor(holder, m) : m.type === 'lfo' ? lfoEditor(holder, m) : fromNotes(m) ? noteEditor(holder, m) : followEditor(holder, m);
     const to = make('select', { title: 'Assign this modulator to a setting here' });
     to.add(new Option('Assign to…', ''));
     targets.forEach((t, i) => to.add(new Option(t.label, i)));

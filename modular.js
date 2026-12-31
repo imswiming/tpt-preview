@@ -1,7 +1,8 @@
 // Patch bay: a modular synth and effect. Modules are wired output to input; every signal is a
 // number per sample, so anything can be plugged into anything. A patch is
 // { modules: [{ id, type, x, y, params }], cables: [{ from: [id, output], to: [id, input] }] }.
-// Cables into one input add up. A loop is heard a sample later. The instrument plays one copy of the
+// Cables into one input add up. A loop of cables is heard a sample later (the Feedback loop module
+// goes round a set number of times instead: see expand). The instrument plays one copy of the
 // patch per note; the effect plays one copy on the track's sound. No page code here.
 (function modularModule(root) {
   'use strict';
@@ -333,8 +334,26 @@
   // and make(), which returns the function worked once a sample: (in, out) with in(i) reading input i.
   const MODULES = {
     // ------------------------------------------------------------ in and out
-    note: { name: 'Note', group: 'In / out', inputs: [], outputs: ['pitch', 'gate', 'velocity'], params: [],
-      make: (x) => (i, out) => { out[0] = (x.pitch() - 60) / 12; out[1] = x.gate(); out[2] = x.velocity(); } },
+    // The note being played; or, with a MIDI track chosen (a patch effect has no note of its own),
+    // that track's, which the page hands over: see feedPatches in modulation.js.
+    note: { name: 'Note', group: 'In / out', inputs: [], outputs: ['pitch', 'gate', 'velocity'],
+      params: [{ ...list('source', 'MIDI track', ['none']), tracks: true, midi: true, max: 1e9 }],
+      make: (x) => (i, out) => {
+        const d = x.p.data;
+        if (!d) { out[0] = (x.pitch() - 60) / 12; out[1] = x.gate(); out[2] = x.velocity(); return; }
+        const n = d.notes, t = x.time();
+        let lo = 0, hi = n.length / 4 - 1, found = -1;
+        while (lo <= hi) { const mid = (lo + hi) >> 1; if (n[4 * mid] <= t) { found = mid; lo = mid + 1; } else hi = mid - 1; }
+        // The latest note still held (the gate dips for the last 2 ms of each, so the next one
+        // strikes again); with none, the last one played.
+        let now = found;
+        while (now >= 0 && found - now < 32 && !(t < n[4 * now + 1] - 0.002)) now--;
+        const held = now >= 0 && found - now < 32;
+        if (!held) now = found;
+        out[0] = now < 0 ? 0 : (n[4 * now + 2] - 60) / 12;
+        out[1] = held ? 1 : 0;
+        out[2] = now < 0 ? 0 : n[4 * now + 3];
+      } },
     audioin: { name: 'Audio in', group: 'In / out', inputs: [], outputs: ['left', 'right'], params: [],
       make: (x) => (i, out) => { out[0] = x.left(); out[1] = x.right(); } },
     out: { name: 'Output', group: 'In / out', inputs: [['left', 'left'], ['right', 'right']], outputs: [], params: [k('gain', 'Level', 0, 2, 1)],
@@ -963,42 +982,201 @@
       };
     } };
 
+  // ------------------------------------------------------------ the feedback loop
+  // Wire "send" through any modules back to "return". Each round is the last one's output put through
+  // those modules again, then turned by Level and held by Delay; "out" is what came in with every round
+  // added. A counted loop is laid out when the patch is compiled: the modules between send and return
+  // are copied once per round, each copy with its own memory. ∞ is a true feedback path, one copy of
+  // the modules, heard a sample later.
+  const TIMES = [1, 2, 3, 4, 5, 6, 8, 12, 16, 0]; // 0 is for ever
+  MODULES.loop = { name: 'Feedback loop', group: 'Delay / FX', inputs: [['in', 'in'], ['return', 'return']], outputs: ['out', 'send'],
+    params: [list('times', 'Times round', TIMES.map((n) => (n ? String(n) : '∞')), 2), k('level', 'Level', -48, 12, -6, show(' dB', 0)),
+      k('delay', 'Delay a round', 0, 2000, 0, ms), list('keep', 'Keep volume', ['No', 'Yes'])] };
+  const MOST_COPIES = 64; // modules copied for one loop, at most
+
   const defaults = (type) => Object.fromEntries(MODULES[type].params.map((p) => [p.key, p.start]));
+  const timesOf = (m) => TIMES[{ ...defaults('loop'), ...m.params }.times] ?? 1;
+
+  // For each loop: the modules between its send and its return, how many rounds it gets, and why
+  // that is fewer than asked for.
+  function loopPlan(modules, cables) {
+    const loops = modules.filter((m) => m.type === 'loop');
+    const known = new Set(modules.map((m) => m.id)), loopIds = new Set(loops.map((m) => m.id)), taken = new Set();
+    const good = cables.filter((c) => known.has(c.from[0]) && known.has(c.to[0]));
+    const reach = (starts, self, next) => {
+      const found = new Set(starts.filter((id) => id !== self));
+      for (const id of found) for (const c of good) { const [a, b] = next(c); if (a === id && b !== self) found.add(b); }
+      return found;
+    };
+    return loops.map((m) => {
+      const down = reach(good.filter((c) => c.from[0] === m.id && c.from[1] === 1).map((c) => c.to[0]), m.id, (c) => [c.from[0], c.to[0]]);
+      const up = reach(good.filter((c) => c.to[0] === m.id && c.to[1] === 1).map((c) => c.from[0]), m.id, (c) => [c.to[0], c.from[0]]);
+      const body = [...down].filter((id) => up.has(id));
+      const times = timesOf(m);
+      let rounds = times, note = '';
+      if (times > 1) {
+        if (body.some((id) => loopIds.has(id))) { rounds = 1; note = 'Goes round once: a loop inside a counted loop can’t be repeated.'; }
+        else if (body.some((id) => taken.has(id))) { rounds = 1; note = 'Goes round once: it shares modules with another loop.'; }
+        else if (body.length * (times - 1) > MOST_COPIES) { rounds = 1 + Math.floor(MOST_COPIES / body.length); note = `Goes round ${rounds} times: more would be too much to work out.`; }
+        if (rounds > 1) for (const id of body) taken.add(id);
+      }
+      return { id: m.id, times, rounds, note, body: new Set(rounds > 1 ? body : []) };
+    });
+  }
+
+  // A round is kept in hand: untouched up to 2, never past 4, and never anything but a number.
+  const hold = (v) => (v > 2 ? 2 + 2 * Math.tanh((v - 2) / 2) : v < -2 ? -2 + 2 * Math.tanh((v + 2) / 2) : v || 0);
+  // Level and delay: what one round goes through on its way back.
+  function roundTrip(x, s) {
+    return (v) => {
+      const p = x.p, most = timesOf({ params: p }) === 0 ? -1.5 : 12;
+      const y = hold(v * 10 ** (Math.min(most, p.level) / 20));
+      const want = (p.delay / 1000) * x.sr;
+      // A turned knob glides.
+      s.d = s.d === undefined ? want : s.d + (want - s.d) * (0.002 / x.over);
+      if (s.d <= 0.5 && !s.buf) return y;
+      if (!s.buf || s.buf.length < s.d + 2) {
+        let size = 1024;
+        while (size < s.d + 2) size *= 2;
+        const bigger = new Float32Array(size), old = s.buf;
+        if (old) for (let n = 0; n < old.length; n++) bigger[n] = old[(s.w + n) % old.length];
+        s.w = old ? old.length : 0;
+        s.buf = bigger;
+      }
+      const size = s.buf.length;
+      s.buf[s.w] = y;
+      let at = s.w - s.d;
+      if (at < 0) at += size;
+      const n = Math.floor(at), f = at - n;
+      s.w = (s.w + 1) % size;
+      return s.buf[n % size] * (1 - f) + s.buf[(n + 1) % size] * f;
+    };
+  }
+  // Keep volume: as loud as what came in. Measured only while something is coming in, so that the
+  // rounds ringing on afterwards are not turned down.
+  function keeper(x, s) {
+    return (dry, wet) => {
+      if (!x.p.keep) return wet;
+      if (Math.abs(dry) > 0.001) s.quiet = 0; else s.quiet = (s.quiet || 0) + 1;
+      if (s.quiet < 0.02 * x.sr) {
+        const a = 1 / (0.3 * x.sr);
+        s.had = (s.had || 0) + (dry * dry - (s.had || 0)) * a;
+        s.got = (s.got || 0) + (wet * wet - (s.got || 0)) * a;
+      }
+      return wet * (s.got > 1e-12 ? clamp(Math.sqrt(s.had / s.got), 0.05, 4) : 1);
+    };
+  }
+  const LOOP_PARTS = {
+    // What goes to the first round (and, for ever, the rounds already made).
+    start: { inputs: [['in']], outputs: ['send'], make: () => (i, out) => { out[0] = i(0); } },
+    again: { inputs: [['in']], outputs: ['send'], make: (x, s) => (i, out) => { out[0] = i(0) + (s.y || 0); } },
+    // The end of a counted round, which is what the next one is sent.
+    round: { inputs: [['return']], outputs: ['send'], make(x, s) { const trip = roundTrip(x, s); return (i, out) => { out[0] = trip(i(0)); }; } },
+    sum: { inputs: [['in'], ['rounds']], outputs: ['out'], make(x, s) { const keep = keeper(x, s); return (i, out) => { const dry = i(0); out[0] = keep(dry, dry + i(1)); }; } },
+    // For ever: what comes back is kept for the next sample's send. (The third input only puts
+    // this after the send.)
+    back: { inputs: [['in'], ['return'], ['send']], outputs: ['out'], make(x, s) { const trip = roundTrip(x, s), keep = keeper(x, s); return (i, out) => { const dry = i(0); s.y = trip(i(1)); out[0] = keep(dry, dry + s.y); }; } },
+  };
+
+  // The patch as the parts to be worked: each { key (what its memory is kept under), type, def,
+  // params, seed, wires (for each input, the [part, output] that feed it) }.
+  function expand(modules, cables) {
+    const plans = new Map(loopPlan(modules, cables).map((p) => [p.id, p]));
+    const byId = new Map(modules.map((m) => [m.id, m]));
+    const nodes = [], copies = new Map(), loops = new Map(), ownerOf = new Map();
+    const add = (key, type, def, params, seed) => nodes.push({ key, type, def, params, seed, wires: def.inputs.map(() => []) }) - 1;
+    for (const plan of plans.values()) for (const id of plan.body) ownerOf.set(id, plan);
+    modules.forEach((m, n) => {
+      const plan = plans.get(m.id);
+      if (!plan) {
+        const rounds = ownerOf.get(m.id)?.rounds || 1;
+        copies.set(m.id, Array.from({ length: rounds }, (_, r) => add(r ? `${m.id}~${r}` : m.id, m.type, MODULES[m.type], m.params, n)));
+        return;
+      }
+      const part = (name, key, type) => add(key, type, LOOP_PARTS[name], m.params, n);
+      if (plan.times === 0) {
+        const send = part('again', m.id, 'loop'), tail = part('back', m.id, 'loop');
+        nodes[tail].wires[2].push([send, 0]);
+        loops.set(m.id, { sends: [send], tail, forever: true });
+      } else {
+        const sends = [part('start', `${m.id}~in`, 'loopin')];
+        for (let r = 0; r < plan.rounds; r++) sends.push(part('round', `${m.id}~round${r}`, 'loopround'));
+        const tail = part('sum', m.id, 'loop');
+        for (let r = 1; r <= plan.rounds; r++) nodes[tail].wires[1].push([sends[r], 0]);
+        loops.set(m.id, { sends, tail, forever: false });
+      }
+    });
+    // Where an output is taken from, by a listener in round `r` of the loop `plan` (null: in none).
+    const sources = ([id, output], plan, r) => {
+      const loop = loops.get(id);
+      if (loop) {
+        if (output === 0) return [[loop.tail, 0]];
+        // A loop's own modules hear the send of their round; anything else hears the first.
+        return [[loop.sends[plan && plan.id === id && !loop.forever ? r : 0], 0]];
+      }
+      const mine = copies.get(id), owner = ownerOf.get(id);
+      // From inside a loop to outside it: every round's, added together.
+      return owner && owner === plan ? [[mine[r], output]] : mine.map((at) => [at, output]);
+    };
+    for (const c of cables) {
+      const from = byId.get(c.from[0]), to = byId.get(c.to[0]), input = c.to[1];
+      if (!from || !to || !(c.from[1] < MODULES[from.type].outputs.length) || !MODULES[to.type].inputs[input]) continue;
+      const loop = loops.get(to.id);
+      if (!loop) {
+        const owner = ownerOf.get(to.id) || null;
+        copies.get(to.id).forEach((at, r) => nodes[at].wires[input].push(...sources(c.from, owner, r)));
+        continue;
+      }
+      const plan = plans.get(to.id);
+      if (input === 0) {
+        const heard = sources(c.from, null, 0);
+        nodes[loop.sends[0]].wires[0].push(...heard);
+        nodes[loop.tail].wires[0].push(...heard);
+      } else if (loop.forever) nodes[loop.tail].wires[1].push(...sources(c.from, null, 0));
+      else for (let r = 0; r < plan.rounds; r++) nodes[loop.sends[r + 1]].wires[0].push(...sources(c.from, plan, r));
+    }
+    return nodes;
+  }
+
+  // What the page says under each loop that can't do all it was asked.
+  const loopNotes = (patch) => new Map(loopPlan((patch?.modules || []).filter((m) => MODULES[m.type]), patch?.cables || []).filter((p) => p.note).map((p) => [p.id, p.note]));
+
+  // How long (seconds) the patch's loops go on ringing because of their delays.
+  function ringing(patch) {
+    let t = 0;
+    for (const m of (patch?.modules || []).filter((x) => x.type === 'loop')) {
+      const p = { ...defaults('loop'), ...m.params }, times = timesOf(m);
+      t += ((times || Math.min(40, Math.ceil(60 / -Math.min(-1.5, p.level)))) * p.delay) / 1000;
+    }
+    return t;
+  }
 
   // A patch ready to run. `env` is what the modules can ask: sr, bpm, pitch(), gate(), velocity(),
   // left(), right(), macro(n), seed. `states` (by module id) lasts across changes to the patch.
   function compile(patch, env, states) {
-    const modules = (patch?.modules || []).filter((m) => MODULES[m.type]);
-    const index = new Map(modules.map((m, n) => [m.id, n]));
+    const nodes = expand((patch?.modules || []).filter((m) => MODULES[m.type]), patch?.cables || []);
     const base = [];
-    let size = 1; // value 0 is silence, 1 is the note's gate
-    size = 2;
-    for (const m of modules) { base.push(size); size += MODULES[m.type].outputs.length; }
+    let size = 2; // value 0 is silence, 1 is the note's gate
+    for (const node of nodes) { base.push(size); size += node.def.outputs.length; }
     const values = new Float64Array(size);
-    const into = modules.map((m) => MODULES[m.type].inputs.map(() => []));
-    const feeds = modules.map(() => []);
-    for (const c of patch?.cables || []) {
-      const from = index.get(c.from[0]), to = index.get(c.to[0]);
-      if (from === undefined || to === undefined || c.from[1] >= MODULES[modules[from].type].outputs.length || !into[to][c.to[1]]) continue;
-      into[to][c.to[1]].push(base[from] + c.from[1]);
-      feeds[to].push(from);
-    }
+    const into = nodes.map((node) => node.wires.map((w) => w.map(([from, output]) => base[from] + output)));
+    const feeds = nodes.map((node) => node.wires.flat().map(([from]) => from));
     // Each module after what feeds it; in a loop, one of them hears the sample before.
     const order = [], seen = new Set();
     const visit = (n) => { if (seen.has(n)) return; seen.add(n); feeds[n].forEach(visit); order.push(n); };
-    modules.forEach((m, n) => visit(n));
+    nodes.forEach((node, n) => visit(n));
     let left = 0, right = 0;
     const steps = order.map((n) => {
-      const m = modules[n], def = MODULES[m.type], wires = into[n];
+      const m = nodes[n], def = m.def, wires = into[n];
       const x = {
-        p: { ...defaults(m.type), ...m.params },
-        get sr() { return env.sr; }, get over() { return env.over || 1; }, sample: () => (patch.sample && patch.sample.data && patch.sample.data.length > 1 ? patch.sample : defaultSample()), get bpm() { return env.bpm; }, time: () => (env.time ? env.time() : 0), get seed() { return env.seed + n * 101; },
+        p: { ...defaults(MODULES[m.type] ? m.type : 'loop'), ...m.params },
+        get sr() { return env.sr; }, get over() { return env.over || 1; }, sample: () => (patch.sample && patch.sample.data && patch.sample.data.length > 1 ? patch.sample : defaultSample()), get bpm() { return env.bpm; }, time: () => (env.time ? env.time() : 0), get seed() { return env.seed + m.seed * 101; },
         pitch: () => env.pitch(), gate: () => env.gate(), velocity: () => env.velocity(), left: () => env.left(), right: () => env.right(), macro: (w) => env.macro(w),
         wired: (i) => wires[i].length > 0,
         emit: (l, r) => { left += l; right += r; },
       };
-      let state = states && states.get(m.id);
-      if (!state || state.type !== m.type) { state = { type: m.type }; if (states) states.set(m.id, state); }
+      let state = states && states.get(m.key);
+      if (!state || state.type !== m.type) { state = { type: m.type }; if (states) states.set(m.key, state); }
       const tick = def.make(x, state);
       const sources = wires.map((w, i) => (w.length ? w : def.inputs[i][2] === 'gate' ? [1] : [0]));
       const read = (i) => { const w = sources[i]; let v = values[w[0]]; for (let j = 1; j < w.length; j++) v += values[w[j]]; return v; };
@@ -1036,7 +1214,7 @@
       const p = of(m), round = m.type === 'comb' ? 0.01 : p.time / 1000;
       t = Math.max(t, Math.min(5, round * Math.ceil(Math.log(0.002) / Math.log(Math.min(0.98, Math.max(0.05, Math.abs(p.fb)))))));
     }
-    return Math.min(8, t);
+    return Math.min(8, t + Math.min(6, ringing(patch)));
   }
 
   // The patch runs several times faster than the track (`quality`: 1, 2 or 4), so what fast
@@ -1199,8 +1377,58 @@
     };
   }
 
+  // Six sine operators, wired into one another by phase (FM). Each is an oscillator and its own
+  // envelope; each route is an amplifier whose level is the depth, in cycles of the phase moved (an
+  // operator routed to itself is feedback, heard a sample later). `ops`: [ratio to the note, attack,
+  // decay, sustain, release]; `routes`: [from, to, depth, velocity moves it]; `carriers`: [op, level];
+  // operators are counted from 1.
+  function sixOperators({ ops, routes, carriers, filter, gain = 1 }) {
+    // Columns: an operator to the left of what it modulates.
+    const far = ops.map(() => 0);
+    for (let pass = 0; pass < ops.length; pass++) for (const [a, b] of routes) if (a !== b) far[a - 1] = Math.max(far[a - 1], far[b - 1] + 1);
+    const deepest = Math.max(...far), modules = [], cables = [];
+    const add = (type, col, row, params) => modules.push([type, col, row, params]) - 1;
+    const osc = [], env = [];
+    ops.forEach(([ratio, a, d, s, r], n) => {
+      const semis = 12 * Math.log2(ratio), semi = Math.round(semis), col = (deepest - far[n]) * 3;
+      osc[n] = add('osc', col, n, { wave: 0, semi, fine: (semis - semi) * 100, fm: 1 });
+      env[n] = add('adsr', col + 1, n, { a, d, s, r });
+      cables.push([osc[n], 0, env[n], 1]);
+    });
+    const velocity = routes.some((route) => route[3]) ? add('note', 0, 99) : -1;
+    for (const [a, b, depth, touch] of routes) {
+      const amp = add('vca', (deepest - far[a - 1]) * 3 + 2, a, { level: depth, amount: 1 });
+      cables.push([env[a - 1], 1, amp, 0], [amp, 0, osc[b - 1], 1]);
+      if (touch) cables.push([velocity, 2, amp, 1]);
+    }
+    let col = (deepest + 1) * 3;
+    const mix = add('mixer', col, 0, Object.fromEntries(carriers.map(([, level], n) => [`l${n + 1}`, level])));
+    carriers.forEach(([op], n) => cables.push([env[op - 1], 1, mix, n]));
+    let last = mix;
+    if (filter) {
+      const { by, ...params } = filter;
+      last = add('filter', ++col, 0, params);
+      cables.push([mix, 0, last, 0], [env[by - 1], 0, last, 1]);
+    }
+    const end = add('out', col + 1, 0, { gain });
+    cables.push([last, 0, end, 0]);
+    return build(modules, cables);
+  }
+
   const PRESETS = {
     synth: {
+      'Six-operator FM: electric piano': () => sixOperators({
+        ops: [[1, 1, 3200, 0, 220], [1.001, 1, 1500, 0.1, 220], [1.003, 1, 2600, 0, 220], [13, 0.5, 90, 0, 80], [0.998, 2, 3600, 0, 260], [1, 1, 900, 0.15, 220]],
+        routes: [[2, 1, 0.2, true], [4, 3, 0.11, true], [6, 5, 0.14, true], [6, 6, 0.07]],
+        carriers: [[1, 0.5], [3, 0.3], [5, 0.35]] }),
+      'Six-operator FM: glass bell': () => sixOperators({
+        ops: [[1, 1, 5000, 0, 2500], [3.53, 1, 3000, 0, 2000], [2.01, 1, 3500, 0, 1800], [5.19, 1, 900, 0, 900], [0.5, 4, 5000, 0, 2500], [7.07, 1, 500, 0, 500]],
+        routes: [[2, 1, 0.28], [4, 3, 0.2], [6, 5, 0.16], [6, 6, 0.06]],
+        carriers: [[1, 0.45], [3, 0.25], [5, 0.3]] }),
+      'Six-operator FM: growl bass': () => sixOperators({
+        ops: [[0.5, 1, 900, 0.7, 90], [0.5, 1, 420, 0.35, 90], [1.5, 1, 220, 0.2, 90], [1, 1, 160, 0.25, 90], [0.5, 1, 700, 0.8, 90], [2, 1, 70, 0, 60]],
+        routes: [[2, 1, 0.3, true], [3, 2, 0.16], [4, 3, 0.2], [4, 4, 0.12], [6, 5, 0.1]],
+        carriers: [[1, 0.6], [5, 0.4]], filter: { mode: 0, cutoff: 500, res: 0.25, amount: 3, by: 2 } }),
       'Simple saw': () => build([['osc', 0, 0], ['adsr', 1, 0], ['out', 2, 0]], [[0, 0, 1, 1], [1, 1, 2, 0]]),
       'Plucked filter': () => build([['osc', 0, 0, { wave: 2 }], ['osc', 0, 2, { wave: 3, semi: -12 }], ['mixer', 1, 1], ['ad', 1, 3, { d: 260 }],
         ['ladder', 2, 1, { cutoff: 300, res: 0.45, amount: 4.5 }], ['adsr', 3, 1, { a: 2, d: 500, s: 0.3 }], ['out', 4, 1]],
@@ -1269,6 +1497,9 @@
     },
     effect: {
       'Straight through': () => build([['audioin', 0, 0], ['out', 2, 0]], [[0, 0, 1, 0], [0, 1, 1, 1]]),
+      // Each echo goes through the filter once more than the one before.
+      'Feedback loop: darkening echoes': () => build([['audioin', 0, 0], ['loop', 1, 0, { times: 3, delay: 220, level: -4 }], ['filter', 2, 0, { mode: 0, cutoff: 1400, res: 0.35 }], ['out', 3, 0]],
+        [[0, 0, 1, 0], [1, 1, 2, 0], [2, 0, 1, 1], [1, 0, 3, 0]]),
       'Envelope filter': () => build([['audioin', 0, 0], ['follower', 1, 2, { gain: 3 }], ['ladder', 2, 0, { cutoff: 200, res: 0.5, amount: 5 }], ['out', 3, 0]],
         [[0, 0, 1, 0], [0, 0, 2, 0], [1, 0, 2, 1], [2, 0, 3, 0]]),
       'Ring wobble': () => build([['audioin', 0, 0], ['osc', 0, 2, { wave: 0, track: 0, semi: -24 }], ['lfo', 0, 4, { rate: 0.4 }], ['math', 1, 1], ['out', 2, 1]],
@@ -1284,7 +1515,7 @@
     },
   };
 
-  const api = { EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, defaults, compile, voice, stream, stereo, tail };
+  const api = { EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, TIMES, loopNotes, ringing, defaults, compile, voice, stream, stereo, tail };
   api.source = String(modularModule); // for the audio thread and the workers
   if (typeof module !== 'undefined') module.exports = api;
   else root.Modular = api;

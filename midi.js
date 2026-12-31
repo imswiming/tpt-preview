@@ -764,11 +764,13 @@
     const links = c.links;
     const voice = makeVoice(c, n, at, held, links);
     if (!voice || !links || !links.level) return voice;
-    return levelled(voice, levelOf(links.level, c.sr, { start: at, held }));
+    return levelled(voice, levelOf(links.level, c.sr, timingOf(n, at, held)));
   }
+  // What modulators are told of the note a voice plays.
+  const timingOf = (n, at, held) => ({ start: at, held, pitch: n.pitch + (n.fine || 0) / 100, velocity: n.velocity === undefined ? 1 : n.velocity });
 
   function makeVoice(c, n, at, held, links) {
-    const { instrument, sr } = c, timing = { start: at, held };
+    const { instrument, sr } = c, timing = timingOf(n, at, held);
     let { sample } = c;
     // The pitch over the note: null when it just stays where it is.
     const bend = (gl) => {
@@ -869,7 +871,7 @@
     return out;
   }
 
-  const api = { targets, linksOf, drumHit, drumSemis, drumHitKey, player, playable, slicePiece, hasPan, glideOf, DRUMS, SLICE_BASE, instruments, slicesFor, render, channels, work, SLICE_DEFAULTS, sliceSettings };
+  const api = { targets, linksOf, timingOf, drumHit, drumSemis, drumHitKey, player, playable, slicePiece, hasPan, glideOf, DRUMS, SLICE_BASE, instruments, slicesFor, render, channels, work, SLICE_DEFAULTS, sliceSettings };
   api.source = String(midiModule); // for the audio thread
   if (typeof module !== 'undefined') module.exports = api;
   else root.Midi = api;

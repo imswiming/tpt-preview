@@ -443,6 +443,23 @@
 
     const noisy = (bands) => bands.some((b) => b.mode === 'noise');
 
+    // A stage whose sound comes out `latency` samples late: they are read ahead and thrown away.
+    function lateStage(pull, process, latency) {
+      const q = queue(), made = scratch();
+      let now = null, skip = null;
+      return {
+        set(p) { now = p; if (skip === null) skip = latency(p); },
+        pull(n) {
+          while (q.count < n) {
+            const block = pull(BLOCK), out = process(now, block[0], block[1], made(BLOCK)), early = Math.min(skip, BLOCK);
+            skip -= early;
+            q.push(out, early);
+          }
+          return q.take(n);
+        },
+      };
+    }
+
     const STAGES = {
       // New harmonics of the tones in a range, a frame at a time on the export's grid of frames.
       harmonics(pull, at) {
@@ -482,6 +499,7 @@
       // The tone or noise a band adds: only the new sound comes out.
       add: marked((rate, p) => DSP.addedRun(rate, p)),
       transient: marked((rate, p) => DSP.transientRun(rate, p)),
+      unmix: marked((rate, p) => (root.Unmix || require('./unmix.js')).run(rate, p)),
       shifter: marked((rate, p) => DSP.shiftRun(rate, p)),
 
       // One band of a band split: the export's zero-phase filters as one long symmetrical filter.
@@ -576,7 +594,7 @@
         let now = null, old = null, pos = at;
         const run = (ch, places, { p, kernel }) => {
           const out = new Float32Array(LENGTH);
-          if (DSP.shiftOf(p)) DSP.shiftStep(ch.subarray(0, SIZE), out, (i) => places[i], kernel, DSP.shiftOf(p), sr);
+          if (DSP.shiftOf(p) || DSP.shiftTones(p).length) DSP.shiftStep(ch.subarray(0, SIZE), out, (i) => places[i], kernel, DSP.shiftOf(p), sr);
           else out.set(ch.subarray(HALF, HALF + LENGTH));
           return out;
         };
@@ -600,7 +618,7 @@
           set(p, glide) {
             if (now && same(now.p, p)) return;
             if (glide) old = old || now;
-            now = { p, kernel: DSP.shiftKernel(sr, p.lowHz, p.highHz) };
+            now = { p, kernel: DSP.shiftKernel(sr, p.lowHz, p.highHz, p.tones) };
           },
           pull(n) {
             while (output.count < n) step();
@@ -812,6 +830,31 @@
           set(p) { now = p; },
           pull(n) { const block = pull(n); return stream.process(now, block[0], block[1], made(n)); },
         };
+      },
+      // Late by one block: that much is dropped at the start, so it is read ahead instead.
+      blockfx(pull, at) {
+        const Blocks = root.BlockFx || require('./blockfx.js'), stream = Blocks.stream(sr, at), q = queue(), made = scratch();
+        let now = null, skip = null;
+        return {
+          set(p) { now = p; if (skip === null) skip = Blocks.latency(p); },
+          pull(n) {
+            while (q.count < n) {
+              const block = pull(BLOCK), out = stream.process(now, block[0], block[1], made(BLOCK)), early = Math.min(skip, BLOCK);
+              skip -= early;
+              q.push(out, early);
+            }
+            return q.take(n);
+          },
+        };
+      },
+      // Both are late by their look-ahead and filters: that much is dropped at the start.
+      vise(pull, at) {
+        const Vise = root.Vise || require('./vise.js'), stream = Vise.stream(sr, at);
+        return lateStage(pull, (p, l, r, made) => stream.process(p, l, r, made), (p) => Vise.latency(p, sr));
+      },
+      ridgeline(pull) {
+        const Ridge = root.Ridgeline || require('./ridgeline.js'), stream = Ridge.stream(sr);
+        return lateStage(pull, (p, l, r, made) => { stream.process(p, l, r, made); return made; }, (p) => Ridge.latency(p, sr));
       },
       flanger: (pull) => streamed(DSP.flangerStream(sr), ['hiPassHz'])(pull),
       resonator: (pull) => streamed(DSP.resonatorStream(sr), [])(pull),
@@ -1099,12 +1142,16 @@
       limit: () => ({ past: 0, ahead: LONGEST_BUMP }),
       widen: () => ({ past: 0, ahead: LONGEST_BUMP }),
       max: (p) => ({ past: 0, ahead: DSP.maximiser(sr, p).latency }),
+      blockfx: (p) => (root.BlockFx || require('./blockfx.js')).reach(p, sr),
+      vise: (p) => (root.Vise || require('./vise.js')).reach(p, sr),
+      ridgeline: (p) => ({ past: Math.round(2 * sr), ahead: (root.Ridgeline || require('./ridgeline.js')).latency(p, sr) }),
       spectral: () => ({ past: 0, ahead: DSP.stft.SIZE }),
       spectralEq: ({ bands }) => (noisy(bands)
         ? { past: DSP.stft.SIZE + 32 * DSP.stft.HOP, ahead: DSP.stft.SIZE + DSP.NOISE_AHEAD * DSP.stft.HOP }
         : { past: 0, ahead: DSP.stft.SIZE }),
       distort: () => ({ past: 0, ahead: DSP.stft.SIZE }),
       transient: (p) => DSP.transientRun(sr, p),
+      unmix: (p) => (root.Unmix || require('./unmix.js')).run(sr, p),
       harmonics: () => ({ past: DSP.stft.SIZE, ahead: DSP.stft.SIZE }),
       add: ({ band }) => (band.follow === 'hits'
         ? { past: Math.ceil(((band.tail || 120) / 1000) * sr), ahead: Math.ceil(0.03 * sr) }
@@ -1140,6 +1187,10 @@
           nth[fx.type] = (nth[fx.type] || 0) + 1;
           // (A crossover moved far enough to need a filter of another length is another stage.)
           const size = fx.type === 'echo' ? `:${fx.ms}` : fx.type === 'bands' ? `:${DSP.bandSpan(sr, fx.hz)}`
+            : fx.type === 'blockfx' ? `:${fx.block}` // (another block size is another stage)
+            // (So is another delay: the look-ahead or the oversampling changed.)
+            : fx.type === 'vise' ? `:${(root.Vise || require('./vise.js')).latency(fx, sr)}`
+            : fx.type === 'ridgeline' ? `:${(root.Ridgeline || require('./ridgeline.js')).latency(fx, sr)}`
             : fx.type === 'spectralEq' && noisy(fx.bands) ? ':noise' : fx.type === 'vst' ? `:${fx.plugin}:${fx.latency}` : '';
           const name = `${prefix}/${fx.sid || `${fx.type}#${nth[fx.type]}`}${size}`;
           end = [{ key: add(name, fx.type, end, { settings: fx }), gain: 1 }];
@@ -1584,7 +1635,7 @@
   async function load(context, DSP) {
     try {
       // The instruments go with it: each module's own source, the ones it leans on first.
-      const modules = [DSP, root.Modular, root.Synth, root.Shatter, root.Cloud, root.Spectral, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source);
+      const modules = [DSP, root.Modular, root.Synth, root.Shatter, root.BlockFx, root.Vise, root.Ridgeline, root.Unmix, root.Cloud, root.Spectral, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source);
       const code = `${modules.map((m) => `(${m.source})(globalThis);`).join('\n')}\n(${liveModule})(globalThis);`;
       // A blob address is refused to a page opened from a file; a data address isn't.
       for (const address of [() => URL.createObjectURL(new Blob([code], { type: 'text/javascript' })),
@@ -1604,7 +1655,7 @@
   }
 
   // Everything a worker needs to play tracks as the audio thread does.
-  const workerSource = () => [root.DSP, root.Modular, root.Synth, root.Shatter, root.Cloud, root.Spectral, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source)
+  const workerSource = () => [root.DSP, root.Modular, root.Synth, root.Shatter, root.BlockFx, root.Vise, root.Ridgeline, root.Unmix, root.Cloud, root.Spectral, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source)
     .map((m) => `(${m.source})(globalThis);`).join('\n') + `\n(${liveModule})(globalThis);`;
 
   // A worker that records tracks in the background (see Tape.renderer). It needs no shared memory,

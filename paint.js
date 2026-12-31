@@ -11,7 +11,7 @@
   // Brightness 0 to 1 is -60 to 0 dB.
   const ampOf = (v) => (v <= 0.001 ? 0 : 10 ** (((v - 1) * RANGE) / 20));
 
-  const BLENDS = ['add', 'subtract', 'mask'], KINDS = ['tone', 'noise'];
+  const BLENDS = ['add', 'subtract', 'replace', 'mask'], KINDS = ['tone', 'noise'];
   const layer = (name, kind = 'tone') => ({ name, kind, blend: 'add', visible: true, opacity: 1, data: new Float32Array(COLS * ROWS) });
   const fresh = () => ({ layers: [layer('Layer 1')], seconds: 2, sync: false, beats: 4, mode: 'once', direction: 'forward', root: 60, release: 80, gainDb: 0 });
 
@@ -22,6 +22,8 @@
       if (!l.visible || !l.opacity) continue;
       const d = l.data, o = l.opacity;
       if (l.blend === 'subtract') for (let i = 0; i < d.length; i++) { tone[i] = Math.max(0, tone[i] - d[i] * o); noise[i] = Math.max(0, noise[i] - d[i] * o); }
+      // Replace: where this layer has paint, it is all that is heard.
+      else if (l.blend === 'replace') { const into = l.kind === 'noise' ? noise : tone, other = l.kind === 'noise' ? tone : noise; for (let i = 0; i < d.length; i++) if (d[i] > 0.001) { into[i] += (d[i] - into[i]) * o; other[i] *= 1 - o; } }
       else if (l.blend === 'mask') for (let i = 0; i < d.length; i++) { const k = 1 - o + d[i] * o; tone[i] *= k; noise[i] *= k; }
       else { const into = l.kind === 'noise' ? noise : tone; for (let i = 0; i < d.length; i++) into[i] = Math.min(1, into[i] + d[i] * o); }
     }
@@ -151,11 +153,260 @@
     return data;
   }
 
+  // ---------------------------------------------------------- drawn waveform
+  // Layers of samples drawn on the waveform, bottom first, in `waves`: { name, mode, visible, level,
+  // sr, spans: [{ at, data }] }, the spans sorted and not touching. `at` counts along one pass of the
+  // canvas at the root pitch, so it sits under the paint it was drawn under. Where a layer has samples
+  // it replaces what is below it, adds to it or is taken from it. Nothing here alters an array in place.
+  const WAVE_MODES = ['add', 'subtract', 'replace'];
+  const waveLayer = (name, mode = 'replace') => ({ name, mode, visible: true, level: 1, sr: 0, spans: [] });
+  const spansAt = (layer, sr) => (!layer.sr || layer.sr === sr ? layer.spans : layer.spans.map((s) => {
+    const k = layer.sr / sr;
+    return { at: Math.round(s.at / k), data: resample(s.data, Math.max(1, Math.round(s.data.length / k))) };
+  }));
+  const withSpans = (layer, sr, spans) => ({ ...layer, sr, spans: spans.sort((a, b) => a.at - b.at) });
+  // `values` drawn on a layer from sample `at` on.
+  function write(layer, sr, at, values) {
+    if (at < 0) { values = values.subarray(Math.min(values.length, -at)); at = 0; }
+    const old = spansAt(layer, sr), end = at + values.length;
+    if (!values.length) return withSpans(layer, sr, old.slice());
+    const joins = old.filter((s) => s.at <= end && s.at + s.data.length >= at);
+    const from = Math.min(at, ...joins.map((s) => s.at)), to = Math.max(end, ...joins.map((s) => s.at + s.data.length));
+    const data = new Float32Array(to - from);
+    for (const s of joins) data.set(s.data, s.at - from);
+    for (let i = 0; i < values.length; i++) data[at - from + i] = clamp(values[i], -1, 1);
+    return withSpans(layer, sr, [...old.filter((s) => !joins.includes(s)), { at: from, data }]);
+  }
+  // A layer with nothing from sample `from` up to (not including) `to`.
+  function rub(layer, sr, from, to) {
+    const out = [];
+    for (const s of spansAt(layer, sr)) {
+      const end = s.at + s.data.length;
+      if (end <= from || s.at >= to) { out.push(s); continue; }
+      if (s.at < from) out.push({ at: s.at, data: s.data.slice(0, from - s.at) });
+      if (end > to) out.push({ at: to, data: s.data.slice(to - s.at) });
+    }
+    return withSpans(layer, sr, out);
+  }
+  // What a layer holds from `from` to `to`; where it has nothing, what `under` has (else silence).
+  // `under` is the sound as heard, so it is brought back to the layer's own level.
+  function content(layer, sr, from, to, under) {
+    const out = new Float32Array(Math.max(0, to - from)), k = layer.level > 0.01 ? 1 / layer.level : 1;
+    if (under) for (let i = 0; i < out.length; i++) out[i] = clamp((under[from + i] || 0) * k, -1, 1);
+    for (const s of spansAt(layer, sr)) for (let i = Math.max(from, s.at), end = Math.min(to, s.at + s.data.length); i < end; i++) out[i - from] = s.data[i - s.at];
+    return out;
+  }
+  // Samples put onto samples: in place of them, added or taken away.
+  const mixWave = (old, x, mode) => (mode === 'replace' ? x : x.map((v, i) => clamp((old[i] || 0) + (mode === 'subtract' ? -v : v), -1, 1)));
+  // A brush swept from sample a to b: `values` (starting at sample `lo`) moved `strength` of the way to
+  // `target`, fading out over the edge `radius` samples each side.
+  function brushWave(values, lo, a, b, radius, hardness, strength, target) {
+    const from = Math.min(a, b), to = Math.max(a, b), out = values.slice();
+    for (let k = 0; k < out.length; k++) {
+      const i = lo + k, far = i < from ? from - i : i > to ? i - to : 0;
+      let w = 1;
+      if (far > 0) {
+        const d = far / (radius + 1);
+        if (d >= 1) continue;
+        if (d > hardness) { const t = (1 - d) / (1 - hardness); w = t * t * (3 - 2 * t); }
+      }
+      out[k] = clamp(out[k] + (target(i) - out[k]) * strength * w, -1, 1);
+    }
+    return out;
+  }
+  // One cycle of a shape, `phase` in cycles.
+  const WAVE_SHAPES = {
+    sine: (p) => Math.sin(TAU * p), triangle: (p) => 1 - 4 * Math.abs(((p + 0.25) % 1) - 0.5),
+    saw: (p) => 2 * ((p + 0.5) % 1) - 1, square: (p) => (p % 1 < 0.5 ? 1 : -1),
+    noise: (p) => { const v = Math.sin(p * 91237.7) * 43758.5453; return 2 * (v - Math.floor(v)) - 1; },
+  };
+
+  // ------------------------------------------------------- work on a selection
+  function resample(x, n) {
+    const out = new Float32Array(n), k = n > 1 ? (x.length - 1) / (n - 1) : 0;
+    for (let i = 0; i < n; i++) { const at = i * k, j = at | 0; out[i] = x[j] + ((x[Math.min(x.length - 1, j + 1)] || 0) - x[j]) * (at - j); }
+    return out;
+  }
+  // An envelope is a list of values spread evenly over the selection.
+  const along = (env, t) => { const at = clamp(t, 0, 1) * (env.length - 1), j = at | 0; return env[j] + (env[Math.min(env.length - 1, j + 1)] - env[j]) * (at - j); };
+  const reverse = (x) => x.slice().reverse();
+  const gain = (x, by) => x.map((v) => clamp(v * by, -1, 1));
+  const volume = (x, env) => x.map((v, i) => clamp(v * along(env, i / Math.max(1, x.length - 1)), -1, 1));
+  const fadeWave = (x, out) => x.map((v, i) => { const t = i / Math.max(1, x.length - 1); return v * (out ? 1 - t : t); });
+  function smoothWave(x, half) {
+    const out = new Float32Array(x.length), sum = new Float64Array(x.length + 1);
+    for (let i = 0; i < x.length; i++) sum[i + 1] = sum[i] + x[i];
+    for (let i = 0; i < x.length; i++) { const a = Math.max(0, i - half), b = Math.min(x.length, i + half + 1); out[i] = (sum[b] - sum[a]) / (b - a); }
+    return out;
+  }
+  const sharpenWave = (x, half) => { const soft = smoothWave(x, half); return x.map((v, i) => clamp(v + (v - soft[i]) * 0.8, -1, 1)); };
+  // Pitch moved without changing length; `semis` may be an envelope.
+  function pitchWave(x, semis, sr) {
+    const n = x.length, shifted = shifter(x, typeof semis === 'number' ? 2 ** (semis / 12) : (i) => 2 ** (along(semis, i / Math.max(1, n - 1)) / 12), sr);
+    return Float32Array.from({ length: n }, (_, i) => clamp(shifted(i), -1, 1));
+  }
+  // To `n` samples long, keeping the pitch or (as tape would) letting it change.
+  function stretchWave(x, n, keepPitch, sr) {
+    const made = resample(x, n);
+    return keepPitch && n !== x.length ? pitchWave(made, 12 * Math.log2(n / x.length), sr) : made;
+  }
+
+  // The same on the spectrogram. A region is { x, y, w, h, mask } in cells (mask only for a lasso); a
+  // piece is a region with the brightness lifted from it.
+  const inRegion = (r, x, y) => x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h && (!r.mask || !!r.mask[(y - r.y) * r.w + x - r.x]);
+  const onCanvas = (x, y) => x >= 0 && y >= 0 && x < COLS && y < ROWS;
+  function lasso(points) {
+    const xs = points.map((p) => p[0]), ys = points.map((p) => p[1]);
+    const x = Math.floor(Math.min(...xs)), y = Math.floor(Math.min(...ys)), w = Math.ceil(Math.max(...xs)) - x + 1, h = Math.ceil(Math.max(...ys)) - y + 1;
+    const mask = new Uint8Array(w * h);
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+      let inside = false;
+      for (let a = 0, b = points.length - 1; a < points.length; b = a++) {
+        const p = points[a], q = points[b], py = y + j;
+        if ((p[1] > py) !== (q[1] > py) && x + i < p[0] + ((py - p[1]) / (q[1] - p[1])) * (q[0] - p[0])) inside = !inside;
+      }
+      mask[j * w + i] = inside ? 1 : 0;
+    }
+    return { x, y, w, h, mask };
+  }
+  function grab(data, r) {
+    const out = new Float32Array(r.w * r.h);
+    for (let j = 0; j < r.h; j++) for (let i = 0; i < r.w; i++) if (inRegion(r, r.x + i, r.y + j) && onCanvas(r.x + i, r.y + j)) out[j * r.w + i] = data[(r.y + j) * COLS + r.x + i];
+    return { ...r, data: out };
+  }
+  function clearRegion(data, r) {
+    const out = data.slice();
+    for (let y = Math.max(0, r.y); y < Math.min(ROWS, r.y + r.h); y++) for (let x = Math.max(0, r.x); x < Math.min(COLS, r.x + r.w); x++) if (inRegion(r, x, y)) out[y * COLS + x] = 0;
+    return out;
+  }
+  // The piece put onto what is there: in place of it (inside the lasso, if it had one), added or taken away.
+  function putPiece(data, p, mode = 'replace') {
+    const out = data.slice();
+    for (let j = 0; j < p.h; j++) for (let i = 0; i < p.w; i++) {
+      const x = p.x + i, y = p.y + j, k = j * p.w + i;
+      if (!onCanvas(x, y) || (p.mask && !p.mask[k])) continue;
+      const o = y * COLS + x, v = p.data[k];
+      out[o] = mode === 'add' ? Math.min(1, out[o] + v) : mode === 'subtract' ? Math.max(0, out[o] - v) : v;
+    }
+    return out;
+  }
+  const remap = (p, w, h, from) => {
+    const data = new Float32Array(w * h), mask = p.mask ? new Uint8Array(w * h) : null;
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) from(i, j, data, mask, j * w + i);
+    return { ...p, w, h, data, mask };
+  };
+  // Brightness is in decibels, so a gain is added to it.
+  const lift = (v, by) => (v <= 0.001 || by <= 0 ? 0 : clamp(v + (20 * Math.log10(by)) / RANGE, 0, 1));
+  const columns = (p, fn) => remap(p, p.w, p.h, (i, j, d, m, o) => { d[o] = fn(p.data[o], i, j); if (m) m[o] = p.mask[o]; });
+  const pieceReverse = (p) => remap(p, p.w, p.h, (i, j, d, m, o) => { const s = j * p.w + p.w - 1 - i; d[o] = p.data[s]; if (m) m[o] = p.mask[s]; });
+  const pieceVolume = (p, env) => columns(p, (v, i) => lift(v, along(env, i / Math.max(1, p.w - 1))));
+  const pieceGain = (p, by) => columns(p, (v) => lift(v, by));
+  const pieceFade = (p, out) => columns(p, (v, i) => { const t = (i + 0.5) / p.w; return lift(v, out ? 1 - t : t); });
+  const softened = (p, i, j) => { let sum = 0, n = 0; for (let b = -1; b <= 1; b++) for (let a = -3; a <= 3; a++) { const x = i + a, y = j + b; if (x >= 0 && y >= 0 && x < p.w && y < p.h) { sum += p.data[y * p.w + x]; n++; } } return sum / n; };
+  const pieceSmooth = (p) => columns(p, (v, i, j) => softened(p, i, j));
+  const pieceSharpen = (p) => columns(p, (v, i, j) => clamp(v + (v - softened(p, i, j)) * 1.2, 0, 1));
+  // Each column moved up or down by `semis` (a number, or an envelope).
+  function piecePitch(p, semis) {
+    // The same all the way along is a plain move by whole rows.
+    if (typeof semis === 'number') return { ...p, y: p.y + Math.round((semis / 12) * PER_OCTAVE) };
+    // A bent one covers only what was moved, not the whole of the taller box round it.
+    const from = { ...p, mask: p.mask || new Uint8Array(p.w * p.h).fill(1) };
+    const rows = Array.from({ length: p.w }, (_, i) => (along(semis, i / Math.max(1, p.w - 1)) / 12) * PER_OCTAVE);
+    const low = Math.floor(Math.min(...rows)), h = p.h + Math.ceil(Math.max(...rows)) - low;
+    const made = remap(from, p.w, h, (i, j, d, m, o) => {
+      const at = j + low - rows[i], k = Math.floor(at), t = at - k, get = (a, q) => (q >= 0 && q < p.h ? a[q * p.w + i] : 0);
+      d[o] = get(p.data, k) * (1 - t) + get(p.data, k + 1) * t;
+      if (m) m[o] = get(from.mask, Math.round(at));
+    });
+    return { ...made, y: p.y + low };
+  }
+  // To `w` columns. A spectrogram keeps its pitch by nature; `keepPitch` off moves it as tape would.
+  function pieceStretch(p, w, keepPitch) {
+    const made = remap(p, w, p.h, (i, j, d, m, o) => {
+      const at = clamp(((i + 0.5) / w) * p.w - 0.5, 0, p.w - 1), k = at | 0, row = j * p.w;
+      d[o] = p.data[row + k] + (p.data[row + Math.min(p.w - 1, k + 1)] - p.data[row + k]) * (at - k);
+      if (m) m[o] = p.mask[row + Math.round(at)];
+    });
+    return keepPitch || w === p.w ? made : piecePitch(made, 12 * Math.log2(p.w / w));
+  }
+
+  // ------------------------------------------------------- putting them together
+  // Which sample of the canvas the head is on at sample i of a note.
+  function headAt(p, i, once) {
+    if (p.direction === 'ping-pong') { const m = i % (2 * once); return m < once ? m : 2 * once - 1 - m; }
+    const q = i % once;
+    return p.direction === 'backward' ? once - 1 - q : q;
+  }
+  // Puts `value(i, q)` into `out` wherever the canvas sample q under the head is marked. Beside each
+  // marked stretch the step that made is faded out over 2 ms, so the samples inside stay exact and
+  // nothing clicks.
+  function lay(out, p, sr, once, marked, value) {
+    const total = out.length, fade = Math.max(2, Math.round(0.002 * sr)), runs = [];
+    for (let i = 0; i < total; i++) {
+      const q = headAt(p, i, once);
+      if (!marked[q]) continue;
+      const v = clamp(value(i, q), -1, 1), step = v - out[i], last = runs[runs.length - 1];
+      out[i] = v;
+      if (last && last.to === i - 1) { last.to = i; last.out = step; } else runs.push({ from: i, to: i, in: step, out: step });
+    }
+    const ease = (x) => 0.5 + 0.5 * Math.cos(Math.PI * x);
+    for (let n = 0; n <= runs.length; n++) {
+      const a = runs[n - 1], b = runs[n];
+      if (!a && !b) continue;
+      const lo = a ? a.to + 1 : 0, hi = b ? b.from : total;
+      // Two stretches close together: go straight from the one step to the other.
+      if (a && b && hi - lo < 2 * fade) { for (let i = lo; i < hi; i++) { const t = (i - lo + 1) / (hi - lo + 1); out[i] += a.out * (1 - t) + b.in * t; } continue; }
+      if (a) for (let i = lo, j = 1; i < hi && j < fade; i++, j++) out[i] += a.out * ease(j / fade);
+      if (b) for (let i = hi - 1, j = 1; i >= lo && j < fade; i--, j++) out[i] += b.in * ease(j / fade);
+    }
+    return out;
+  }
+  const drawnLayers = (p) => (p.waves || []).filter((l) => l.visible && l.level > 0 && l.spans.length);
+  // The drawn layers over the painted sound in `out`.
+  function overlay(out, p, sr, once) {
+    for (const layer of drawnLayers(p)) {
+      const value = new Float32Array(once), marked = new Uint8Array(once), sign = layer.mode === 'subtract' ? -1 : 1;
+      for (const s of spansAt(layer, sr)) for (let i = 0, n = Math.min(s.data.length, once - s.at); i < n; i++) { value[s.at + i] = s.data[i] * layer.level * sign; marked[s.at + i] = 1; }
+      lay(out, p, sr, once, marked, layer.mode === 'replace' ? (i, q) => value[q] : (i, q) => out[i] + value[q]);
+    }
+    return out;
+  }
+
+  // The sound `ratio` times higher (or lower) that keeps its timing: short grains, each read at the
+  // new speed from round its own time, lined up with the one before so steady tones stay clean.
+  // `ratio` may be a function of the time (in samples).
+  function shifter(src, ratio, sr) {
+    const hop = Math.max(32, Math.round(0.02 * sr)), search = Math.round(0.012 * sr), last = src.length - 1;
+    const read = (x) => { const c = clamp(x, 0, last), k = c | 0; return src[k] + (src[Math.min(last, k + 1)] - src[k]) * (c - k); };
+    const speed = typeof ratio === 'function' ? (k) => ratio(k * hop) : () => ratio;
+    const offs = [];
+    const offset = (k) => {
+      for (let n = offs.length; n <= k; n++) {
+        let off = 0;
+        if (n > 0) {
+          const before = offs[n - 1], c = n * hop, step = Math.max(1, hop >> 7), now = speed(n), was = speed(n - 1), want = [];
+          for (let t = c - hop; t < c; t += step) want.push(read((n - 1) * hop + before + (t - (n - 1) * hop) * was));
+          let least = Infinity;
+          for (let d = -search; d <= search; d++) {
+            let e = Math.abs(d) * 1e-7;
+            for (let m = 0, t = c - hop; t < c && e < least; t += step, m++) { const diff = read(c + d + (t - c) * now) - want[m]; e += diff * diff; }
+            if (e < least) { least = e; off = d; }
+          }
+        }
+        offs.push(off);
+      }
+      return offs[k];
+    };
+    const grain = (i, k) => (0.5 + 0.5 * Math.cos((Math.PI * (i - k * hop)) / hop)) * read(k * hop + offset(k) + (i - k * hop) * speed(k));
+    return (i) => { const k = Math.floor(i / hop); return grain(i, k) + grain(i, k + 1); };
+  }
+
   // ----------------------------------------------------------------- synthesis
   const length = (p, bpm) => (p.sync ? (p.beats * 60) / (bpm || 120) : p.seconds);
 
-  // One note: every row a sine wave (for noise, one whose pitch jitters) following its brightness.
-  function render(p, semis, held, sr, bpm) {
+  // The painted part of one note: every row a sine wave (for noise, one whose pitch jitters) following
+  // its brightness.
+  function raw(p, semis, held, sr, bpm) {
     const [tone, noise] = composite(p.layers), once = Math.max(64, Math.round(length(p, bpm) * sr));
     const release = Math.max(64, Math.round((p.release / 1000) * sr)), loop = p.mode === 'loop';
     const total = loop ? held + release : once, out = new Float32Array(total), ratio = 2 ** (semis / 12);
@@ -190,17 +441,44 @@
         }
       }
     }
-    const gain = 0.25 * 10 ** (p.gainDb / 20), edge = Math.min(96, total >> 1);
+    const gain = 0.25 * 10 ** (p.gainDb / 20);
     for (let i = 0; i < total; i++) {
       let v = out[i] * gain;
       if (v > 0.7 || v < -0.7) v = Math.sign(v) * (0.7 + 0.3 * Math.tanh((Math.abs(v) - 0.7) / 0.3));
-      const letGo = loop && i >= held ? Math.max(0, 1 - (i - held) / release) : 1;
-      out[i] = v * letGo * Math.min(1, i / edge, (total - i) / edge);
+      out[i] = v;
     }
     return out;
   }
 
-  const api = { COLS, ROWS, TOOLS, SHAPES, BRUSH, BLENDS, KINDS, FILTERS, layer, fresh, composite, weight, dab, stroke, shape, shift, filter, fromSound, render, length, hzOfRow, rowOfHz, PER_OCTAVE };
+  // The drawn layers, then the fades at the ends, put onto `out` (from raw, and altered here). Away
+  // from the root pitch the drawn stretches are the root sound, drawing and all, shifted without
+  // changing length.
+  const roots = new WeakMap();
+  function finish(out, p, semis, held, sr, bpm) {
+    const once = Math.max(64, Math.round(length(p, bpm) * sr)), release = Math.max(64, Math.round((p.release / 1000) * sr)), loop = p.mode === 'loop';
+    const total = out.length, edge = Math.min(96, total >> 1), layers = drawnLayers(p);
+    if (layers.length && !semis) overlay(out, p, sr, once);
+    else if (layers.length) {
+      let made = roots.get(p);
+      if (!made) roots.set(p, (made = new Map()));
+      const key = `${loop ? held : 0}|${sr}|${p.sync ? bpm : 0}`;
+      let root = made.get(key);
+      if (!root) made.set(key, (root = overlay(raw(p, 0, held, sr, bpm), p, sr, once)));
+      const marked = new Uint8Array(once), shifted = shifter(root, 2 ** (semis / 12), sr);
+      for (const layer of layers) for (const s of spansAt(layer, sr)) marked.fill(1, Math.min(once, s.at), Math.min(once, s.at + s.data.length));
+      lay(out, p, sr, once, marked, shifted);
+    }
+    for (let i = 0; i < total; i++) {
+      const letGo = loop && i >= held ? Math.max(0, 1 - (i - held) / release) : 1;
+      out[i] *= letGo * Math.min(1, i / edge, (total - i) / edge);
+    }
+    return out;
+  }
+  const render = (p, semis, held, sr, bpm) => finish(raw(p, semis, held, sr, bpm), p, semis, held, sr, bpm);
+
+  const api = { COLS, ROWS, TOOLS, SHAPES, BRUSH, BLENDS, KINDS, FILTERS, layer, fresh, composite, weight, dab, stroke, shape, shift, filter, fromSound, raw, finish, render, length,
+    WAVE_MODES, WAVE_SHAPES, waveLayer, spansAt, write, rub, content, mixWave, brushWave, overlay, resample, reverse, gain, volume, fadeWave, smoothWave, sharpenWave, pitchWave, stretchWave,
+    inRegion, lasso, grab, clearRegion, putPiece, pieceReverse, pieceVolume, pieceGain, pieceFade, pieceSmooth, pieceSharpen, piecePitch, pieceStretch, hzOfRow, rowOfHz, PER_OCTAVE };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Paint = api;
 })(this);

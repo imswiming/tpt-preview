@@ -331,7 +331,7 @@
     const sides = [0, 1].map((c) => ({ data: c ? sample.r : sample.l, grains: [], wait: c ? rand() * 0.3 : 0, seedless: true }));
     const filters = [filterer(), filterer()], z = [0, 1].map(() => [[0, 0, 0, 0], [0, 0, 0, 0]]);
     const direct = new Float32Array(BLOCK), mixed = [new Float32Array(BLOCK), new Float32Array(BLOCK)];
-    const links = E.links, timing = { start: spec.at, held: spec.held };
+    const links = E.links, timing = { start: spec.at, held: spec.held, pitch, velocity };
     let phase1 = 0, phase2 = 0, write = 0, noise = 0, noisePhase = 1, amp = 0, lastPos = null, going = 1;
     const out = [0, 0];
 

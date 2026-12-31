@@ -41,6 +41,26 @@ const ResynthUI = (() => {
       status(`${name}: ${model.partials.length} partials and the leftover noise.`);
     }, 20);
   }
+  // A sound saved by an earlier version is taken apart afresh from its recording; the settings stay.
+  function again() {
+    const t = track, s = t.resynth;
+    status(`Taking ${s.name} apart…`);
+    setTimeout(() => {
+      const model = R.analyse(s.original, s.model.sr);
+      model.f0 = R.fundamental(model);
+      t.resynth = { ...t.resynth, model };
+      notesChanged(t);
+      show();
+      status(`${s.name}: taken apart again.`);
+    }, 20);
+  }
+  // How much of the recording is not in the sine waves, by energy.
+  function left(s) {
+    let e = 0, all = 0;
+    for (const v of s.model.noise) e += v * v;
+    for (const v of s.original || []) all += v * v;
+    return all ? Math.round((100 * e) / all) : 0;
+  }
   async function load(file) {
     try {
       const read = await decode(file);
@@ -167,7 +187,9 @@ const ResynthUI = (() => {
     const sweep = make('div', { className: 'beatBar sweep' },
       slider('Position', s.position, 0, 1, 0.001, (v) => `${Math.round(v * 100)}%`, (v) => { change({ position: v }); for (const l of lanes) l.paint(); }, 'Sweeps through the sound: the settings below show what they are there'),
       make('label', { title: 'Stay at this position while a note is held, so the knob sweeps what you hear' }, hold, ' Hold here'));
-    panel.replaceChildren(head, make('small', { textContent: `${s.name}: ${s.model.partials.length} partials, root ${noteName2(s.root)}. Click in a row below to draw how that setting changes along the sound.` }), bar, sweep, ...lanes);
+    const about = `${s.name}: ${s.model.partials.length} partials, root ${noteName2(s.root)}. ${s.model.v === 2 && s.original ? `The leftover (noise and hits, which Noise level turns) holds ${left(s)}% of the sound. ` : ''}Click in a row below to draw how that setting changes along the sound.`;
+    const older = s.model.v !== 2 && s.original ? [make('button', { textContent: 'Analyse again (closer to the original)', onclick: again })] : [];
+    panel.replaceChildren(head, make('small', { textContent: about }), ...older, bar, sweep, ...lanes);
   }
 
   function open(t) {

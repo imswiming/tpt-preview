@@ -2606,9 +2606,20 @@
     return share(found - 1) + (share(found) - share(found - 1)) * (since / glide);
   }
 
+  // The notes of a MIDI track as such steps: [sample, value, ...], the value their pitch, or (`of` 'vel')
+  // how hard they are struck (0 to 1). Of notes starting together the highest counts.
+  function noteSteps(notes, sr, bpm, offset, of = 'pitch') {
+    const beat = (60 / bpm) * sr, at = new Map();
+    for (const n of notes || []) {
+      const start = Math.max(0, Math.round(offset * sr + n.start * beat)), v = of === 'vel' ? n.velocity ?? 1 : n.pitch + (n.fine || 0) / 100;
+      at.set(start, Math.max(at.get(start) ?? 0, v));
+    }
+    return [...at].sort((a, b) => a[0] - b[0]).flat();
+  }
+
   // Settings moved by hits are worked in blocks this short: they move in milliseconds.
   const HIT_BLOCK = 32;
-  const quick = (mods) => !!mods && mods.some((m) => (m.kind === 'hits' || m.kind === 'pitch') && m.on !== false);
+  const quick = (mods) => !!mods && mods.some((m) => (m.kind === 'hits' || m.kind === 'pitch' || m.kind === 'vel') && m.on !== false);
   const lfoCycles = (m, at, sr) => {
     const beats = m.beats < 0 ? m.beatsCustom || 1 : m.beats;
     return (beats ? (at / sr) * ((m.bpm || 120) / 60) / beats : (at / sr) * (m.rateHz ?? 1)) + (m.phase || 0) / 360;
@@ -2686,6 +2697,8 @@
   //   { type: 'env', a, h, d, s, r (seconds, s 0..1), ca, cd, cr (bends, -1..1), trig: [on, off, on, off...] (samples) }
   //   { type: 'lfo', points: [[x, y, bend]] or shape, rateHz, beats, beatsCustom, bpm, phase, trig: as above, or null }
   //   { type: 'follow', levels: one 0..1 value every ENV_BLOCK samples }
+  //   { type: 'note', of: 'pitch' | 'vel', steps (as noteSteps gives), lowNote, highNote, glide (ms), own }
+  // `own`: the notes are those of the instrument being moved, so each voice takes its own.
   // A segment's bend: 0 is straight, above it slow to start, below it quick to start.
   const bendAt = (x, c) => (x <= 0 ? 0 : x >= 1 ? 1 : !c || Math.abs(c) < 1e-3 ? x : Math.expm1(6 * c * x) / Math.expm1(6 * c));
 
@@ -2732,9 +2745,15 @@
   }
 
   // What a modulator says (0..1) at sample `at` of the song. `voice` is a note being played,
-  // { start, held } in samples: envelopes (and retriggered LFOs) then follow that note alone.
+  // { start, held } in samples, with its pitch and velocity: envelopes (and retriggered LFOs) then
+  // follow that note alone.
   function sourceValue(m, at, sr, voice) {
     if (m.type === 'follow') return envAt(m, at);
+    if (m.type === 'note') {
+      if (!m.own || !voice) return pitchAt(m, at, sr);
+      const v = m.of === 'vel' ? voice.velocity ?? 1 : voice.pitch ?? 60;
+      return Math.min(1, Math.max(0, (v - m.lowNote) / (m.highNote - m.lowNote || 1)));
+    }
     if (m.type === 'env') {
       if (voice) return ahdsr(m, (at - voice.start) / sr, voice.held / sr);
       const trig = m.trig || [], k = triggerAt(trig, at);
@@ -2779,10 +2798,10 @@
         if (ms !== null) out[m.key] = Math.min(m.max, Math.max(m.min, ms));
         continue;
       }
-      let u = m.kind === 'env' ? envAt(m, at) : m.kind === 'hits' ? hitAt(m, at, sr) : m.kind === 'pitch' ? pitchAt(m, at, sr) : lfoAt(m, at, sr);
+      let u = m.kind === 'env' ? envAt(m, at) : m.kind === 'hits' ? hitAt(m, at, sr) : m.kind === 'pitch' || m.kind === 'vel' ? pitchAt(m, at, sr) : lfoAt(m, at, sr);
       if (m.invert) u = 1 - u;
       let x = m.log && m.min > 0 && m.max > 0 ? m.min * (m.max / m.min) ** u : m.min + u * (m.max - m.min); // frequencies move by ratio
-      if (m.step && m.kind !== 'hits' && m.kind !== 'pitch') x = Math.round(x / m.step) * m.step; // (a fast move in steps would buzz)
+      if (m.step && m.kind !== 'hits' && m.kind !== 'pitch' && m.kind !== 'vel') x = Math.round(x / m.step) * m.step; // (a fast move in steps would buzz)
       out[m.key] = Math.min(Math.max(m.min, m.max), Math.max(Math.min(m.min, m.max), x));
     }
     return out;
@@ -3327,7 +3346,23 @@
   const SHIFT = { SIZE: 8192, TAPS: 4097, HALF: 2048, BLOCK: 4096 };
   const shiftKept = new Map();
   // A filter that passes the band and keeps only its positive frequencies, as a spectrum.
-  function shiftKernel(sr, lowHz, highHz) {
+  // Tones picked out to be repitched: `hz` is where one is in the original, `move` how far it goes on
+  // top of the shift everything else gets.
+  const shiftTones = ({ tones }) => (tones || []).filter((t) => t.move);
+  function shiftKernel(sr, lowHz, highHz, tones) {
+    const moved = shiftTones({ tones }).sort((a, b) => a.hz - b.hz);
+    if (moved.length) {
+      const bottom = Math.min(lowHz, highHz), top = Math.max(lowHz, highHz);
+      const around = [];
+      moved.forEach((tone, i) => {
+        // A narrow band round the tone, stopping half way to the next one picked out.
+        const half = Math.max(40, tone.hz * 0.025);
+        const from = Math.max(bottom, tone.hz - half, i ? (moved[i - 1].hz + tone.hz) / 2 : 0);
+        const to = Math.min(top, tone.hz + half, i < moved.length - 1 ? (moved[i + 1].hz + tone.hz) / 2 : Infinity);
+        if (to > from) around.push({ ...shiftKernel(sr, from, to), move: tone.move });
+      });
+      return { ...shiftKernel(sr, lowHz, highHz), tones: around };
+    }
     const low = Math.max(0, Math.min(lowHz, highHz)), high = Math.min(sr / 2, Math.max(lowHz, highHz));
     const key = `${sr} ${low} ${high}`;
     let kernel = shiftKept.get(key);
@@ -3342,7 +3377,7 @@
         im[k] = gain * Math.sin((TAU * middle * d) / sr);
       }
       fft(re, im);
-      if (shiftKept.size > 8) shiftKept.delete(shiftKept.keys().next().value);
+      if (shiftKept.size > 48) shiftKept.delete(shiftKept.keys().next().value);
       shiftKept.set(key, (kernel = { re, im }));
     }
     return kernel;
@@ -3354,15 +3389,27 @@
   function shiftStep(input, out, at, kernel, shiftHz, sr, only = false) {
     const re = Float64Array.from(input), im = new Float64Array(SHIFT.SIZE);
     fft(re, im);
-    for (let k = 0; k < SHIFT.SIZE; k++) {
-      const r = re[k] * kernel.re[k] - im[k] * kernel.im[k];
-      im[k] = re[k] * kernel.im[k] + im[k] * kernel.re[k];
-      re[k] = r;
-    }
-    fft(re, im, true);
+    const through = (filter) => {
+      const r = new Float64Array(SHIFT.SIZE), m = new Float64Array(SHIFT.SIZE);
+      for (let k = 0; k < SHIFT.SIZE; k++) {
+        r[k] = re[k] * filter.re[k] - im[k] * filter.im[k];
+        m[k] = re[k] * filter.im[k] + im[k] * filter.re[k];
+      }
+      fft(r, m, true);
+      return [r, m];
+    };
+    const turned = (r, m, i, by) => {
+      const turn = TAU * (((by * at(i)) / sr) % 1), j = SHIFT.TAPS - 1 + i;
+      return r[j] * Math.cos(turn) - m[j] * Math.sin(turn);
+    };
+    const [r, m] = through(kernel);
     for (let i = 0; i < out.length; i++) {
-      const turn = TAU * (((shiftHz * at(i)) / sr) % 1), j = SHIFT.TAPS - 1 + i;
-      out[i] = (only ? 0 : input[SHIFT.HALF + i] - re[j]) + (re[j] * Math.cos(turn) - im[j] * Math.sin(turn));
+      out[i] = (only ? 0 : input[SHIFT.HALF + i] - r[SHIFT.TAPS - 1 + i]) + turned(r, m, i, shiftHz);
+    }
+    // Each repitched tone: taken back out of the lot and put where it was asked to go.
+    for (const tone of kernel.tones || []) {
+      const [a, b] = through(tone);
+      for (let i = 0; i < out.length; i++) out[i] += turned(a, b, i, shiftHz + tone.move) - turned(a, b, i, shiftHz);
     }
   }
 
@@ -3370,8 +3417,8 @@
   const shiftOf = ({ shiftHz = 0, fineHz = 0 }) => shiftHz + fineHz;
   function freqShift(track, sr, params, only = false) {
     const { lowHz = 200, highHz = 2000 } = params, shiftHz = shiftOf(params);
-    if (!shiftHz) return track.map((ch) => (only ? new Float32Array(ch.length) : Float32Array.from(ch)));
-    const kernel = shiftKernel(sr, lowHz, highHz);
+    if (!shiftHz && !shiftTones(params).length) return track.map((ch) => (only ? new Float32Array(ch.length) : Float32Array.from(ch)));
+    const kernel = shiftKernel(sr, lowHz, highHz, params.tones);
     return track.map((ch) => {
       const out = new Float32Array(ch.length), input = new Float32Array(SHIFT.SIZE), made = new Float32Array(SHIFT.BLOCK);
       for (let start = 0; start < ch.length; start += SHIFT.BLOCK) {
@@ -4110,7 +4157,7 @@
     return v.buffer;
   }
 
-  const api = { pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
+  const api = { noteSteps, pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, shiftTones, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
   api.source = String(dspModule); // for the background worker
   if (typeof module !== 'undefined') module.exports = api;
   else root.DSP = api;

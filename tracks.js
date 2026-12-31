@@ -481,12 +481,16 @@ function effectDevice(track, fx, index) {
   if (fx.type === 'duck') duckControls(body, track, fx);
   if (fx.type === 'vst') vstControls(body, fx);
   if (fx.type === 'patch') PatchUI.effectControls(body, track, fx);
+  if (fx.type === 'blockfx') BlockFxUI.controls(body, track, fx);
+  if (fx.type === 'vise') ViseUI.controls(body, fx);
+  if (fx.type === 'ridgeline') RidgelineUI.controls(body, track, fx);
   if (fx.type === 'glitch') ShatterUI.controls(body, track, fx);
-  if (fx.type === 'fshift') typedControls(body, fx);
+  if (fx.type === 'unmix') UnmixUI.controls(body, track);
+  if (fx.type === 'fshift') { typedControls(body, fx); toneList(body, fx); }
   const modules = modPanel(track, fx);
   if (modules) body.append(modules);
   if (targets.length) body.append(ModRack.panel(track, device, targets));
-  const section = make('section', { className: `device fx${fx.type === 'duck' || fx.type === 'vst' || fx.type === 'flanger' || fx.type === 'bandsplit' || fx.type === 'trash' || fx.type === 'transient' || fx.type === 'multiband' || fx.type === 'compressor' ? ' wide' : fx.type === 'graph' ? ' graphDevice' : ''}${fx.on ? '' : ' off'}` }, title, body);
+  const section = make('section', { className: `device fx${fx.type === 'duck' || fx.type === 'vst' || fx.type === 'flanger' || fx.type === 'bandsplit' || fx.type === 'trash' || fx.type === 'transient' || fx.type === 'multiband' || fx.type === 'compressor' || fx.type === 'fshift' ? ' wide' : fx.type === 'graph' ? ' graphDevice' : ''}${fx.on ? '' : ' off'}` }, title, body);
   title.ondragstart = (e) => e.dataTransfer.setData('text/fx', String(index));
   section.ondragover = (e) => { if (e.dataTransfer.types.includes('text/fx')) e.preventDefault(); };
   section.ondrop = (e) => { e.preventDefault(); moveEffect(track, Number(e.dataTransfer.getData('text/fx')), index); };
@@ -693,6 +697,25 @@ function typedControls(body, fx) {
     slider.nextElementSibling.textContent = unit;
     slider.replaceWith(box);
   });
+}
+
+// The tones repitched on their own, with the pitch each one goes to typed exactly.
+function toneList(body, fx) {
+  const tones = fx.params.tones || [];
+  if (!tones.length) return;
+  const list = make('div', { className: 'toneList' });
+  for (const t of tones) {
+    const by = DSP.shiftOf(fx.params);
+    const box = make('input', { type: 'number', min: 20, max: 20000, step: 0.1, value: Math.round((t.hz + by + t.move) * 10) / 10 });
+    box.onchange = () => { moveTone(fx, t.hz, Math.round((Math.max(20, Math.min(20000, Number(box.value) || 0)) - t.hz - DSP.shiftOf(fx.params)) * 10) / 10); showChain(); };
+    const back = make('button', { textContent: '×', title: 'Put this tone back with the others' });
+    back.onclick = () => { moveTone(fx, t.hz, 0); showChain(); };
+    list.append(make('label', {}, `${t.hz.toFixed(1)} Hz →`, box, back));
+  }
+  const all = make('button', { textContent: 'Reset all tones' });
+  all.onclick = () => { fx.params.tones = []; audioChanged(); showChain(); };
+  list.append(all);
+  body.append(list);
 }
 
 let vstList = null; // the plugins the helper found
@@ -1224,13 +1247,20 @@ const rowName = (track, p) => {
 const noteName2 = (p) => `${['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'][p % 12]}${Math.floor(p / 12) - 1}`;
 const rollStep = () => ($('rollGrid').value === '0' ? 0 : Number($('rollGrid').value)); // in beats
 
-// The glide box shows the first selected note's; typing sets it on all the selected.
+// The glide and velocity boxes show the first selected note's; typing sets it on all the selected.
 function updateRollTools(track) {
-  const box = $('rollGlide');
-  if (!box || document.activeElement === box) return;
   const first = track.notes.find((n) => rollPicked.has(n));
-  box.value = first ? first.glide || 0 : 0;
+  const show = (id, v) => { const box = $(id); if (box && document.activeElement !== box) box.value = v; };
+  show('rollGlide', first ? first.glide || 0 : 0);
+  show('rollVelocity', Math.round((first?.velocity ?? 1) * 100));
 }
+$('rollVelocity').onchange = () => {
+  const track = rollTrack();
+  if (!track) return;
+  const v = Math.max(1, Math.min(100, Number($('rollVelocity').value) || 100)) / 100;
+  for (const n of track.notes) if (rollPicked.has(n)) n.velocity = v;
+  notesChanged(track);
+};
 $('rollGlide').onchange = () => {
   const track = rollTrack();
   if (!track) return;
@@ -1289,7 +1319,9 @@ function drawRoll() {
     if (row < 0) continue;
     const x = xOf(beatsToSample(note.start), w), wide = (note.length * beatSamples() * w) / state.view.length;
     g.fillStyle = rollPicked.has(note) ? '#ffe0ad' : '#ff9d2e';
+    g.globalAlpha = 0.4 + 0.6 * (note.velocity ?? 1); // a softer note is fainter
     g.fillRect(x, row * rh + 1, Math.max(2, wide - 1), rh - 2);
+    g.globalAlpha = 1;
     if (rollPicked.has(note)) {
       g.strokeStyle = '#fff';
       g.lineWidth = 2 * ratio;

@@ -214,15 +214,16 @@ async function analyse(redetect) {
   state.findings = reply.findings.map((f) => ({ ...f, track: state.mode === 'multi' ? state.tracks.indexOf(worked[f.track]) : f.track }));
   state.tracks.forEach((t) => { if (!t.midi) t.processed = null; t.info = ''; });
   worked.forEach((t, i) => {
-    t.processed = state.mode === 'multi' && t.slide ? reply.result[i].map((ch) => slid(ch, t.slide)) : reply.result[i];
+    t.processed = t.layer ? tracks[i] : state.mode === 'multi' && t.slide ? reply.result[i].map((ch) => slid(ch, t.slide)) : reply.result[i];
   });
   for (const r of reply.report) {
+    if (worked[r.track].layer) continue;
     worked[r.track].info =
       `${Math.abs(r.delayMs).toFixed(2)} ms ${r.delayMs >= 0 ? 'late' : 'early'}${r.inverted ? ', flipped' : ''}. ` +
       `Match ${percent(r.before)} → ${percent(r.after)}`;
   }
   for (const r of reply.fixes) {
-    if (!r.done) worked[r.track].info = 'Left as it was: no change measured better.';
+    if (!r.done && !worked[r.track].layer) worked[r.track].info = 'Left as it was: no change measured better.';
   }
   state.stale = false;
   detectTrackHits();
@@ -343,6 +344,8 @@ function tempoToPatches() {
         told = true;
       }
     }
+    if (node.type === 'blockfx' && node.params && node.params.slots && node.params.bpm !== bpm) { node.params = { ...node.params, bpm }; told = true; }
+    if (node.type === 'vise' && node.params && node.params.bpm !== bpm) { node.params = { ...node.params, bpm }; told = true; }
     if (node.type === 'patch' && node.params && node.params.patch && node.params.bpm !== bpm) { node.params = { ...node.params, bpm }; told = true; }
     Object.values(node).forEach(visit);
   };
@@ -1292,6 +1295,7 @@ function lanes() {
       document.body.append(modMenuBox);
     };
     Replay.head(track, head);
+    if (typeof UnmixUI !== 'undefined') UnmixUI.lane(head, track);
 
     const canvas = document.createElement('canvas');
     canvas.dataset.index = index;

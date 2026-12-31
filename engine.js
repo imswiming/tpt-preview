@@ -143,12 +143,36 @@
       live: () => [],
       apply: (DSP, t) => t,
     },
+    unmix: {
+      name: 'Deconstruct (transients, tones, resonances, reverb, noise)', controls: [],
+      params: () => (root.Unmix || require('./unmix.js')).fresh(),
+      live: (p) => ({ type: 'unmix', ...p }),
+      apply: (DSP, t, sr, p) => (root.Unmix || require('./unmix.js')).apply(t, sr, p),
+    },
     glitch: {
       name: 'Shatterbox (glitch sequencer)', controls: [['mix', 'Mix', 0, 1, 0.01, 1, ''], ['pan', 'Pan', -1, 1, 0.01, 0, ''], ['volume', 'Volume', 0, 2, 0.01, 1, '']],
       params: () => (root.Shatter || require('./shatter.js')).fresh(),
       stream: (DSP, sr) => { const s = (root.Shatter || require('./shatter.js')).stream(sr); return { process: (p, l, r) => s.process(p, l, r) }; },
       live: (p) => ({ type: 'glitch', ...p }),
       apply: (DSP, t, sr, p) => (root.Shatter || require('./shatter.js')).apply(t, sr, p),
+    },
+    blockfx: {
+      name: 'Spectral Blocks', controls: [['mix', 'Mix', 0, 1, 0.01, 1, '']],
+      params: () => (root.BlockFx || require('./blockfx.js')).fresh(),
+      live: (p) => ({ type: 'blockfx', ...p }),
+      apply: (DSP, t, sr, p) => (root.BlockFx || require('./blockfx.js')).apply(t, sr, p),
+    },
+    vise: {
+      name: 'Vise (compressor with styles)', controls: [['thresholdDb', 'Threshold', -60, 0, 0.1, -18, ' dB'], ['mix', 'Mix', 0, 2, 0.01, 1, '']],
+      params: () => (root.Vise || require('./vise.js')).fresh(),
+      live: (p) => ({ type: 'vise', ...p }),
+      apply: (DSP, t, sr, p) => (root.Vise || require('./vise.js')).apply(p.inPan || p.outPan ? [t[0], t[1] || t[0]] : t, sr, p),
+    },
+    ridgeline: {
+      name: 'Ridgeline (loudness limiter)', controls: [['gain', 'Gain', 0, 30, 0.1, 0, ' dB'], ['ceiling', 'Ceiling', -30, 0, 0.1, -0.3, ' dB']],
+      params: () => (root.Ridgeline || require('./ridgeline.js')).fresh(),
+      live: (p) => ({ type: 'ridgeline', ...p }),
+      apply: (DSP, t, sr, p) => (root.Ridgeline || require('./ridgeline.js')).apply(t, sr, p),
     },
     flanger: {
       name: 'Flanger', controls: [['hiPassHz', 'Hi pass', 20, 2000, 5, 100, ' Hz'], ['mix', 'Dry/wet', 0, 1, 0.01, 0.5, ''], ['delayMs', 'Delay time', 0.1, 20, 0.05, 2.5, ' ms'],
@@ -519,8 +543,10 @@
     // Resonators ring for their decay after it.
     const rung = inside(on).reduce((s, f) => s + (f.type === 'resonator' || f.type === 'body' ? f.params.decay || 0 : 0), 0);
     // (A glitch sequencer's echoes go on too.)
-    const echoed = inside(on).some((f) => f.type === 'glitch') ? 6 : 0;
-    end += Math.round((2 + rung + echoed + ringing / 1000) * sr);
+    const echoed = inside(on).some((f) => f.type === 'glitch' || (f.type === 'blockfx' && f.params.delay)) ? 6 : 0;
+    // (And a patch's feedback loops.)
+    const patched = inside(on).reduce((s, f) => s + (f.type === 'patch' && f.params.patch ? (root.Modular || require('./modular.js')).ringing(f.params.patch) : 0), 0);
+    end += Math.round((2 + rung + echoed + patched + ringing / 1000) * sr);
     return end > 0.8 * total ? total : end;
   }
   function applyChain(DSP, track, sr, chain, onsets) {
@@ -846,7 +872,7 @@
     let n = 0, worker = null, local = null;
     const inPage = () => (local = local || createEngine(DSP));
     try {
-      const code = `(${DSP.source})(self);\n${root.Modular ? `(${root.Modular.source})(self);\n` : ''}${root.VST ? `(${root.VST.source})(self);\n` : ''}${root.Shatter ? `(${root.Shatter.source})(self);\n` : ''}(${engineModule})(self);`;
+      const code = `(${DSP.source})(self);\n${root.Modular ? `(${root.Modular.source})(self);\n` : ''}${root.VST ? `(${root.VST.source})(self);\n` : ''}${root.Shatter ? `(${root.Shatter.source})(self);\n` : ''}${root.BlockFx ? `(${root.BlockFx.source})(self);\n` : ''}${root.Unmix ? `(${root.Unmix.source})(self);\n` : ''}${root.Vise ? `(${root.Vise.source})(self);\n` : ''}${root.Ridgeline ? `(${root.Ridgeline.source})(self);\n` : ''}(${engineModule})(self);`;
       worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
       const got = new Map();
       worker.onmessage = ({ data }) => {

@@ -161,7 +161,7 @@
     show();
   }
 
-  const WANTED = 'input[type=number]:not(.knobbed), input[type=range]:not(.knobbed):not(#scroll)';
+  const WANTED = 'input[type=number]:not(.knobbed), input[type=range]:not(.knobbed):not(#scroll):not(.waveScroll)';
   const fit = (root) => root.querySelectorAll?.(WANTED).forEach(knob);
   fit(document);
   // Devices are made and remade as chains change.

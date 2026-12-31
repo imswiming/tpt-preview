@@ -85,6 +85,87 @@ function multibandHandles(canvas, fx) {
   };
 }
 
+// The frequency shifter's tones, one dot each where it lands. Dragging one repitches it alone.
+// The loud peaks between From and To, and any already repitched.
+function tonesToShow(fx, spectrum) {
+  const { db, binHz } = spectrum, p = fx.params;
+  const [low, high] = [p.lowHz, p.highHz].sort((a, b) => a - b);
+  const found = [];
+  let most = -Infinity;
+  for (let k = Math.max(2, Math.ceil(low / binHz)); k < Math.min(db.length - 2, high / binHz); k++) {
+    if (db[k] <= db[k - 1] || db[k] < db[k + 1] || db[k] < db[k - 2] || db[k] <= db[k + 2]) continue;
+    // Where the peak really is, from the bins beside it.
+    const bend = db[k - 1] - 2 * db[k] + db[k + 1], off = bend ? (0.5 * (db[k - 1] - db[k + 1])) / bend : 0;
+    found.push({ hz: (k + off) * binHz, db: db[k] });
+    most = Math.max(most, db[k]);
+  }
+  const tones = (p.tones || []).map((t) => ({ hz: t.hz, move: t.move, db: db[Math.round(t.hz / binHz)] ?? -90 }));
+  for (const peak of found.sort((a, b) => b.db - a.db)) {
+    if (tones.length >= 14 || peak.db < most - 36) break;
+    if (tones.every((t) => Math.abs(t.hz - peak.hz) > Math.max(40, peak.hz * 0.025))) tones.push({ ...peak, move: 0 });
+  }
+  return tones;
+}
+
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+function noteOf(hz) {
+  if (hz < 16) return '';
+  const n = 69 + 12 * Math.log2(hz / 440), near = Math.round(n), cents = Math.round((n - near) * 100);
+  return `${NOTE_NAMES[((near % 12) + 12) % 12]}${Math.floor(near / 12) - 1}${cents ? ` ${cents > 0 ? '+' : ''}${cents}` : ''}`;
+}
+
+// Put the tone that is `hz` in the original `move` Hz from where the shift leaves it (0 puts it back).
+// A new list each time, so that the player sees the change.
+function moveTone(fx, hz, move) {
+  const rest = (fx.params.tones || []).filter((t) => Math.abs(t.hz - hz) > 0.5);
+  fx.params.tones = move ? [...rest, { hz, move }].sort((a, b) => a.hz - b.hz) : rest;
+  audioChanged();
+  drawFxViews();
+}
+
+function toneHandles(canvas, fx) {
+  canvas.title = 'Yellow dots: the shifted tones. Drag one to repitch it alone (Alt: to the nearest note, Shift: fine). Double-click to put it back.';
+  const under = (e) => {
+    const view = fxViews.get(canvas), box = canvas.getBoundingClientRect();
+    const x = e.clientX - box.left, y = e.clientY - box.top;
+    let best = null, near = 14;
+    for (const h of (view && view.handles) || []) {
+      const d = Math.hypot(h.x - x, (h.y - y) / 2);
+      if (d < near) { near = d; best = h; }
+    }
+    return best;
+  };
+  canvas.onpointermove = (e) => { canvas.style.cursor = under(e) ? 'ew-resize' : ''; };
+  const hover = canvas.onpointermove;
+  canvas.ondblclick = (e) => {
+    const h = under(e);
+    if (h && h.move) { moveTone(fx, h.hz, 0); showChain(); }
+  };
+  canvas.onpointerdown = (down) => {
+    const h = under(down);
+    if (!h) return;
+    const view = fxViews.get(canvas), width = canvas.clientWidth, by = DSP.shiftOf(fx.params);
+    const startX = (Math.log(Math.max(20, h.hz + by + h.move) / 20) / Math.log(1000)) * width;
+    let dragged = false;
+    canvas.setPointerCapture(down.pointerId);
+    canvas.onpointermove = (e) => {
+      const dx = e.clientX - down.clientX;
+      if (!dragged && Math.abs(dx) < 3) return;
+      dragged = true;
+      let to = 20 * 1000 ** Math.min(1, Math.max(0, (startX + dx * (e.shiftKey ? 0.1 : 1)) / width));
+      if (e.altKey) to = 440 * 2 ** (Math.round(12 * Math.log2(to / 440)) / 12);
+      view.dragging = h.hz;
+      moveTone(fx, h.hz, Math.round((to - h.hz - DSP.shiftOf(fx.params)) * 10) / 10);
+    };
+    canvas.onpointerup = canvas.onpointercancel = () => {
+      canvas.onpointermove = hover;
+      canvas.onpointerup = canvas.onpointercancel = null;
+      view.dragging = null;
+      if (dragged) showChain();
+    };
+  };
+}
+
 // The compressor's threshold: drag up or down on its picture.
 function compressorHandle(canvas, fx) {
   canvas.style.cursor = 'ns-resize';
@@ -166,6 +247,7 @@ function makeFxView(track, fx) {
   if (fx.type === 'bandsplit') bandSplitHandles(canvas, track, fx);
   if (fx.type === 'multiband') multibandHandles(canvas, fx);
   if (fx.type === 'compressor') compressorHandle(canvas, fx);
+  if (fx.type === 'fshift') { canvas.classList.add('tones'); toneHandles(canvas, fx); }
   drawFxViews();
   return canvas;
 }
@@ -191,7 +273,7 @@ function fxWindow(view) {
       .then(([into, out]) => {
         view.result = { from, into: into.map((ch) => ch.subarray(lead)), out: out.map((ch) => ch.subarray(lead)) };
         // The frequency shifter's new tones on their own, to draw apart from the rest.
-        if (fx.type === 'fshift' && fx.on && DSP.shiftOf(fx.params)) view.result.moved = DSP.freqShift(into, sr, fx.params, true).map((ch) => ch.subarray(lead));
+        if (fx.type === 'fshift' && fx.on && (DSP.shiftOf(fx.params) || DSP.shiftTones(fx.params).length)) view.result.moved = DSP.freqShift(into, sr, fx.params, true).map((ch) => ch.subarray(lead));
         view.key = key;
       })
       .catch((e) => console.error(e))
@@ -305,6 +387,25 @@ function fxViewNow(canvas, view) {
     levels.forEach((db, x) => (x ? g.lineTo(x, yOf(db)) : g.moveTo(x, yOf(db))));
     g.stroke();
     trace(moved[0], 'rgba(255, 205, 40, .8)');
+  }
+  if (view.fx.type === 'fshift') {
+    const by = DSP.shiftOf(view.fx.params), seenTones = tonesToShow(view.fx, Frame.analyse(seen.into, state.sr, at, 8192));
+    view.handles = seenTones.map((t) => {
+      const x = xOf(t.hz + by + t.move), y = Math.max(16 * ratio, Math.min(spec - 6 * ratio, yOf(t.db)));
+      g.strokeStyle = g.fillStyle = view.fx.on ? '#ffcd28' : '#6b7380';
+      g.lineWidth = ratio;
+      if (t.move) { // a line from where the shift alone would have left it
+        g.beginPath();
+        g.moveTo(xOf(t.hz + by), y);
+        g.lineTo(x, y);
+        g.stroke();
+      }
+      g.beginPath();
+      g.arc(x, y, 4 * ratio, 0, 2 * Math.PI);
+      if (t.move) g.fill(); else g.stroke();
+      if (view.dragging === t.hz) g.fillText(`${hz(t.hz)} → ${(t.hz + by + t.move).toFixed(1)} Hz  ${noteOf(t.hz + by + t.move)}`, Math.min(x + 6 * ratio, w - 150 * ratio), y - 6 * ratio);
+      return { hz: t.hz, move: t.move, x: x / ratio, y: y / ratio };
+    });
   }
   if (range) { // where it lands
     const by = DSP.shiftOf(view.fx.params), to = range.map((f) => f + by);

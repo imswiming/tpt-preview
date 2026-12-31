@@ -90,6 +90,14 @@
     sublevel: (s) => 0.5 + (10 * most(s, 'speedMs', 100)) / 1000,
     flanger: (s) => 0.5 + (passes(Math.abs(most(s, 'feedback', 0.6))) * 2 * Math.max(43, most(s, 'delayMs', 2.5))) / 1000
       + (10 * most(s, 'envReleaseMs', 200)) / 1000,
+    blockfx: (s) => 0.1 + 131072 / 44100 + (s.sync === 'ms' ? (s.delay || 0) / 1000 : ((s.delay || 0) * 60) / (s.bpm || 120)),
+    // The slow part of its release, and the level it follows when the threshold moves by itself.
+    vise: (s) => {
+      const style = (root.Vise || require('./vise.js')).styleOf(s);
+      return 0.5 + (s.autoThreshold ? 9.2 : 0) + (s.holdMs || 0) / 1000
+        + (9.2 * most(s, 'releaseMs', 150) * style.release * (s.autoRelease ? 2 * style.slowness : style.slowness)) / 1000;
+    },
+    ridgeline: (s) => 0.5 + (18.4 * most(s, 'release', 300)) / 1000,
     delayfx: (s) => 0.2 + (passes(most(s, 'feedback', 0.4)) * most(s, 'timeMs', 375)) / 1000,
     // Its longest comb (36.7 ms) goes round at 0.7 + 0.28 * size.
     reverb: (s) => 0.5 + most(s, 'preMs', 20) / 1000 + 0.0367 * passes(0.7 + 0.28 * most(s, 'size', 0.6)),

@@ -57,6 +57,11 @@
   #compView[hidden] { display: none; }
   .device.graphDevice { max-width: none; }
   .fxView { display: block; order: -1; grid-column: 1 / -1; width: 100%; min-width: 230px; height: 104px; flex: none; background: #15171b; border-radius: 3px; }
+  .wide .fxView.tones { height: 150px; }
+  .toneList { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
+  .toneList input { width: 76px; }
+  .toneList input.knobbed + * { display: none; }
+  .toneList input[type=number] { display: inline-block; }
   .device > .body:has(> .miniEq) { grid-template-columns: 1fr !important; }
   #curves { height: 940px; touch-action: none; border-bottom: 1px solid var(--line); }
   #output { touch-action: none; }
@@ -335,7 +340,20 @@
   .paintBody { flex: 1; display: flex; gap: 8px; min-height: 0; }
   .paintTools { display: flex; flex-direction: column; gap: 3px; width: 112px; overflow: auto; }
   .paintTools button.on { background: #ff9c6b; color: #14161c; }
-  .paintStage { flex: 1; position: relative; min-width: 0; }
+  .paintMain { flex: 1; display: flex; flex-direction: column; gap: 4px; min-width: 0; min-height: 0; }
+  .paintStage { flex: 1; position: relative; min-width: 0; min-height: 120px; overflow: hidden; }
+  .wavePane { display: flex; flex-direction: column; gap: 4px; height: 45%; min-height: 230px; }
+  .waveRow { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
+  .waveRow[hidden] { display: none; }
+  .waveRow button.on { background: #ff9c6b; color: #14161c; }
+  .waveRow input[type=number] { width: 48px; }
+  .waveRow small { margin-left: auto; color: #8a94a6; }
+  .selBar { background: #232c38; border-radius: 6px; padding: 4px 8px; }
+  .waveStage { position: relative; flex: 1; min-height: 80px; }
+  .waveStage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .waveStage .waveOver { cursor: crosshair; touch-action: none; }
+  #paintPanel .waveScroll { width: 100%; margin: 0; }
+  .waveLayers { margin-top: 14px; }
   .paintStage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   .paintStage .paintCanvas { image-rendering: auto; }
   .paintStage .paintOver { cursor: crosshair; touch-action: none; }
@@ -478,6 +496,9 @@
   <button id="addPaint" title="Paint a sound on a spectrogram, with layers and brushes">Add paint synth</button>
   <button id="addPatch" title="A modular synth: wire oscillators, envelopes, filters and more">Add patch synth</button>
   <button id="addGranular" title="An instrument that plays short overlapping pieces of a recording">Add granular</button>
+  <button id="addBlocks" title="Spectral effects in a row, each over its own range of frequencies, added to the selected track (or the master)">Add spectral blocks</button>
+  <button id="addVise" title="A compressor with styles, added to the selected track (or the master)">Add Vise compressor</button>
+  <button id="addRidgeline" title="A loudness limiter, added to the selected track (or the master)">Add Ridgeline limiter</button>
   <button id="addShatter" title="A glitch effect worked from a step sequencer, added to the selected track (or the master)">Add glitch</button>
   <button id="exportMix">Export mix</button>
   <button id="exportTracks" class="only-multi">Export each track</button>
@@ -582,6 +603,7 @@
     <strong id="rollTitle"></strong>
     <label>Grid <select id="rollGrid"><option value="1">1 beat</option><option value="0.5">1/8</option><option value="0.25" selected>1/16</option><option value="0.125">1/32</option><option value="0">off</option></select></label>
     <label title="The selected notes slide to their pitch from the note before them, over this long (0 is off)">Glide <input id="rollGlide" type="number" min="0" max="3000" step="10" value="0" style="width:64px"> ms</label>
+    <label title="How hard the selected notes are struck: what velocity modulators, the drum synths, the granular instrument and patches' Note module take">Velocity <input id="rollVelocity" type="number" min="1" max="100" step="5" value="100" style="width:56px"> %</label>
     <button id="rollFollow" title="Marks the selected notes as the ones a flanger set to 'only marked notes' follows">Flanger: mark / unmark</button>
     <button id="rollSpectral" title="Break the selected note's sound into the notes it holds (blue). The orange note moves them all; each can be moved on its own" hidden>Convert to notes</button>
     <button id="rollPlain" title="Take the blue notes away and play the sample again" hidden>Back to sample</button>
@@ -840,6 +862,10 @@
 <script src="spectral.js"></script>
 <script src="cloud.js"></script>
 <script src="shatter.js"></script>
+<script src="blockfx.js"></script>
+<script src="vise.js"></script>
+<script src="ridgeline.js"></script>
+<script src="unmix.js"></script>
 <script src="notes.js"></script>
 <script src="drumsynth.js"></script>
 <script src="modular.js"></script>
@@ -860,6 +886,10 @@
 <script src="spectralui.js"></script>
 <script src="cloudui.js"></script>
 <script src="shatterui.js"></script>
+<script src="blockfxui.js"></script>
+<script src="viseui.js"></script>
+<script src="ridgelineui.js"></script>
+<script src="unmixui.js"></script>
 <script src="keyboardui.js"></script>
 <script src="curveview.js"></script>
 <script src="padmix.js"></script>
@@ -876,6 +906,7 @@
 <script src="bluenotes.js"></script>
 <script src="beatui.js"></script>
 <script src="resynthui.js"></script>
+<script src="paintwave.js"></script>
 <script src="paintui.js"></script>
 <script src="examples.js"></script>
 <script src="layout.js"></script>
