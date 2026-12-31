@@ -194,17 +194,50 @@ const PatchUI = (() => {
     event.stopPropagation();
     shut();
     const box = world.getBoundingClientRect(), x = event.clientX - box.left, y = event.clientY - box.top;
-    menu = make('div', { id: 'patchMenu' }, make('b', { textContent: cable === undefined ? 'Add here' : 'Insert into this cable' }));
+    const items = [];
     for (const group of Object.keys(HUES)) {
       const list = Object.entries(MODULES).filter(([type, def]) => def.group === group && !def.hidden && (open.kind === 'effect' ? type !== 'midi' : type !== 'audioin')
         && (cable === undefined || (def.inputs.length && def.outputs.length)));
       if (!list.length) continue;
-      menu.append(make('small', { textContent: group }), ...list.map(([type, def]) => make('button', { textContent: def.name, onclick: () => { shut(); insert(type, x, y, cable); } })));
+      items.push(make('small', { textContent: group }), ...list.map(([type, def]) => make('button', { textContent: def.name, onclick: () => { shut(); insert(type, x, y, cable); } })));
     }
+    const columns = make('div', { className: 'columns' }), handle = make('div', { className: 'grow', title: 'Drag up or down to set how tall the columns are' });
+    menu = make('div', { id: 'patchMenu' }, make('b', { textContent: cable === undefined ? 'Add here' : 'Insert into this cable' }), columns, handle);
     panel.append(menu);
+    // The list runs down one column and on into the next; a heading never ends a column.
+    const ROW = 22;
+    const lay = (tall) => {
+      const rows = Math.max(3, Math.floor(tall / ROW));
+      let column = null;
+      columns.replaceChildren();
+      for (const item of items) {
+        if (!column || column.children.length >= rows || (item.tagName === 'SMALL' && column.children.length >= rows - 1)) columns.append((column = make('div')));
+        column.append(item);
+      }
+      columns.style.height = `${rows * ROW}px`;
+    };
     // Kept on the screen.
-    menu.style.left = `${Math.max(4, Math.min(event.clientX, innerWidth - menu.offsetWidth - 4))}px`;
-    menu.style.top = `${Math.max(4, Math.min(event.clientY, innerHeight - menu.offsetHeight - 4))}px`;
+    const place = () => {
+      menu.style.left = `${Math.max(4, Math.min(event.clientX, innerWidth - menu.offsetWidth - 4))}px`;
+      menu.style.top = `${Math.max(4, Math.min(event.clientY, innerHeight - menu.offsetHeight - 4))}px`;
+    };
+    const most = () => innerHeight - 80;
+    lay(Math.min(most(), Number(localStorage.getItem('tpt.menuHeight')) || 360));
+    place();
+    handle.onpointerdown = (down) => {
+      down.preventDefault();
+      const from = columns.offsetHeight - down.clientY;
+      const move = (ev) => {
+        const tall = Math.max(3 * ROW, Math.min(most(), from + ev.clientY));
+        lay(tall);
+        localStorage.setItem('tpt.menuHeight', columns.offsetHeight);
+        menu.style.left = `${Math.max(4, Math.min(parseFloat(menu.style.left), innerWidth - menu.offsetWidth - 4))}px`;
+        menu.style.top = `${Math.max(4, Math.min(parseFloat(menu.style.top), innerHeight - menu.offsetHeight - 4))}px`;
+      };
+      const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
+    };
   }
 
   function marks() {

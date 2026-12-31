@@ -254,11 +254,13 @@
   .shiftRange b { position: absolute; left: 50%; top: -4px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; border: 2px solid #4cc2ff; box-sizing: border-box; }
   #patchRange output { min-width: 14em; }
   #patchRange button.on { background: #ff9d2e; color: #14161a; }
-  #patchMenu { position: fixed; z-index: 80; width: 190px; max-height: 70vh; overflow-y: auto; background: #232730; border: 1px solid var(--line); border-radius: 8px; padding: 4px; display: flex; flex-direction: column; box-shadow: 0 8px 24px #0008; font-size: 12px; }
-  #patchMenu > * { flex: none; }
+  #patchMenu { position: fixed; z-index: 80; max-width: calc(100vw - 8px); background: #232730; border: 1px solid var(--line); border-radius: 8px; padding: 4px; display: flex; flex-direction: column; box-shadow: 0 8px 24px #0008; font-size: 12px; }
   #patchMenu b { padding: 3px 6px; }
-  #patchMenu small { padding: 6px 6px 2px; opacity: .6; }
-  #patchMenu button { text-align: left; background: none; border: 0; padding: 3px 10px; font-size: 12px; }
+  #patchMenu .columns { display: flex; align-items: flex-start; gap: 2px; overflow-x: auto; overflow-y: hidden; }
+  #patchMenu .columns > div { display: flex; flex-direction: column; flex: none; width: 175px; }
+  #patchMenu small { height: 22px; box-sizing: border-box; padding: 7px 6px 0; opacity: .6; white-space: nowrap; }
+  #patchMenu button { height: 22px; flex: none; text-align: left; background: none; border: 0; padding: 0 10px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #patchMenu .grow { height: 10px; margin-top: 2px; cursor: ns-resize; touch-action: none; background: linear-gradient(#0000 3px, #6b7385 3px, #6b7385 5px, #0000 5px) center / 40px 100% no-repeat; }
   #patchMenu button:hover { background: #3a414e; }
   .patchModule .knobCell.wired { border: 1px dashed var(--hue); border-radius: 6px; position: relative; }
   .patchModule .knobCell > .port { position: absolute; left: -2px; top: 2px; }
