@@ -1449,7 +1449,10 @@ const HOLD = 6; // seconds a key can be held before its note ends
 function sound(track, pitch) {
   if (track.instrument === 'Drum kit' || track.instrument === 'Eight drum') { playNote(track, pitch, 0.8, 1.5); return null; }
   const let_go = playNote(track, pitch, HOLD * 2, HOLD + 0.5);
-  return () => let_go(soundOf(track)?.release ?? 0.1);
+  return () => {
+    const release = soundOf(track)?.release ?? 0.1;
+    let_go(track.instrument === 'Paint' ? release / 1000 : release); // (the paint synth's is in milliseconds)
+  };
 }
 
 const keysDown = new Map(); // key -> what lets its notes go

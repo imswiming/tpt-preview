@@ -42,9 +42,11 @@ function feedMods() {
   const holders = [...state.tracks, state.masterTrack].filter(Boolean), total = length(), bpm = typeof grid === 'function' ? grid().bpm : 120;
   const eqBands = (holder) => [...(holder.fx || []).filter((f) => f.type === 'graph').flatMap((f) => f.params.bands || []),
     ...(holder === state.masterTrack && typeof masterEq !== 'undefined' ? masterEq.bands : [])];
+  // Spectral Blocks' bands have their own modulators too.
+  const blockBands = (holder) => (holder.fx || []).filter((f) => f.type === 'blockfx').flatMap((f) => f.params.slots || []);
   for (const holder of holders) {
     for (const fx of holder.fx || []) followNotes(fx);
-    for (const fx of [...(holder.fx || []), ...eqBands(holder).map((b) => ({ mods: b.mods }))]) {
+    for (const fx of [...(holder.fx || []), ...[...eqBands(holder), ...blockBands(holder)].map((b) => ({ mods: b.mods }))]) {
       for (const m of fx.mods || []) {
         m.bpm = bpm;
         if (m.kind === 'hits') { // the hits of the track it listens to: its notes, for an instrument

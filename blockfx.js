@@ -385,14 +385,27 @@
   }
 
   // All the slots, on one block's two spectra.
-  function process8(p, ws, start, sr) {
+  function process8(p, ws, start, sr, when) {
     const binHz = sr / ws.n, { L, R, w, h } = ws;
     const match = p.powerMatch || 0;
     const loud = () => { let t = 0; for (const X of [L, R]) for (let k = 0; k < h; k++) t += X[0][k] * X[0][k] + X[1][k] * X[1][k]; return t; };
     const before = match ? loud() : 0;
-    p.slots.forEach((s, i) => {
-      const type = TYPES[s.type];
-      if (!type || s.type === 'off') return;
+    // A band's mix: what it was given, blended with what it made of it.
+    const bins = [L[0], L[1], R[0], R[1]];
+    p.slots.forEach((set, i) => {
+      const type = TYPES[set.type];
+      if (!type || set.type === 'off' || set.on === false) return; // (switched off, its settings kept)
+      // Its modulators move its settings, to where they are at this block's place in the song.
+      const s = set.mods && set.mods.length ? { ...set, ...DSPof().modValues(set.mods, when, sr, set) } : set;
+      const wet = clamp(s.mix ?? 1, 0, 1);
+      if (wet < 1) {
+        if (!ws.before) ws.before = bins.map((x) => new x.constructor(x.length));
+        bins.forEach((x, c) => ws.before[c].set(x));
+      }
+      one(s, i, type);
+      if (wet < 1) bins.forEach((x, c) => { const was = ws.before[c]; for (let k = 0; k < h; k++) x[k] = was[k] + (x[k] - was[k]) * wet; });
+    });
+    function one(s, i, type) {
       const soft = s.type === 'eq' ? s.value : 0;
       if (type.stereo) {
         rangeWeights(s, w, binHz, 0);
@@ -411,7 +424,7 @@
         applyMask(s, ws, X, binHz);
         single(s, i, ws, X, start, sr);
       }
-    });
+    }
     if (match) {
       const after = loud();
       const g = after > 0 && before > 0 ? Math.min(32, Math.pow(before / after, 0.5 * match)) : 1;
@@ -435,7 +448,7 @@
     }
 
     // The block that ends with the newest sample.
-    function frame(p, hop, overlap) {
+    function frame(p, hop, overlap, when) {
       const start = pos + 1 - n, { re, im, L, R, h } = ws, window = windowOf(n);
       // (Both channels go through one transform, as its real and imaginary parts.)
       for (let i = 0; i < n; i++) {
@@ -449,7 +462,7 @@
         L[0][k] = (re[k] + re[j]) / 2; L[1][k] = (im[k] - im[j]) / 2;
         R[0][k] = (im[k] + im[j]) / 2; R[1][k] = (re[j] - re[k]) / 2;
       }
-      process8(p, ws, start, sr);
+      process8(p, ws, start, sr, when);
       L[1][0] = R[1][0] = L[1][h - 1] = R[1][h - 1] = 0;
       for (let k = 0; k < h; k++) {
         re[k] = L[0][k] - R[1][k]; im[k] = L[1][k] + R[0][k];
@@ -465,7 +478,11 @@
     }
 
     // As many samples out as in, `latency(p)` samples late.
-    function process(p, left, right, out) {
+    // `here` is where in the song the first of them is, for the modulators (they go round with a loop;
+    // left out, on from where the last ended).
+    let clock = at;
+    function process(p, left, right, out, here = clock) {
+      clock = here + left.length;
       if (blockOf(p) !== n) size(blockOf(p));
       const overlap = OVERLAPS.includes(p.overlap) ? p.overlap : 4, hop = n / overlap, mix = p.mix ?? 1;
       const delay = delayOf(p, sr);
@@ -491,7 +508,7 @@
         }
         out[0][i] = dryL + (dl - dryL) * mix;
         out[1][i] = dryR + (dr - dryR) * mix;
-        if (((pos + 1) & (hop - 1)) === 0) frame(p, hop, overlap);
+        if (((pos + 1) & (hop - 1)) === 0) frame(p, hop, overlap, Math.max(0, here + i + 1 - n / 2));
         pos++;
       }
       delayNow = delay;

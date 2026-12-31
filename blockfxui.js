@@ -16,10 +16,17 @@ const BlockFxUI = (() => {
     #blockFxPanel .grow { flex: 1; }
     #blockFxPanel label { display: flex; align-items: center; gap: 4px; margin: 0; }
     #blockFxPanel button.on { background: #1f5d8f; border-color: #4db4ff; color: #fff; }
-    #blockFxPanel canvas.blockGram { width: 100%; height: 260px; display: block; background: #07080a; border-radius: 6px; touch-action: none; cursor: ns-resize; }
-    .blockSlots { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; margin-top: 8px; }
+    #blockFxPanel canvas.blockGram { width: 100%; height: 200px; display: block; background: #07080a; border-radius: 6px; touch-action: none; cursor: ns-resize; }
+    #blockFxPanel canvas.blockClear { width: 100%; height: 220px; display: block; background: #07080a; border-radius: 6px; margin-top: 6px; }
+    .blockSlots { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 6px; margin-top: 8px; }
     .blockSlot { background: #23272f; border-top: 3px solid; border-radius: 4px 4px 8px 8px; padding: 6px; display: flex; flex-direction: column; gap: 5px; }
     .blockSlot.off { opacity: .6; }
+    .blockSlot:has(.modPanel) { grid-column: span 2; }
+    .blockChoices { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; }
+    .blockChoices button { padding: 1px 6px; font-size: 11px; cursor: pointer; }
+    .blockChoices small { opacity: .6; margin: 0 2px; }
+    #blockFxPanel label:has(> .blockChoices) { flex-wrap: wrap; }
+    #blockFxPanel ~ .modMenu, body > .modMenu { z-index: 100; }
     .blockSlot select { width: 100%; }
     #blockFxPanel .blockSlot label { justify-content: space-between; }
     #blockFxPanel canvas.blockLevels { width: 100%; height: 48px; display: block; background: #15171b; cursor: crosshair; touch-action: none; }
@@ -116,7 +123,7 @@ const BlockFxUI = (() => {
         show();
       }),
       mine[p.name] ? button('Delete', () => { if (!confirm(`Delete your program ${p.name}?`)) return; const all = read(); delete all[p.name]; write(all); show(); }) : '',
-      button('Export', () => { const a = make('a', { href: URL.createObjectURL(new Blob([JSON.stringify(fx.params)], { type: 'application/json' })), download: `${p.name}.json` }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }),
+      button('Export', () => { const a = make('a', { href: URL.createObjectURL(new Blob([JSON.stringify(fx.params, (k, v) => (['levels', 'hits', 'steps'].includes(k) ? undefined : v))], { type: 'application/json' })), download: `${p.name}.json` }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }),
       button('Import', () => file.click()), file];
   }
 
@@ -166,15 +173,18 @@ const BlockFxUI = (() => {
   }
   function slotCard(i) {
     const s = fx.params.slots[i], type = B.TYPES[s.type];
-    const card = make('div', { className: `blockSlot${s.type === 'off' ? ' off' : ''}` },
+    const card = make('div', { className: `blockSlot${s.type === 'off' || s.on === false ? ' off' : ''}` },
       choose(Object.entries(B.TYPES).map(([id, t]) => [id, `${t.name}`]), s.type, (v) => setSlot(i, { type: v, value: B.TYPES[v].start }, true), `Slot ${i + 1}`));
     card.style.borderTopColor = COLOURS[i % COLOURS.length];
     if (s.type === 'off') return card;
     card.append(
+      make('label', { title: 'Switch this band off and on again: its settings stay' }, `Band ${i + 1} on `,
+        make('input', { type: 'checkbox', checked: s.on !== false, onchange() { setSlot(i, { on: this.checked }, true); } })),
       slider('From', placeOf(s.lo), { text: (v) => hzText(hzOf(v)) }, (v) => setSlot(i, { lo: hzOf(v) }), 'Put From above To to work on everything outside them'),
       slider('To', placeOf(s.hi), { text: (v) => hzText(hzOf(v)) }, (v) => setSlot(i, { hi: hzOf(v) })),
       slider('Amp', s.amp, { min: -96, max: 24, step: 0.5, text: (v) => (v <= -96 ? 'silent' : `${v} dB`) }, (v) => setSlot(i, { amp: v })),
-      slider(type.label, s.value, { text: (v) => knobText(s.type, v) }, (v) => setSlot(i, { value: v })));
+      slider(type.label, s.value, { text: (v) => knobText(s.type, v) }, (v) => setSlot(i, { value: v })),
+      slider('Mix', s.mix ?? 1, { text: percent }, (v) => setSlot(i, { mix: v }), 'How much of this band\u2019s work is kept: the rest is what it was given'));
     if (type.f0) {
       card.append(
         slider('Fundamental', Math.log2(s.f0 / 20) / 7, { text: (v) => hzText(20 * 2 ** (v * 7)) }, (v) => setSlot(i, { f0: 20 * 2 ** (v * 7) })),
@@ -190,7 +200,38 @@ const BlockFxUI = (() => {
           button('Track the pitch', () => setSlot(i, { track: !s.track }, true), '', s.track));
       }
     }
+    card.append(...modulation(i, type));
     return card;
+  }
+
+  // What of a band a modulator can move: [name, lowest, highest, step, unit].
+  const movable = (type) => ({
+    lo: ['From', 20, 20000, 1, ' Hz'], hi: ['To', 20, 20000, 1, ' Hz'], amp: ['Amp', -96, 24, 0.5, ' dB'], value: [type.label, 0, 1, 0.001, ''], mix: ['Mix', 0, 1, 0.01, ''],
+    ...(type.f0 ? { f0: ['Fundamental', 20, 2560, 1, ' Hz'] } : null), ...(type.teeth ? { floor: ['Between', 0, 1, 0.01, ''] } : null),
+    ...(!type.stereo ? { maskDb: ['Mask level', -60, 0, 1, ' dB'] } : null),
+  });
+  // Its modulators: picking a setting offers the kinds (as right-clicking its knob does), and each
+  // one added is listed under the band.
+  function modulation(i, type) {
+    const s = fx.params.slots[i], table = movable(type), info = (key) => table[key] || [key, 0, 1, 0.01, ''];
+    if (s.mix === undefined) s.mix = 1; // (for a modulator's starting point)
+    // (A knob turned replaces the band with a copy: this is always whichever it is now.)
+    const at = () => fx.params.slots[i];
+    const owner = {
+      get mods() { return at().mods; }, set mods(v) { at().mods = v; },
+      get modOpen() { return at().modOpen; }, set modOpen(v) { at().modOpen = v; },
+      get params() { return at(); },
+    };
+    const refresh = () => { changed(); show(); };
+    const pick = make('select', { className: 'blockMod', title: 'Put an LFO, a follower, a transient, pitch or velocity modulator on one of this band\u2019s settings' },
+      new Option('+ Modulator on…', ''), ...Object.entries(table).map(([key, [name]]) => new Option(name, key)));
+    pick.onchange = () => {
+      const key = pick.value, box = (pick.anchor || pick).getBoundingClientRect();
+      pick.value = '';
+      if (key) modMenuFor({ preventDefault() {}, clientX: box.left, clientY: box.bottom }, owner, info, key, refresh);
+    };
+    const track = [...state.tracks, state.masterTrack].find((t) => t.fx.some((f) => f === fx));
+    return s.mods && s.mods.length ? [pick, modList(owner, info, track, refresh)] : [pick];
   }
 
   // ------------------------------------------------------------------ the spectrogram
@@ -217,6 +258,23 @@ const BlockFxUI = (() => {
       g.fillRect(w - 2, y, 2, 1);
     }
   }
+  // The same picture with nothing drawn over it but the frequencies.
+  let clear = null;
+  function paintClear() {
+    const w = clear.clientWidth, h = clear.clientHeight;
+    if (!w || !gram) return;
+    if (clear.width !== w || clear.height !== h) { clear.width = w; clear.height = h; }
+    const g = clear.getContext('2d');
+    g.clearRect(0, 0, w, h);
+    g.drawImage(gram, 0, 0, w, h);
+    g.font = '10px system-ui';
+    for (const hz of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) {
+      g.fillStyle = 'rgba(255,255,255,.55)';
+      g.fillRect(0, Math.round(yOf(hz, h)), 6, 1);
+      g.fillText(hz >= 1000 ? `${hz / 1000}k` : `${hz}`, 8, yOf(hz, h) + 3);
+    }
+    g.fillText('What comes out (press Play)', 40, 12);
+  }
   function paint() {
     const w = canvas.clientWidth, h = canvas.clientHeight;
     if (!w) return;
@@ -240,7 +298,7 @@ const BlockFxUI = (() => {
     fx.params.slots.forEach((s, i) => {
       const x = i * each + 2, width = each - 4, top = yOf(Math.max(s.lo, s.hi), h), bottom = yOf(Math.min(s.lo, s.hi), h);
       const bands = s.lo > s.hi ? [[0, top], [bottom, h]] : [[top, bottom]];
-      g.globalAlpha = s.type === 'off' ? 0.25 : 1;
+      g.globalAlpha = s.type === 'off' || s.on === false ? 0.25 : 1;
       g.fillStyle = `${COLOURS[i % COLOURS.length]}44`;
       for (const [a, b] of bands) g.fillRect(x, a, width, b - a);
       g.fillStyle = COLOURS[i % COLOURS.length];
@@ -272,8 +330,61 @@ const BlockFxUI = (() => {
     if (!panel || panel.hidden) return;
     requestAnimationFrame(animate);
     paint();
+    paintClear();
     const b = panel.querySelector('.blockPlay'), text = typeof source !== 'undefined' && source ? '■ Stop' : '▶ Play';
     if (b && b.textContent !== text) b.textContent = text;
+  }
+
+  // ------------------------------------------------------------------ choices as buttons
+  // Every list on this screen is shown as a row of buttons. The list itself stays, unseen, and is
+  // told what was picked, so whatever it did it still does.
+  const TIPS = {
+    'Off': 'Nothing: the band is left alone',
+    'Precision EQ': 'Turn the range up or down, with edges as steep or soft as you like',
+    'Harmonic filter': 'Keep the harmonics of a note and lower what is between them',
+    'Contrast': 'Push loud and quiet parts further apart, or bring them together',
+    'Cut quiet': 'Remove what is quieter than the threshold',
+    'Cut loud': 'Remove what is louder than the threshold',
+    'Clip': 'Hold the loudest parts of the spectrum down to a level',
+    'Smear': 'Scatter the timing within each frequency, for a washed out sound',
+    'Harmonic shift': 'Move the pitch up or down by semitones',
+    'Frequency shift': 'Move every frequency by the same number of Hz, so tones turn metallic',
+    'Repitch to note': 'Move the pitch it finds to one chosen note',
+    'Left follows right pitch': 'The left channel is moved to the right channel’s pitch',
+    'Vocode': 'The left channel takes on the shape of the right channel',
+    'Harmonic vocode': 'The same, harmonic by harmonic of the left channel’s note',
+    'Convolve': 'Multiply the two channels: only what they share rings out',
+    'Phase swap': 'Left’s loudness with right’s timing',
+    'Loudest wins': 'Each frequency comes from whichever channel is louder there',
+    'None': 'No mask: the whole range is changed',
+    'Harmonics': 'Only the harmonics of a note are changed',
+    'Between harmonics': 'Only what lies between the harmonics is changed',
+    'Loud bins': 'Only frequencies louder than the mask level are changed',
+    'Quiet bins': 'Only frequencies quieter than the mask level are changed',
+    'Beats': 'The delay is counted in beats of the song',
+    'Milliseconds': 'The delay is counted in milliseconds',
+  };
+  function asButtons() {
+    for (const list of panel.querySelectorAll('select')) {
+      const about = list.title || list.closest('label')?.title || '';
+      const row = make('div', { className: 'blockChoices' });
+      const mark = () => row.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.value === String(list.value)));
+      let group = null;
+      for (const option of list.options) {
+        if (option.value === '') { row.append(make('small', { textContent: option.text.replace('…', ':'), title: about })); continue; }
+        const under = option.parentElement.tagName === 'OPTGROUP' ? option.parentElement.label : null;
+        if (under && under !== group) row.append(make('small', { textContent: (group = under) }));
+        const button = make('button', {
+          type: 'button', textContent: option.text, value: option.value,
+          title: TIPS[option.text] || (under ? `Load the program “${option.text}” (${under})` : about ? `${option.text}. ${about}` : option.text),
+          onclick: (e) => { e.preventDefault(); list.anchor = button; list.value = option.value; list.dispatchEvent(new Event('change')); mark(); },
+        });
+        row.append(button);
+      }
+      list.hidden = true;
+      list.after(row);
+      mark();
+    }
   }
 
   // ------------------------------------------------------------------ the screen
@@ -281,12 +392,14 @@ const BlockFxUI = (() => {
     if (!panel || panel.hidden) return;
     const at = panel.scrollTop;
     canvas = canvas || make('canvas', { className: 'blockGram', title: 'Each column is a slot: drag its edges or its middle. The picture behind is what is playing.' });
+    clear = clear || make('canvas', { className: 'blockClear', title: 'The spectrogram of what is playing, after the effects' });
     panel.replaceChildren(
       make('header', {}, make('strong', { textContent: 'SPECTRAL BLOCKS' }), ...presetBar(), bandCount(), make('span', { className: 'grow' }),
         make('button', { className: 'blockPlay', textContent: '▶ Play', onclick: () => (source ? stop() : play()) }),
         button('Close', close)),
-      globals(), canvas,
+      globals(), canvas, clear,
       make('div', { className: 'blockSlots' }, ...fx.params.slots.map((_, i) => slotCard(i))));
+    asButtons();
     panel.scrollTop = at;
     wire();
     paint();
@@ -313,7 +426,7 @@ const BlockFxUI = (() => {
   }
   // The effect's box in the chain.
   function controls(body, t, effect) {
-    const used = effect.params.slots.filter((s) => s.type !== 'off').map((s) => B.TYPES[s.type].name);
+    const used = effect.params.slots.filter((s) => s.type !== 'off' && s.on !== false).map((s) => B.TYPES[s.type].name);
     body.prepend(make('button', { textContent: 'Open Spectral Blocks', onclick: () => open(t, effect) }),
       make('small', { textContent: `${effect.params.name}${used.length ? `: ${used.join(', ')}` : ''}` }));
   }

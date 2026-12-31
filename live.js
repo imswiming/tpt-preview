@@ -832,14 +832,17 @@
         };
       },
       // Late by one block: that much is dropped at the start, so it is read ahead instead.
-      blockfx(pull, at) {
+      blockfx(pull, at, loop) {
         const Blocks = root.BlockFx || require('./blockfx.js'), stream = Blocks.stream(sr, at), q = queue(), made = scratch();
-        let now = null, skip = null;
+        let now = null, skip = null, here = at;
         return {
           set(p) { now = p; if (skip === null) skip = Blocks.latency(p); },
           pull(n) {
             while (q.count < n) {
-              const block = pull(BLOCK), out = stream.process(now, block[0], block[1], made(BLOCK)), early = Math.min(skip, BLOCK);
+              const block = pull(BLOCK), out = stream.process(now, block[0], block[1], made(BLOCK), here);
+              here += BLOCK;
+              if (loop && here >= loop[1]) here = loop[0] + ((here - loop[0]) % (loop[1] - loop[0]));
+              const early = Math.min(skip, BLOCK);
               skip -= early;
               q.push(out, early);
             }
