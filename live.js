@@ -1375,7 +1375,7 @@
 
     // Settings at one moment, with their curves and then their modulators applied.
     const drivenAt = (base, at) => {
-      const set = base.curves ? { ...base, ...DSP.autoValues(base.curves, at) } : { ...base };
+      const set = base.curves ? DSP.withCurves(base, base.curves, at) : { ...base };
       return base.mods ? Object.assign(set, DSP.modValues(base.mods, at, sr, set)) : set;
     };
 

@@ -28,14 +28,16 @@ const ShatterUI = (() => {
     return s;
   }
   // A slider, which knobs.js shows as a knob.
-  function slider(object, p) {
+  function slider(object, p, path = '') {
     const percent = p.unit === '' && p.max <= 2 && p.key !== 'curve';
     const show_ = (v) => (percent ? `${Math.round(v * 100)}%` : `${Number.isInteger(p.min) && p.max - p.min > 12 ? Math.round(v) : v.toFixed(2)}${p.unit}`);
     const input = make('input', { type: 'range', min: p.min, max: p.max, step: ['bits', 'range'].includes(p.key) ? 1 : (p.max - p.min) / 200 });
     input.value = object[p.key] ?? p.start;
     const out = make('output', { textContent: show_(Number(input.value)) });
     input.oninput = () => { object[p.key] = Number(input.value); out.textContent = show_(object[p.key]); changed(); };
-    return make('label', { className: 'shatterKnob' }, p.label, input, out);
+    const row = make('label', { className: 'shatterKnob' }, p.label, input, out);
+    if (typeof autoTarget === 'function') autoTarget(row, fx, { key: path + p.key, label: p.label, min: p.min, max: p.max, step: Number(input.step) });
+    return row;
   }
 
   // ------------------------------------------------------------------ programs
@@ -264,7 +266,7 @@ const ShatterUI = (() => {
     }));
     const controls = m.params.map((p) => (p.names
       ? make('label', { className: 'shatterKnob' }, p.label, choose(p.names.map((n, i) => [i, n]), values[p.key] ?? p.start, (v) => { values[p.key] = Number(v); }))
-      : slider(values, p)));
+      : slider(values, p, `scenes.${prog().scene}.params.${tab}.`)));
     const buttons = make('div', { className: 'shatterEdit' },
       button('Copy', false, () => { clips[tab] = copy(values); status(`${m.name} settings copied.`); }),
       button('Paste', false, () => { if (clips[tab]) { s.params[tab] = copy(clips[tab]); edit(); } }),

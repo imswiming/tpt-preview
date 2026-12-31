@@ -231,8 +231,9 @@
         });
         if (f.auto) list(f.auto, `${at}.auto`).forEach((a, j) => {
           const c = def.controls.find((x) => x[0] === a.key);
-          if (!c) fail(`${at}.auto[${j}]`, `${f.type} has no setting "${a.key}"`);
-          Object.assign(a, { label: a.label ?? c[1], min: a.min ?? c[2], max: a.max ?? c[3], step: a.step ?? c[4], unit: a.unit ?? c[6] });
+          // A setting that isn't one of the listed controls is a path into the params, and carries its own range.
+          if (!c && !(typeof a.key === 'string' && typeof a.min === 'number' && typeof a.max === 'number')) fail(`${at}.auto[${j}]`, `${f.type} has no setting "${a.key}"`);
+          if (c) Object.assign(a, { label: a.label ?? c[1], min: a.min ?? c[2], max: a.max ?? c[3], step: a.step ?? c[4], unit: a.unit ?? c[6] });
           list(a.points, `${at}.auto[${j}].points`).forEach((p) => { if (!Array.isArray(p) || !(p[0] >= 0) || !(p[1] >= 0 && p[1] <= 1)) fail(`${at}.auto[${j}].points`, 'each is [sample, value from 0 to 1]'); });
           a.points.sort((x, y) => x[0] - y[0]);
         });

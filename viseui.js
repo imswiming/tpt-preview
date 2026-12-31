@@ -49,21 +49,23 @@ const ViseUI = (() => {
     return make('label', { title }, label, s);
   }
   // A slider (shown by knobs.js as a knob). `log` ones are turned on a logarithmic scale.
-  function slider(label, value, min, max, step, text, move, { log, title = '' } = {}) {
+  function slider(label, value, min, max, step, text, move, { log, title = '', key, name = label } = {}) {
     const to = (v) => (log ? Math.log(v / min) / Math.log(max / min) : v);
     const from = (x) => (log ? min * (max / min) ** x : x);
     const input = make('input', log ? { type: 'range', min: 0, max: 1, step: 0.001 } : { type: 'range', min, max, step });
     input.value = to(value);
     const out = make('output', { textContent: text(value) });
     input.oninput = () => { const v = from(Number(input.value)); out.textContent = text(v); move(v); };
-    return make('label', { title }, label, input, out);
+    const row = make('label', { title }, label, input, out);
+    if (key && typeof autoTarget === 'function') autoTarget(row, fx, { key, label: name, min, max, step, log: !!log && min > 0 });
+    return row;
   }
   const dB = (v) => `${v.toFixed(1)} dB`;
   const ms = (v) => `${v < 1 ? v.toFixed(3) : v < 100 ? v.toFixed(1) : v.toFixed(0)} ms`;
   const percent = (v) => `${Math.round(v * 100)}%`;
   const hz = (v) => (v >= 1000 ? `${(v / 1000).toFixed(2)} kHz` : `${v.toFixed(0)} Hz`);
   // A setting turned by a slider.
-  const knob = (label, key, min, max, step, text, more) => slider(label, fx.params[key], min, max, step, text, (v) => set((p) => { p[key] = v; }), more);
+  const knob = (label, key, min, max, step, text, more) => slider(label, fx.params[key], min, max, step, text, (v) => set((p) => { p[key] = v; }), { ...more, key });
   const pick = (label, key, options, title) => choose(label, options, fx.params[key], (v) => set((p) => { p[key] = v; }, true), title);
   const toggle = (label, key, title) => button(label, () => set((p) => { p[key] = p[key] ? 0 : 1; }, true), title, !!fx.params[key]);
 
@@ -157,10 +159,10 @@ const ViseUI = (() => {
     const cut = b.type === 'Low cut' || b.type === 'High cut';
     return make('div', { className: 'viseBand' },
       choose('Shape', V.EQ_TYPES.map((t) => [t, t]), b.type, (v) => change({ type: v }, true)),
-      slider('Freq', b.hz, 20, 20000, 1, hz, (v) => change({ hz: v }), { log: true }),
+      slider('Freq', b.hz, 20, 20000, 1, hz, (v) => change({ hz: v }), { log: true, key: `eq.${i}.hz`, name: `Band ${i + 1} Freq` }),
       cut ? choose('Slope', V.SLOPES.map((s) => [s, `${s} dB/oct`]), b.slope, (v) => change({ slope: v }))
-        : slider('Gain', b.gainDb, -24, 24, 0.5, dB, (v) => change({ gainDb: v })),
-      cut || b.type === 'Tilt' ? '' : slider('Q', b.q, 0.1, 30, 0.01, (v) => v.toFixed(2), (v) => change({ q: v }), { log: true }),
+        : slider('Gain', b.gainDb, -24, 24, 0.5, dB, (v) => change({ gainDb: v }), { key: `eq.${i}.gainDb`, name: `Band ${i + 1} Gain` }),
+      cut || b.type === 'Tilt' ? '' : slider('Q', b.q, 0.1, 30, 0.01, (v) => v.toFixed(2), (v) => change({ q: v }), { log: true, key: `eq.${i}.q`, name: `Band ${i + 1} Q` }),
       choose('On', V.PLACES.map((t) => [t, t]), b.place, (v) => change({ place: v })),
       button('Remove', () => set((p) => p.eq.splice(i, 1), true)));
   }
@@ -171,7 +173,7 @@ const ViseUI = (() => {
         pick('Style', 'style', V.STYLES.map((s) => s.name)),
         knob('Threshold', 'thresholdDb', -60, 0, 0.1, dB),
         toggle('Threshold follows the level', 'autoThreshold'),
-        slider('Ratio', Math.min(p.ratio, V.INF_RATIO), 1, V.INF_RATIO, 0.1, (v) => (v >= V.INF_RATIO ? 'infinity' : `${v.toFixed(v < 10 ? 2 : 1)}:1`), (v) => set((q) => { q.ratio = v >= V.INF_RATIO * 0.99 ? V.INF_RATIO : v; }), { log: true }),
+        slider('Ratio', Math.min(p.ratio, V.INF_RATIO), 1, V.INF_RATIO, 0.1, (v) => (v >= V.INF_RATIO ? 'infinity' : `${v.toFixed(v < 10 ? 2 : 1)}:1`), (v) => set((q) => { q.ratio = v >= V.INF_RATIO * 0.99 ? V.INF_RATIO : v; }), { log: true, key: 'ratio' }),
         knob('Knee', 'kneeDb', 0, 72, 0.5, dB),
         knob('Range', 'rangeDb', 0, 60, 0.5, dB, { title: 'The most the gain may change' })),
       group('Timing',

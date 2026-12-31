@@ -26,6 +26,11 @@ const CloudUI = (() => {
     const [from, to] = [Math.min(a, b), Math.max(a, b)];
     return to - from < 0.002 ? '' : `M ${at(from)} A ${r} ${r} 0 ${(to - from) * 270 > 180 ? 1 : 0} 1 ${at(to)}`;
   };
+  // "Create automation" on a control's right-click as well.
+  function automate(el, key) {
+    const t = track && ModRack.ofInstrument(track).find((x) => x.key === key);
+    if (t) autoInstrument(el, track, t);
+  }
   // A knob for one control. Drag up and down (Ctrl for fine), double-click to reset, right-click to modulate.
   function knob(key, label, small) {
     const p = C.PARAMS[key], el = make('div', { className: `cloudKnob${small ? ' small' : ''}`, title: `${C.sectionOf(key)}: ${p.label}. Drag; double-click to reset; right-click to modulate.` });
@@ -61,6 +66,7 @@ const CloudUI = (() => {
     };
     el.ondblclick = () => { set(C.fresh().values[key] ?? NEUTRAL[key] ?? p.start); settled(); };
     box.oncontextmenu = (e) => { e.preventDefault(); modulation(key, e.clientX, e.clientY); };
+    automate(box, key);
     dials.push(show);
     show();
     return box;
@@ -457,6 +463,7 @@ const CloudUI = (() => {
       input.oninput = () => { patch().values[key] = Number(input.value); moved(); };
       input.onchange = () => { settled(); tone(); };
       input.oncontextmenu = (e) => { e.preventDefault(); modulation(key, e.clientX, e.clientY); };
+      automate(input, key);
       dials.push(() => { input.value = patch().values[key]; });
       return make('div', { className: 'cloudControl' }, input, make('span', { textContent: label }));
     });

@@ -61,12 +61,14 @@ const BlockFxUI = (() => {
     return s;
   }
   // A slider (shown by knobs.js as a knob) over 0..1 or a plain range.
-  function slider(label, value, { min = 0, max = 1, step = 0.001, text }, move, title = '') {
+  function slider(label, value, { min = 0, max = 1, step = 0.001, text, auto }, move, title = '') {
     const input = make('input', { type: 'range', min, max, step });
     input.value = value;
     const out = make('output', { textContent: text(Number(input.value)) });
     input.oninput = () => { const v = Number(input.value); out.textContent = text(v); move(v); };
-    return make('label', { title }, label, input, out);
+    const row = make('label', { title }, label, input, out);
+    if (auto && typeof autoTarget === 'function') autoTarget(row, fx, { min, max, step, ...auto });
+    return row;
   }
   const percent = (v) => `${Math.round(v * 100)}%`;
 
@@ -132,12 +134,12 @@ const BlockFxUI = (() => {
     const p = fx.params, sr = state.sr || 48000, inBeats = p.sync !== 'ms';
     const blocks = B.BLOCKS.map((n, i) => [i, `${n}: ${Math.round((1000 * n) / sr)} ms, ${(sr / n).toFixed(n > 4096 ? 2 : 0)} Hz`]);
     return make('div', { className: 'blockBar' },
-      slider('Mix', p.mix, { text: percent }, (v) => set((q) => { q.mix = v; })),
-      slider('Delay', p.delay, inBeats ? { max: 4, step: 0.125, text: (v) => `${v} beats` } : { max: 2000, step: 1, text: (v) => `${v} ms` }, (v) => set((q) => { q.delay = v; }), 'How late the processed sound is, for echoes against the dry sound'),
+      slider('Mix', p.mix, { text: percent, auto: { key: 'mix', label: 'Mix' } }, (v) => set((q) => { q.mix = v; })),
+      slider('Delay', p.delay, inBeats ? { max: 4, step: 0.125, text: (v) => `${v} beats`, auto: { key: 'delay', label: 'Delay' } } : { max: 2000, step: 1, text: (v) => `${v} ms`, auto: { key: 'delay', label: 'Delay' } }, (v) => set((q) => { q.delay = v; }), 'How late the processed sound is, for echoes against the dry sound'),
       choose([['beats', 'Beats'], ['ms', 'Milliseconds']], p.sync, (v) => set((q) => { q.sync = v; q.delay = 0; }, true)),
       make('label', { title: 'Long blocks tell close frequencies apart; short ones keep the timing' }, 'Block ', choose(blocks, p.block, (v) => set((q) => { q.block = Number(v); }, true))),
       make('label', { title: 'How much the blocks lie over each other' }, 'Overlap ', choose(B.OVERLAPS.map((n) => [n, `${n}x`]), p.overlap, (v) => set((q) => { q.overlap = Number(v); }))),
-      slider('Power match', p.powerMatch, { text: percent }, (v) => set((q) => { q.powerMatch = v; }), 'Keeps the result as loud as what went in'));
+      slider('Power match', p.powerMatch, { text: percent, auto: { key: 'powerMatch', label: 'Power match' } }, (v) => set((q) => { q.powerMatch = v; }), 'Keeps the result as loud as what went in'));
   }
 
   // ------------------------------------------------------------------ one slot
@@ -180,11 +182,11 @@ const BlockFxUI = (() => {
     card.append(
       make('label', { title: 'Switch this band off and on again: its settings stay' }, `Band ${i + 1} on `,
         make('input', { type: 'checkbox', checked: s.on !== false, onchange() { setSlot(i, { on: this.checked }, true); } })),
-      slider('From', placeOf(s.lo), { text: (v) => hzText(hzOf(v)) }, (v) => setSlot(i, { lo: hzOf(v) }), 'Put From above To to work on everything outside them'),
-      slider('To', placeOf(s.hi), { text: (v) => hzText(hzOf(v)) }, (v) => setSlot(i, { hi: hzOf(v) })),
-      slider('Amp', s.amp, { min: -96, max: 24, step: 0.5, text: (v) => (v <= -96 ? 'silent' : `${v} dB`) }, (v) => setSlot(i, { amp: v })),
-      slider(type.label, s.value, { text: (v) => knobText(s.type, v) }, (v) => setSlot(i, { value: v })),
-      slider('Mix', s.mix ?? 1, { text: percent }, (v) => setSlot(i, { mix: v }), 'How much of this band\u2019s work is kept: the rest is what it was given'));
+      slider('From', placeOf(s.lo), { text: (v) => hzText(hzOf(v)), auto: { key: `slots.${i}.lo`, label: `Band ${i + 1} From`, min: B.LOW, max: B.HIGH, step: 1, log: true } }, (v) => setSlot(i, { lo: hzOf(v) }), 'Put From above To to work on everything outside them'),
+      slider('To', placeOf(s.hi), { text: (v) => hzText(hzOf(v)), auto: { key: `slots.${i}.hi`, label: `Band ${i + 1} To`, min: B.LOW, max: B.HIGH, step: 1, log: true } }, (v) => setSlot(i, { hi: hzOf(v) })),
+      slider('Amp', s.amp, { min: -96, max: 24, step: 0.5, text: (v) => (v <= -96 ? 'silent' : `${v} dB`), auto: { key: `slots.${i}.amp`, label: `Band ${i + 1} Amp` } }, (v) => setSlot(i, { amp: v })),
+      slider(type.label, s.value, { text: (v) => knobText(s.type, v), auto: { key: `slots.${i}.value`, label: `Band ${i + 1} ${type.label}` } }, (v) => setSlot(i, { value: v })),
+      slider('Mix', s.mix ?? 1, { text: percent, auto: { key: `slots.${i}.mix`, label: `Band ${i + 1} Mix` } }, (v) => setSlot(i, { mix: v }), 'How much of this band\u2019s work is kept: the rest is what it was given'));
     if (type.f0) {
       card.append(
         slider('Fundamental', Math.log2(s.f0 / 20) / 7, { text: (v) => hzText(20 * 2 ** (v * 7)) }, (v) => setSlot(i, { f0: 20 * 2 ** (v * 7) })),

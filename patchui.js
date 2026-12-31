@@ -920,6 +920,10 @@ const PatchUI = (() => {
     let cell = null;
     const knob = make('label', {}, c.label, input, output);
     if (!Modular.knobOf(m.type, c.key) || m.type === 'loop') return knob;
+    // Right-click: an automation curve under the track.
+    const spec = { key: `knob:${m.id}:${c.key}`, label: `${MODULES[m.type].name} ${c.label}`, min: c.min, max: c.max, step: 0, log: !!c.log };
+    if (open.kind === 'effect') autoTarget(knob, open.fx(), spec);
+    else { knob.classList.add('autoable'); knob.autoSpec = { fx: null, track: open.track(), spec }; }
     cell = make('div', { className: 'knobCell' }, knob);
     cell.dataset.knob = `${m.id}:${c.key}`;
     // A cable on this knob shows as a socket on it and a blue line round it. Pressing the knob brings
@@ -1467,6 +1471,7 @@ const PatchUI = (() => {
       const now = () => (at >= 0 && track.fx[at]?.type === 'patch' ? track.fx[at] : fx);
       openPatch({
         kind: 'effect',
+        fx: () => now(),
         heard: () => track,
         patch: () => now().params.patch,
         set: (patch) => { now().params.patch = patch; },

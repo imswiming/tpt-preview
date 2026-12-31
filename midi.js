@@ -62,6 +62,7 @@
   function once(link, base, sr, voice) {
     if (!link) return base;
     const DSP = Dsp();
+    if (link.curve) base = DSP.back(link, DSP.curveAt(link.curve, voice.start));
     let add = 0;
     for (const p of link.parts) {
       const at = voice.start + (p.src.type === 'env' ? Math.min(voice.held, Math.round((p.src.a + p.src.h) * sr)) : 0);

@@ -92,7 +92,10 @@ function withModulators(track, device) {
   const targets = ModRack.ofInstrument(track), chips = [];
   for (const spec of targets) {
     const row = device.querySelector(`[data-mod="${spec.key}"]`);
-    if (row) ModRack.target(row, { ...spec, holder: track, device: 'instrument' });
+    if (row) {
+      ModRack.target(row, { ...spec, holder: track, device: 'instrument' });
+      autoInstrument(row, track, spec);
+    }
     else chips.push({ ...spec });
   }
   device.querySelector('.body').append(ModRack.panel(track, 'instrument', targets, chips));
@@ -473,6 +476,7 @@ function effectDevice(track, fx, index) {
     const moved = (fx.mods || []).some((m) => m.key === key);
     const row = make('label', { className: moved ? 'modulated' : '', title: def.stream ? 'Right-click to add an LFO or envelope follower' : '' }, label + (moved ? ' 〰' : ''), input, output);
     if (def.stream) { row.oncontextmenu = (e) => modMenu(e, track, fx, key); row.modRef = { fx, key }; }
+    if (!track.owner) autoTarget(row, fx, { key, label, min, max, step, unit, log });
     const movable = !track.owner && targets.find((t) => t.key === key);
     if (movable) ModRack.target(row, { ...movable, holder: track, device });
     body.append(row);

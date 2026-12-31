@@ -592,13 +592,13 @@ function livePlan(quick = false) {
   const unplayable = (b) => b.add === 'harmonics';
   const eqLive = !fx.eq || quick || !bands.some(unplayable);
   const earlier = fx.deflange || fx.quantize || fx.lab || fx.shift || fx.regions.length;
-  const chainLive = (t) => chainOf(t).filter((f) => f.on).every((f) => Engine.FX[f.type].live && Engine.FX[f.type].live(f.params, quick) !== null);
+  const chainLive = (t) => chainOf(t).filter((f) => f.on).every((f) => Engine.canLive(f, quick));
   // A chain is the effects that can't be played as they go, then those that can (see the engine's
   // splitAt): the first part is worked out and kept, the rest is played live over it.
   const splitChain = (t) => {
     const on = chainOf(t).filter((f) => f.on);
     let cut = 0;
-    on.forEach((f, i) => { if (!(Engine.FX[f.type].live && Engine.FX[f.type].live(f.params) !== null)) cut = i + 1; });
+    on.forEach((f, i) => { if (!Engine.canLive(f)) cut = i + 1; });
     return { head: on.slice(0, cut), tail: on.slice(cut) };
   };
   // A track whose first part has been worked out already can be played from there.
@@ -614,7 +614,7 @@ function livePlan(quick = false) {
   // The master chain is played as it goes too, when every effect in it can be.
   // (With hits moved onto the beat, only the engine knows where the master's effects find them.)
   const masterLive = !fx.master || (!(fx.quantize && fx.master.some((f) => f.type === 'transient' || f.type === 'shifter' || f.type === 'map'))
-    && fx.master.every((f) => Engine.FX[f.type].live && Engine.FX[f.type].live(f.params, quick) !== null));
+    && fx.master.every((f) => Engine.canLive(f, quick)));
   const head = !eqLive || !masterLive ? 'equalised' : !earlier && heard.every((t) => chainLive(t) || finished(t)) ? 'tracks' : 'processed';
   const headHasEq = head === 'equalised';
 
@@ -675,12 +675,13 @@ function keysGraph(ids) {
   const fx = fxNow();
   const playable = (f) => f.on && f.type !== 'duck' && f.type !== 'vst' && !!Engine.FX[f.type].live && Engine.FX[f.type].live(f.params, true) !== null;
   // (Automation follows the song, which these notes are not on.)
+  const still = (f) => ({ ...f, auto: undefined });
   const named = (list, where) => versioned(list.map(({ curves, ...f }) => f), where, [], () => state.sr);
   const stems = state.tracks.filter((t) => ids.has(t.id)).map((t) => ({
     id: t.id, keys: true, gain: t.gain,
-    fx: named(chainOf(t).filter(playable).flatMap((f) => Engine.liveStages(f, true)), `keys track ${t.id}`),
+    fx: named(chainOf(t).filter(playable).flatMap((f) => Engine.liveStages(still(f), true)), `keys track ${t.id}`),
   }));
-  const master = masterStages(fx, fx.master && fx.master.filter(playable), fx.eq, true);
+  const master = masterStages(fx, fx.master && fx.master.filter(playable).map(still), fx.eq, true);
   return { stems, master: named(master, 'keys master'), original: 'silence', length: Number.MAX_SAFE_INTEGER, trim: 1, wet: 1, hear: 'processed', mono: $('monoCheck').checked };
 }
 
@@ -1334,6 +1335,11 @@ function lanes() {
     if (typeof autoPanel === 'function') lane.append(autoPanel(track, index));
     return lane;
   }));
+  // The master has a lane of its own once it has curves.
+  if (typeof autoPanel === 'function' && curvesOf(state.masterTrack).length) {
+    const head = make('div', { className: 'head' }, make('div', { className: 'name', textContent: 'Master' }));
+    $('lanes').append(make('div', { className: 'lane' }, head, make('div'), autoPanel(state.masterTrack)));
+  }
   showSelected();
   draw();
 }

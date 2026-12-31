@@ -57,6 +57,7 @@ const ModRack = (() => {
       if (owner && owner[k] !== undefined) return owner[k];
       return k === 'stretch' ? 1 : k === 'transientMs' ? 12 : 0;
     }
+    if (track.instrument === 'Granular' && sound.values && sound.values[key] !== undefined) return sound.values[key];
     if (sound[key] !== undefined) return sound[key];
     const preset = Synth.PRESETS[track.instrument];
     if (preset && preset[key] !== undefined) return preset[key];
@@ -187,8 +188,20 @@ const ModRack = (() => {
 
   // The assignments to a track's instrument, or undefined.
   function drive(track, wired = null) {
-    if (!links(track).some((l) => l.where === 'inst')) return undefined;
-    const made = compiled(track, links(track).filter((l) => l.where === 'inst'), instTargets(track), (wired || wiring()).blocked, true);
+    const curves = (track.instAuto || []).filter((a) => a.points.length);
+    if (!curves.length && !links(track).some((l) => l.where === 'inst')) return undefined;
+    const targets = instTargets(track);
+    const made = compiled(track, links(track).filter((l) => l.where === 'inst'), targets, (wired || wiring()).blocked, true);
+    for (const a of curves) {
+      // (A patch synth's knobs carry their own range.)
+      const t = a.key.startsWith('knob:') ? { lo: a.min, hi: a.max, log: a.log, base: () => a.min } : targets.find((x) => x.key === a.key);
+      if (!t) continue;
+      let entry = made.find((x) => x.key === a.key);
+      if (!entry) made.push((entry = { key: a.key, kind: 'link', lo: t.lo, hi: t.hi, log: t.log, base: t.base(), parts: [] }));
+      entry.curve = a.points.map((p) => p.slice());
+      entry.min = t.lo;
+      entry.max = t.hi;
+    }
     return made.length ? made : undefined;
   }
 
@@ -235,7 +248,7 @@ const ModRack = (() => {
   // After a change to a track's modulators or assignments. `final`: the drag or choice is over.
   function changed(holder, final = true) {
     compile();
-    const inst = holder.midi && (links(holder).some((l) => l.where === 'inst') || rendered.get(holder));
+    const inst = holder.midi && ((holder.instAuto || []).length || links(holder).some((l) => l.where === 'inst') || rendered.get(holder));
     if (inst && !final) instrumentMoved(holder);
     else if (inst) Instruments.moved(holder);
     if (final) refresh();
@@ -336,7 +349,6 @@ const ModRack = (() => {
     if (older && spec.fx && Engine.FX[spec.fx.type]?.stream) items.push(item('Transient modulator on this (ducking style)', () => addMod(spec.fx, effectInfo(spec.fx), key, 'hits', chainChanged)));
     if (older && spec.fx && Engine.FX[spec.fx.type]?.stream) items.push(item('Pitch modulator on this (notes or heard pitch)', () => addMod(spec.fx, effectInfo(spec.fx), key, 'pitch', chainChanged)));
     if (older) items.push(item('This effect’s own LFO or follower (from and to)…', older));
-    if (spec.where === 'fx' && automatable(holder, spec.fx, key)) items.unshift(item('Create automation', () => createAutomation(holder, spec.fx, key)));
     box = make('div', { className: 'modMenu' }, ...items);
     Object.assign(box.style, { left: `${Math.min(event.clientX, innerWidth - 270)}px`, top: `${Math.min(event.clientY, innerHeight - 30 * items.length - 12)}px` });
     document.body.append(box);

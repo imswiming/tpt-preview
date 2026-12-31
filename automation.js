@@ -8,29 +8,88 @@
 'use strict';
 
 const streamable = (fx) => !!(Engine.FX[fx.type] && Engine.FX[fx.type].stream);
-const curvesOf = (track) => track.fx.flatMap((fx) => (fx.auto || []).map((entry) => ({ fx, entry })));
-const normal = (entry, value) => (entry.max === entry.min ? 0 : Math.min(1, Math.max(0, (value - entry.min) / (entry.max - entry.min))));
+// Every curve of a track: its effects' and its instrument's, each with where it is kept and what the
+// setting is without it.
+// A patch's knob, named "knob:module:key", as it is set.
+const knobSet = (patch, name) => {
+  const [, id, key] = name.split(':'), m = patch && patch.modules.find((x) => x.id === id);
+  return m ? m.params[key] ?? Modular.knobOf(m.type, key)?.start : undefined;
+};
+const curvesOf = (track) => [
+  ...track.fx.flatMap((fx) => (fx.auto || []).map((entry) => ({ fx, entry, list: fx.auto, name: Engine.FX[fx.type].name,
+    now: () => (entry.key.startsWith('knob:') ? knobSet(fx.params.patch, entry.key) : entry.key.split('.').reduce((o, k) => (o ? o[k] : undefined), fx.params)) }))),
+  ...(track.instAuto || []).map((entry) => ({ fx: null, entry, list: track.instAuto, name: track.instrument,
+    now: () => {
+      if (entry.key.startsWith('knob:')) return knobSet(track.patch, entry.key);
+      const t = ModRack.ofInstrument(track).find((x) => x.key === entry.key);
+      return t ? t.base() : entry.min;
+    } })),
+];
+const normal = (entry, value) => {
+  if (entry.max === entry.min || !Number.isFinite(value)) return 0;
+  const u = entry.log && entry.min > 0 ? Math.log(value / entry.min) / Math.log(entry.max / entry.min) : (value - entry.min) / (entry.max - entry.min);
+  return Math.min(1, Math.max(0, u || 0));
+};
 const autoCanvases = new Map(); // canvas -> what it draws
 const PAD = 6;
 
-// The curve for one setting of an effect, made when there is none yet.
-function curveFor(fx, key) {
-  fx.auto = fx.auto || [];
-  let entry = fx.auto.find((a) => a.key === key);
+// The curve for one setting of an effect (or, with no effect, of the track's instrument), made when
+// there is none yet. `spec` is the name of one of the effect's controls, or { key, label, min, max,
+// step, unit, log } for any other setting.
+function curveFor(fx, spec, track) {
+  const list = fx ? (fx.auto = fx.auto || []) : (track.instAuto = track.instAuto || []);
+  const key = typeof spec === 'string' ? spec : spec.key;
+  let entry = list.find((a) => a.key === key);
   if (!entry) {
-    const [, label, min, max, step, , unit] = Engine.FX[fx.type].controls.find((c) => c[0] === key);
-    entry = { key, label, min, max, step, unit, points: [] };
-    fx.auto.push(entry);
+    let of = spec;
+    if (typeof spec === 'string') {
+      const [, label, min, max, step, , unit, scale] = Engine.FX[fx.type].controls.find((c) => c[0] === key);
+      of = { label, min, max, step, unit, log: scale === 'log' };
+    }
+    entry = { key, label: of.label, min: of.min, max: of.max, step: of.step, unit: of.unit, log: !!of.log, points: [] };
+    list.push(entry);
   }
   return entry;
 }
 
-// Whether a curve can be drawn in the arrangement for this setting of an effect on a track.
-const automatable = (track, fx, key) => !!(fx && state.tracks.includes(track) && track.fx.includes(fx) && streamable(fx) && Engine.FX[fx.type].controls.some((c) => c[0] === key));
+// Curves can be drawn for effects on a track or on the master (not for ducking or a plugin, which are
+// worked elsewhere).
+const automatable = (track, fx) => !!(track && (!fx || (track.fx.includes(fx) && fx.type !== 'duck' && fx.type !== 'vst')));
+
+// A control that offers "Create automation" when right-clicked.
+function autoTarget(row, fx, spec) {
+  row.classList.add('autoable');
+  row.autoSpec = { fx, spec };
+}
+function autoInstrument(row, track, t) {
+  if (t.key === 'pitch' || t.key === 'level') return;
+  row.classList.add('autoable');
+  row.autoSpec = { fx: null, track, spec: { key: t.key, label: t.label, min: t.lo, max: t.hi, step: t.step || 0, unit: t.unit, log: t.log } };
+}
+// (Added to whatever menu the control opens of its own, or given one.)
+document.addEventListener('contextmenu', (event) => {
+  let row = event.target.closest ? event.target.closest('.autoable') : null;
+  if (!row || !row.autoSpec) return;
+  const { fx, spec, track: own } = row.autoSpec;
+  const track = own || [...state.tracks, state.masterTrack].find((t) => t.fx.includes(fx));
+  if (!automatable(track, fx)) return;
+  event.preventDefault();
+  const { clientX, clientY } = event;
+  setTimeout(() => {
+    let menu = document.querySelector('.modMenu');
+    if (!menu) {
+      closeModMenu();
+      menu = modMenuBox = make('div', { className: 'modMenu' });
+      document.body.append(menu);
+      Object.assign(menu.style, { left: `${Math.min(clientX, innerWidth - 220)}px`, top: `${Math.min(clientY, innerHeight - 60)}px` });
+    }
+    menu.prepend(make('button', { textContent: 'Create automation', onclick: () => { menu.remove(); createAutomation(track, fx, spec); } }));
+  }, 0);
+}, true);
 
 // "Create automation": the curve's lane under the track, opened and brought into view.
-function createAutomation(track, fx, key) {
-  const entry = curveFor(fx, key);
+function createAutomation(track, fx, spec) {
+  const entry = curveFor(fx, spec, track);
   track.autoOpen = true;
   entry.folded = false;
   lanes();
@@ -53,8 +112,8 @@ function autoPanel(track) {
   const bar = make('div', { className: 'autoBar' }, fold);
   panel.append(bar);
   if (!open) return panel;
-  const usable = track.fx.filter(streamable);
-  if (!usable.length) bar.append(make('small', { textContent: 'Add a Gain, Clipper, Trash, Delay or Reverb to this track’s chain to modulate it.' }));
+  const usable = track.fx.filter((fx) => automatable(track, fx) && Engine.FX[fx.type].controls.length);
+  if (!usable.length) bar.append(make('small', { textContent: 'Right-click any knob of an effect or the instrument to create its curve.' }));
   else {
     const add = make('select', { title: 'Choose a setting to move over time' });
     add.add(new Option('＋ Add a curve for…', ''));
@@ -71,22 +130,23 @@ function autoPanel(track) {
     };
     bar.append(add, make('small', { textContent: 'Click to add a point, drag to move, double-click a point to remove.' }));
   }
-  for (const { fx, entry } of curves) {
+  for (const { fx, entry, list, name, now } of curves) {
     const readout = make('span', { className: 'readout' });
     const remove = make('button', { textContent: '✕', title: 'Remove this curve', onclick: () => {
-      fx.auto.splice(fx.auto.indexOf(entry), 1);
+      list.splice(list.indexOf(entry), 1);
       lanes();
       audioChanged();
+      if (!fx) Instruments.moved(track);
     } });
     // Each curve also folds on its own, to just its name.
     const folded = !!entry.folded;
     const one = make('button', { textContent: folded ? '▸' : '▾', title: folded ? 'Show this curve' : 'Fold this curve away', onclick: () => { entry.folded = !folded; lanes(); } });
-    const title = make('b', {}, one, ` ${Engine.FX[fx.type].name} · ${entry.label}`);
+    const title = make('b', {}, one, ` ${name} · ${entry.label}`);
     if (folded) { panel.append(make('div', { className: 'autoRow folded' }, make('div', { className: 'what' }, title))); continue; }
     const what = make('div', { className: 'what' }, title, readout, remove);
     const canvas = make('canvas', { title: 'Time runs along the same scale as the track above' });
     canvas.dataset.auto = '1';
-    autoCanvases.set(canvas, { track, fx, entry, readout });
+    autoCanvases.set(canvas, { track, entry, readout, now });
     editCurve(canvas, entry);
     panel.append(make('div', { className: 'autoRow' }, what, canvas));
   }
@@ -143,7 +203,7 @@ function editCurve(canvas, entry) {
 }
 
 function drawAuto() {
-  for (const [canvas, { fx, entry, readout }] of autoCanvases) {
+  for (const [canvas, { entry, readout, now }] of autoCanvases) {
     if (!canvas.isConnected) { autoCanvases.delete(canvas); continue; }
     const { g, w, h, ratio } = fit(canvas), pad = PAD * ratio;
     const yOf = (v) => h - pad - v * (h - 2 * pad), xs = (at) => xOf(at, w);
@@ -154,8 +214,8 @@ function drawAuto() {
       g.strokeStyle = '#6b7380';
       g.setLineDash([6, 4]);
       g.beginPath();
-      g.moveTo(0, yOf(normal(entry, fx.params[entry.key])));
-      g.lineTo(w, yOf(normal(entry, fx.params[entry.key])));
+      g.moveTo(0, yOf(normal(entry, now())));
+      g.lineTo(w, yOf(normal(entry, now())));
       g.stroke();
       g.setLineDash([]);
       g.fillStyle = '#6b7380';
@@ -181,7 +241,7 @@ function drawAuto() {
     g.fillRect(xs(source ? position() : state.cursor), 0, 1, h);
     // What the setting is at the playback bar.
     const value = DSP.autoValues([entry], source ? position() : state.cursor)[entry.key];
-    readout.textContent = `${Number(Number(value === undefined ? fx.params[entry.key] : value).toFixed(2))}${entry.unit || ''}`;
+    readout.textContent = `${Number(Number(value === undefined ? now() : value).toFixed(2))}${entry.unit || ''}`;
   }
 }
 

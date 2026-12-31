@@ -227,13 +227,16 @@ const UnmixUI = (() => {
   }
 
   const button = (text, onclick, title = '', on = false) => make('button', { textContent: text, onclick, title, className: on ? 'on' : '' });
-  function slider(label, value, max, apply, title = '') {
+  function slider(label, value, max, apply, title = '', key = '') {
     const show_ = (v) => `${Math.round(v * 100)}%`;
     const input = make('input', { type: 'range', min: 0, max, step: 0.01, title });
     input.value = value;
     const out = make('output', { textContent: show_(value) });
     input.oninput = () => { out.textContent = show_(Number(input.value)); apply(Number(input.value)); };
-    return make('label', { title }, label, input, out);
+    const row = make('label', { title }, label, input, out);
+    const fx = key && effectOf(track);
+    if (fx && typeof autoTarget === 'function') autoTarget(row, fx, { key, label: `${label.trim()} (${key.split('.')[1]})`, min: 0, max, step: 0.01 });
+    return row;
   }
   function hertz(label, value, apply) {
     const input = make('input', { type: 'number', min: 0, max: 24000, step: 10, value: Math.round(value) });
@@ -256,9 +259,9 @@ const UnmixUI = (() => {
       make('strong', { textContent: U.NAMES[id] }), make('span', { className: 'unmixShare' }),
       button('S', () => { setPart(id, 'solo', !current().parts[id].solo); show(); }, 'Hear only this part', s.solo),
       button('M', () => { setPart(id, 'mute', !current().parts[id].mute); show(); }, 'Mute', s.mute),
-      slider('Level ', s.level, 2, (v) => setPart(id, 'level', v)),
-      slider('Mid ', s.mid, 2, (v) => setPart(id, 'mid', v), 'The middle of the stereo picture'),
-      slider('Side ', s.side, 2, (v) => setPart(id, 'side', v), 'The sides (stereo only)'),
+      slider('Level ', s.level, 2, (v) => setPart(id, 'level', v), '', `parts.${id}.level`),
+      slider('Mid ', s.mid, 2, (v) => setPart(id, 'mid', v), 'The middle of the stereo picture', `parts.${id}.mid`),
+      slider('Side ', s.side, 2, (v) => setPart(id, 'side', v), 'The sides (stereo only)', `parts.${id}.side`),
       hertz('From Hz ', s.lowHz, (v) => setPart(id, 'lowHz', v)), hertz('to ', s.highHz, (v) => setPart(id, 'highHz', v)));
   }
 

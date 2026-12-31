@@ -366,7 +366,12 @@
   };
   const settingsOf = (fx) => (fx.driven && fx.driven.length && TAKES_DRIVEN.includes(fx.type) ? { ...fx.params, driven: fx.driven } : fx.params);
 
+  // Curves on an effect that can't be worked a block at a time: it is worked out whole (see stepped),
+  // so is not played as it goes.
+  const curvedWhole = (fx) => !FX[fx.type].stream && !!fx.auto && fx.auto.some((a) => a.points && a.points.length);
+  const canLive = (fx, quick) => !!FX[fx.type].live && !curvedWhole(fx) && FX[fx.type].live(fx.params, quick) !== null;
   function liveStages(fx, quick) {
+    if (curvedWhole(fx)) return null;
     const stages = FX[fx.type].live && FX[fx.type].live(settingsOf(fx), quick);
     if (!stages) return null;
     const curves = (fx.auto || []).filter((a) => a.points.length);
@@ -526,7 +531,34 @@
   // blocks, each with the settings the curves give at its middle. Only the effects that can be
   // worked block by block (those with a `stream`) can be modulated.
   const curved = (fx) => !!(FX[fx.type] && FX[fx.type].stream) && ((!!fx.auto && fx.auto.some((a) => a.points && a.points.length)) || (!!fx.mods && fx.mods.some((m) => m.on !== false)) || !!(fx.driven && fx.driven.length));
+  // Curves on an effect with no `stream`: the whole input is put through it once for each of the
+  // settings the curves pass through (at most 24), and these are faded between as the song goes.
+  function stepped(DSP, fx, curves, input, sr, onsets) {
+    const n = input[0].length, BLOCK = Math.max(256, Math.round(sr * 0.05));
+    let at = [], sets = new Map();
+    for (let steps = 24; steps >= 1; steps = Math.floor(steps / 2)) {
+      at = []; sets = new Map();
+      for (let i = 0; i <= Math.ceil(n / BLOCK); i++) {
+        const flat = curves.map((a) => ({ ...a, points: [[0, Math.round(DSP.curveAt(a.points, i * BLOCK) * steps) / steps]] }));
+        const key = flat.map((a) => a.points[0][1]).join();
+        if (!sets.has(key)) sets.set(key, flat);
+        at.push(key);
+      }
+      if (sets.size <= 24) break;
+    }
+    const made = new Map([...sets].map(([key, flat]) => [key, FX[fx.type].apply(DSP, input, sr, settingsOf({ ...fx, params: DSP.withCurves(fx.params, flat, 0) }), onsets)]));
+    if (made.size === 1) return made.get(at[0]);
+    return made.get(at[0]).map((first, c) => {
+      const out = new Float32Array(first.length);
+      for (let i = 0; i < out.length; i++) {
+        const k = Math.min(at.length - 2, Math.floor(i / BLOCK)), t = Math.min(1, i / BLOCK - k);
+        out[i] = made.get(at[k])[c][i] * (1 - t) + made.get(at[k + 1])[c][i] * t;
+      }
+      return out;
+    });
+  }
   function applyFx(DSP, fx, input, sr, onsets) {
+    if (curvedWhole(fx)) return stepped(DSP, fx, fx.auto.filter((a) => a.points.length), input, sr, onsets);
     if (!curved(fx)) return FX[fx.type].apply(DSP, input, sr, settingsOf(fx), onsets);
     // Modulators can be quicker than curves: with them, blocks as short as the player's.
     const stream = FX[fx.type].stream(DSP, sr), [l, r] = stereo(input), n = l.length, BLOCK = DSP.quick(fx.mods) ? DSP.HIT_BLOCK : fx.driven && fx.driven.length ? 128 : 256;
@@ -536,7 +568,7 @@
       // Settings are those of the block's middle. Moved by hits, those of its end: an effect eases
       // from the last block's to these across the block, so it is then where it should be, not behind.
       const at = DSP.quick(fx.mods) ? i + m : i + m / 2;
-      const set = { ...fx.params, ...DSP.autoValues(fx.auto, at) };
+      const set = DSP.withCurves(fx.params, fx.auto, at);
       Object.assign(set, DSP.modValues([...(fx.mods || []), ...(fx.driven || [])], at, sr, set));
       const done = stream.process(set, l.subarray(i, i + m), r.subarray(i, i + m));
       out[0].set(done[0], i);
@@ -945,7 +977,7 @@
     };
   }
 
-  const api = { createEngine, start, FX, applyChain, chainSpan, liveStages, modKeys, eqStages: liveEq };
+  const api = { createEngine, start, FX, applyChain, chainSpan, liveStages, canLive, modKeys, eqStages: liveEq };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Engine = api;
 })(this);

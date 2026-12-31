@@ -770,6 +770,13 @@ function showBand() {
   for (const [id, key] of [['bandThreshold', 'threshold'], ['bandAttack', 'attack'], ['bandRelease', 'release']]) $(id).value = band[key];
   showSpectralBand(band);
   showBandMods(band);
+  // A band of an equalizer in a chain can have curves drawn for it. (The master's own equalizer is
+  // not an effect, so can't.)
+  for (const [id, key, name, min, max] of [['bandFreq', 'freq', 'Freq', 20, 20000], ['bandGain', 'gain', 'Gain', -48, 48], ['bandQ', 'q', 'Q', 0.1, 30]]) {
+    const row = $(id).closest('label');
+    if (eq.fx) autoTarget(row, eq.fx, { key: `bands.${eq.selected}.${key}`, label: `Band ${eq.selected + 1} ${name}`, min, max, step: 0, log: key !== 'gain' });
+    else row.autoSpec = null;
+  }
   // Only the master's bands can be handed to a track.
   const to = state.selected;
   $('bandToTrack').hidden = !!eq.fx;

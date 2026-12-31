@@ -1217,18 +1217,50 @@
     } };
 
   // The pitch of what is wired in, as octaves from middle C (what the Note module gives).
-  MODULES.pitch = { name: 'Pitch detector', group: 'Data', inputs: [['in', 'in']], outputs: ['pitch', 'gate'],
-    params: [k('glide', 'Glide', 0, 500, 5, ms), k('floor', 'Quietest', -60, -12, -40, show(' dB', 0))],
+  // With Look ahead the sound comes out of "sound" that much late, and the pitch and gate with it: what
+  // has been heard by then is written back to where the note began, so that they change as the note
+  // starts there, not once it has been recognised.
+  MODULES.pitch = { name: 'Pitch detector', group: 'Data', inputs: [['in', 'in']], outputs: ['pitch', 'gate', 'sound'],
+    params: [k('glide', 'Glide', 0, 500, 5, ms), k('floor', 'Quietest', -60, -12, -40, show(' dB', 0)), k('look', 'Look ahead', 0, 250, 0, ms)],
     make(x, s) {
       const SIZE = 1024, HALF_SIZE = 512;
       s.ring = s.ring || new Float32Array(SIZE); s.at = s.at || 0; s.sum = 0; s.n = 0; s.since = 0;
       s.want = s.want || 0; s.v = s.v || 0; s.gate = s.gate || 0;
+      // What has been heard, what was made of it, and where the last attack was.
+      const size = Math.ceil(0.26 * x.sr) + 2;
+      if (!s.past || s.past.length !== size) { s.past = new Float32Array(size); s.pitches = new Float32Array(size); s.gates = new Uint8Array(size); s.t = 0; s.onset = 0; s.fast = 0; s.slow = 0; s.cand = null; s.left = null; s.armed = true; }
+      const ahead = () => Math.min(size - 2, Math.round((x.p.look / 1000) * x.sr));
+      // A note recognised: written back to the start of the note, as far as has not yet come out.
+      const settle = (pitch) => {
+        const fresh = !s.gate || Math.abs(pitch - s.want) > 0.5 / 12;
+        if (!fresh) s.left = null;
+        else if (s.gate && s.left === null) s.left = s.t; // it has begun to sound like something else
+        // (While listening ahead, a jump is believed once it has been heard twice.)
+        if (fresh && ahead() && (s.cand === null || Math.abs(pitch - s.cand) > 0.5 / 12)) { s.cand = pitch; return; }
+        s.cand = null;
+        s.want = pitch;
+        s.gate = 1;
+        if (!fresh) return;
+        // From the attack, if this is the note it began (or a second thought about it); else from
+        // where the old pitch was last heard.
+        const back = s.t - s.onset <= ahead() ? s.onset : (s.left ?? s.t) - Math.round(0.048 * x.sr);
+        const from = Math.max(0, s.t - ahead(), back);
+        s.left = null;
+        for (let j = from; j <= s.t; j++) { s.pitches[j % size] = pitch; s.gates[j % size] = 1; }
+      };
       const work = new Float32Array(SIZE), score = new Float64Array(HALF_SIZE + 1);
       const listen = (rate) => {
         for (let n = 0; n < SIZE; n++) work[n] = s.ring[(s.at + n) % SIZE];
         let power = 0;
         for (let n = HALF_SIZE; n < SIZE; n++) power += work[n] * work[n];
         if (10 * Math.log10(power / HALF_SIZE + 1e-12) < x.p.floor) { s.gate = 0; return; }
+        // (Listening ahead there is time to wait until there is sound all through what is compared:
+        // with half of it silence the first guess at a note is often wild.)
+        if (ahead()) {
+          let early = 0;
+          for (let n = 0; n < HALF_SIZE / 2; n++) early += work[n] * work[n];
+          if (10 * Math.log10((early * 2) / HALF_SIZE + 1e-12) < x.p.floor) return;
+        }
         // YIN: the shortest delay at which the sound matches itself.
         let running = 0, best = 0;
         for (let lag = 1; lag <= HALF_SIZE; lag++) {
@@ -1238,26 +1270,38 @@
           score[lag] = (d * lag) / (running || 1);
           if (lag > 8 && !best && score[lag - 1] < 0.15 && score[lag] >= score[lag - 1]) { best = lag - 1; break; }
         }
-        if (!best) { s.gate = 0; return; }
+        if (!best) { if (s.gate && s.left === null) s.left = s.t; s.gate = 0; return; }
         const a = score[best - 1], b = score[best], c = score[best + 1], bend = a - 2 * b + c;
         const lag = best + (bend ? (0.5 * (a - c)) / bend : 0);
-        s.want = Math.log2(rate / lag / C4);
-        if (!s.gate) s.v = s.want; // no slide into the first note heard
-        s.gate = 1;
+        settle(Math.log2(rate / lag / C4));
       };
       return (i, out) => {
         // Listened to at about 12 kHz, every few milliseconds.
-        const every = Math.max(1, Math.round(x.sr / 12000));
-        s.sum += i(0);
+        const every = Math.max(1, Math.round(x.sr / 12000)), heard = i(0);
+        // An attack: the level leaping above where it has lately been.
+        const level = Math.abs(heard);
+        s.fast = Math.max(level, s.fast * (1 - 1 / (0.01 * x.sr)));
+        if (s.armed && s.fast > 2 * s.slow && s.fast > 10 ** (x.p.floor / 20)) { s.onset = s.t; s.armed = false; }
+        else if (!s.armed && s.fast < 1.25 * s.slow) s.armed = true;
+        s.slow += (s.fast - s.slow) / (0.03 * x.sr);
+        s.past[s.t % size] = heard;
+        s.pitches[s.t % size] = s.want;
+        s.gates[s.t % size] = s.gate;
+        s.sum += heard;
         if (++s.n >= every) {
           s.ring[s.at] = s.sum / every;
           s.at = (s.at + 1) % SIZE;
           s.sum = s.n = 0;
           if (++s.since >= 96) { s.since = 0; listen(x.sr / every); }
         }
-        s.v += (s.want - s.v) * (x.p.glide < 1 ? 1 : 1 - Math.exp(-3 / ((x.p.glide / 1000) * x.sr)));
+        const then = Math.max(0, s.t - ahead()) % size, want = s.pitches[then], gate = s.gates[then];
+        if (gate && !s.was) s.v = want; // no slide into the first note heard
+        s.was = gate;
+        s.v += (want - s.v) * (x.p.glide < 1 ? 1 : 1 - Math.exp(-3 / ((x.p.glide / 1000) * x.sr)));
         out[0] = s.v;
-        out[1] = s.gate;
+        out[1] = gate;
+        out[2] = s.t >= ahead() ? s.past[then] : 0;
+        s.t++;
       };
     } };
 
@@ -1566,8 +1610,22 @@
         depth: m.params?.[`~${key}`] ?? DEPTH, one: upward(patch, m.id, key), from: w.map(([node, output]) => base[node] + output),
       }));
       x.moving = mods.length > 0;
-      if (!mods.length) return () => tick(read, out);
+      // Automation curves turn knobs as the song goes: `env.knobs` is { "knob:module:key": value },
+      // replaced each time it moves.
+      const own = `knob:${String(m.key).split('~')[0]}:`;
+      let seen;
+      const curved = () => {
+        seen = env.knobs;
+        for (const name in seen) {
+          if (!name.startsWith(own)) continue;
+          const key = name.slice(own.length);
+          x.p[key] = seen[name];
+          for (const d of mods) if (d.key === key) d.at = seen[name];
+        }
+      };
+      if (!mods.length) return () => { if (env.knobs !== seen) curved(); tick(read, out); };
       return () => {
+        if (env.knobs !== seen) curved();
         for (const d of mods) {
           let v = 0;
           for (let j = 0; j < d.from.length; j++) v += values[d.from[j]];
@@ -1800,7 +1858,11 @@
       macro: (w) => (patch.macros || [])[w] || 0,
       time: () => (at + k / over) / c.sr,
     };
-    const fast = () => { const s = run(); low.push(s[0], s[1]); k++; };
+    const turns = Object.values(c.links || {}).filter((l) => l.key.startsWith('knob:'));
+    const fast = () => {
+      if (turns.length && k % (64 * over) === 0) env.knobs = Object.fromEntries(turns.map((l) => [l.key, dsp().linkValue(l, l.base, at + k / over, c.sr)]));
+      const s = run(); low.push(s[0], s[1]); k++;
+    };
     const start = (a) => {
       // (Each note held on the keyboard has a memory of its own: two of one pitch don't share.)
       const store = c.memory || sounding;
@@ -1810,6 +1872,7 @@
       const states = on && was.over === over ? was.states : new Map();
       const carried = on && was.over === over;
       run = compile(patch, env, states);
+      env.knobs = undefined;
       // The filter goes over too, with what was in it, so the sound has no step in it.
       low = carried ? was.low : lowerer(over);
       // A note taken over after a change, or joined a long way in, starts from where it is.
@@ -1843,6 +1906,7 @@
   // The effect: blocks of the track's sound through one copy of the patch. p: { patch, m1..m4, mix }.
   // It is HALF samples late when it runs faster than the track, and the dry sound is held to match.
   function stream(sr) {
+    let curvedNames = '';
     const states = new Map(), dry = [new Float32Array(HALF), new Float32Array(HALF)];
     let run = null, made = null, last = null, was = null, over = 4, low = null, w = 0, al = 0, ar = 0, bl = 0, br = 0, f = 0;
     let clock = 0; // samples into the song: counted, unless the player says
@@ -1859,6 +1923,11 @@
         last = p;
         env.bpm = p.bpm || 120;
         if (p.time !== undefined) clock = p.time * sr;
+        let knobs, names = '';
+        for (const name in p) if (name.startsWith('knob:')) { (knobs || (knobs = {}))[name] = p[name]; names += name; }
+        // (A curve taken away: its knob goes back to where it is set.)
+        if (names !== curvedNames) { curvedNames = names; made = was = null; }
+        env.knobs = knobs;
         if (p.patch !== was) {
           was = p.patch;
           const text = JSON.stringify(p.patch, (key, v) => (key === 'data' ? v && v.length : v));

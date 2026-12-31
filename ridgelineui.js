@@ -64,6 +64,8 @@ const RidgelineUI = (() => {
         input = el('input', { type: 'range', min: lo * scale, max: hi * scale, step, value: params[key] * scale, title: `${name} (${kind})` });
         shown = el('output', { textContent: `${input.value} ${kind}` });
         input.oninput = () => { shown.textContent = `${input.value} ${kind}`; set(key, Number(input.value) / scale); };
+        input.dataset.autoKey = key;
+        input.dataset.autoName = name;
       }
       return el('label', {}, el('span', { textContent: name }), input, shown);
     };
@@ -185,6 +187,10 @@ const RidgelineUI = (() => {
     bar.style.cssText = 'display: flex; gap: 8px; align-items: center; margin-bottom: 8px;';
     panel.replaceChildren(bar);
     screen = create(panel, fx.params, changed);
+    for (const input of panel.querySelectorAll('[data-auto-key]')) {
+      const [min, max] = R.RANGES[input.dataset.autoKey];
+      autoTarget(input.closest('label'), fx, { key: input.dataset.autoKey, label: input.dataset.autoName, min, max, step: 0 });
+    }
     const canvas = el('canvas', { className: 'wave' }), note = el('small', { textContent: 'Working out the waveform…' });
     canvas.addEventListener('wheel', (e) => {
       e.preventDefault();
