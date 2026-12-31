@@ -200,6 +200,8 @@
       p.quality = p.quality || 4;
       p.id = p.id || env.newId();
     }
+    // (A patch on its own, as the patch screen pastes one.)
+    if (env.onlyPatch) { patch(snap, 'patch'); return warnings; }
 
     function chain(fx, where) {
       list(fx, where).forEach((f, i) => {

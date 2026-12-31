@@ -49,12 +49,12 @@
   }
   const sum = (link, at, sr, voice) => {
     let v = 0;
-    for (const p of link.parts) v += p.depth * Dsp().sourceValue(p.src, at, sr, voice);
+    for (const p of link.parts) v += Dsp().partValue(p, at, sr, voice);
     return v;
   };
   // The loudness of a note: depth 1 makes it follow the modulator, -1 turns that upside down.
   const levelOf = (link, sr, voice) => eased((i) => link.parts.reduce((g, p) => {
-    const u = Dsp().sourceValue(p.src, voice.start + i, sr, voice);
+    const u = Dsp().windowed(p.from, Dsp().sourceValue(p.src, voice.start + i, sr, voice));
     return g * Math.max(0, p.depth >= 0 ? 1 + p.depth * (u - 1) : 1 + p.depth * u);
   }, 1));
   // A setting taken once for a whole note: an envelope as it is at the top of its attack and hold (or
@@ -66,7 +66,7 @@
     let add = 0;
     for (const p of link.parts) {
       const at = voice.start + (p.src.type === 'env' ? Math.min(voice.held, Math.round((p.src.a + p.src.h) * sr)) : 0);
-      add += p.depth * DSP.sourceValue(p.src, at, sr, voice);
+      add += DSP.partValue(p, at, sr, voice);
     }
     if (!add) return base;
     return DSP.back(link, Math.min(1, Math.max(0, DSP.along(link, Math.min(link.hi, Math.max(link.lo, base))) + add)));
@@ -78,7 +78,7 @@
     if (!gl && !link) return null;
     const mod = link && eased((i) => sum(link, voice.start + i, sr, voice));
     const bend = (i) => (gl ? glideAt(gl, i, sr) : 0) + (mod ? mod(i) : 0);
-    bend.low = (gl ? Math.min(0, gl.semis) : 0) + (link ? link.parts.reduce((v, p) => v + Math.min(0, p.depth), 0) : 0);
+    bend.low = (gl ? Math.min(0, gl.semis) : 0) + (link ? link.parts.reduce((v, p) => v + Math.min(0, p.offset || 0, (p.offset || 0) + p.depth), 0) : 0);
     return bend;
   }
   // Where a recording read at `step` samples a sample, bent in pitch, has got to at sample `i`.

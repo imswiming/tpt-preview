@@ -2936,13 +2936,42 @@
   const along = (l, v) => (l.log ? Math.log(v / l.lo) / Math.log(l.hi / l.lo) : (v - l.lo) / (l.hi - l.lo || 1));
   const back = (l, u) => (l.log ? l.lo * (l.hi / l.lo) ** u : l.lo + (l.hi - l.lo) * u);
 
+  // A signal stretched from the window `from`, [low, high], onto 0..1.
+  const windowed = (from, u) => (from && from[1] !== from[0] ? Math.min(1, Math.max(0, (u - from[0]) / (from[1] - from[0]))) : u);
+  // What one assignment adds: `offset` of the range, and `depth` more as its modulator rises.
+  const partValue = (p, at, sr, voice) => (p.offset || 0) + p.depth * windowed(p.from, sourceValue(p.src, at, sr, voice));
+  // A step sequencer on a setting: `values` (0..1) for `steps` steps, a note value each (`beats`) or
+  // `rateHz` steps a second, sliding between them over `glide` ms.
+  function seqAt(m, at, sr) {
+    const n = Math.max(1, Math.round(m.steps || 8)), value = (k) => (m.values && m.values[((k % n) + n) % n]) ?? 0;
+    const p = lfoCycles(m, at, sr), k = Math.floor(p);
+    if (!m.glide) return value(k);
+    const before = lfoCycles(m, at - (m.glide * sr) / 1000, sr);
+    if (Math.floor(before) === k) return value(k);
+    const t = Math.min(1, (p - k) / Math.max(1e-9, p - before));
+    return value(k - 1) + (value(k) - value(k - 1)) * t;
+  }
+  // The samples at which it sends a trigger, over the first `total` of the song: each step that has one.
+  function seqHits(m, total, sr) {
+    const n = Math.max(1, Math.round(m.steps || 8)), first = lfoCycles(m, 0, sr), per = lfoCycles(m, sr, sr) - first;
+    const out = [];
+    if (!(per > 0)) return out;
+    for (let k = Math.ceil(first - 1e-9); out.length < 100000; k++) {
+      const at = Math.round(((k - first) / per) * sr);
+      if (at >= total) break;
+      if (!m.trig || m.trig[((k % n) + n) % n]) out.push(Math.max(0, at));
+    }
+    return out;
+  }
+  // A modulator of an effect's setting, as it stands (0..1) before its window and way round.
+  const modSignal = (m, at, sr) => (m.kind === 'seq' ? seqAt(m, at, sr) : m.kind === 'env' ? envAt(m, at) : m.kind === 'hits' ? hitAt(m, at, sr) : m.kind === 'pitch' || m.kind === 'vel' ? pitchAt(m, at, sr) : lfoAt(m, at, sr));
   // A setting with its assignments: `link` is { lo, hi, log, base, parts: [{ depth, src }] }. Each
   // adds `depth` of the whole range, times what its modulator says.
   function linkValue(link, base, at, sr, voice) {
     // An automation curve drawn for the setting says where it stands; modulators add to that.
     if (link.curve) base = back(link, curveAt(link.curve, at));
     let add = 0;
-    for (const p of link.parts) add += p.depth * sourceValue(p.src, at, sr, voice);
+    for (const p of link.parts) add += partValue(p, at, sr, voice);
     if (!add) return base;
     return back(link, Math.min(1, Math.max(0, along(link, Math.min(link.hi, Math.max(link.lo, base))) + add)));
   }
@@ -2961,7 +2990,7 @@
         if (ms !== null) out[m.key] = Math.min(m.max, Math.max(m.min, ms));
         continue;
       }
-      let u = m.kind === 'env' ? envAt(m, at) : m.kind === 'hits' ? hitAt(m, at, sr) : m.kind === 'pitch' || m.kind === 'vel' ? pitchAt(m, at, sr) : lfoAt(m, at, sr);
+      let u = windowed(m.from, modSignal(m, at, sr));
       if (m.invert) u = 1 - u;
       let x = m.log && m.min > 0 && m.max > 0 ? m.min * (m.max / m.min) ** u : m.min + u * (m.max - m.min); // frequencies move by ratio
       if (m.step && m.kind !== 'hits' && m.kind !== 'pitch' && m.kind !== 'vel') x = Math.round(x / m.step) * m.step; // (a fast move in steps would buzz)
@@ -4320,7 +4349,7 @@
     return v.buffer;
   }
 
-  const api = { noteSteps, pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, REVERB_MODES, REVERB_PRESETS, REVERB_START, reverbUpgrade, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, withCurves, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, shiftTones, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
+  const api = { seqAt, seqHits, windowed, partValue, modSignal, noteSteps, pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, REVERB_MODES, REVERB_PRESETS, REVERB_START, reverbUpgrade, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, withCurves, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, shiftTones, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
   api.source = String(dspModule); // for the background worker
   if (typeof module !== 'undefined') module.exports = api;
   else root.DSP = api;

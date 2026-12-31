@@ -10,8 +10,9 @@ const ENV_DEFAULTS = { source: 'self', floorDb: -48, ceilDb: -6, attack: 10, rel
 const HIT_DEFAULTS = { source: 'self', shift: 0, attack: 1, hold: 20, release: 120 };
 const PITCH_DEFAULTS = { source: 'self', shift: 0, glide: 0, lowNote: 36, highNote: 84 };
 const VEL_DEFAULTS = { source: 'self', shift: 0, glide: 0, lowNote: 0, highNote: 1 };
-const KIND_DEFAULTS = { env: ENV_DEFAULTS, hits: HIT_DEFAULTS, pitch: PITCH_DEFAULTS, vel: VEL_DEFAULTS, lfo: { shape: 0, rateHz: 1, beats: 0, phase: 0 } };
-const KIND_NAMES = { env: 'Envelope follower', hits: 'Transient', pitch: 'Pitch', vel: 'Velocity', lfo: 'LFO' };
+const KIND_DEFAULTS = { env: ENV_DEFAULTS, hits: HIT_DEFAULTS, pitch: PITCH_DEFAULTS, vel: VEL_DEFAULTS, lfo: { shape: 0, rateHz: 1, beats: 0, phase: 0 },
+  seq: { steps: 8, values: [0, 0.58, 0.25, 0.83, 0, 1, 0.42, 0.58, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5], trig: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], beats: 0.25, rateHz: 8, phase: 0, glide: 0 } };
+const KIND_NAMES = { env: 'Envelope follower', hits: 'Transient', pitch: 'Pitch', vel: 'Velocity', lfo: 'LFO', seq: 'Step sequencer' };
 
 // The pitch over time of what a modulator listens to: the notes of an instrument, else what is heard
 // in the recording.
@@ -35,6 +36,20 @@ function pitchesOf(from) {
 const BEAT_LENGTHS = [[0, 'Free (Hz)'], [-1, 'Any fraction of a beat…'], [0.125, '1/32'], [0.1667, '1/16 triplet'], [0.25, '1/16'], [0.375, '1/16 dotted'], [0.3333, '1/8 triplet'], [0.5, '1/8'], [0.75, '1/8 dotted'],
   [0.6667, '1/4 triplet'], [1, '1/4'], [1.5, '1/4 dotted'], [1.3333, '1/2 triplet'], [2, '1/2'], [3, '1/2 dotted'], [4, '1 bar'], [6, '1.5 bars'], [8, '2 bars'], [16, '4 bars'], [32, '8 bars']];
 
+// The step sequencers on a track's effects, as things a transient modulator can take triggers from.
+function stepSources(holder) {
+  return (holder?.fx || []).flatMap((fx) => (fx.mods || []).filter((m) => m.kind === 'seq').map((m) => ({ id: `seq:${fx.id}:${m.key}`, name: `Step sequencer on ${m.label}`, m })));
+}
+
+// The lowest and highest a modulator's signal goes over the song (or its first half minute), or
+// null if it stays put: what "Auto" stretches onto the setting's range.
+function modSpan(m) {
+  const end = Math.min(state.sr * 30, Math.max(state.sr * 8, length()));
+  let lo = Infinity, hi = -Infinity;
+  for (let at = 0; at < end; at += 64) { const u = DSP.modSignal(m, at, state.sr); if (u < lo) lo = u; if (u > hi) hi = u; }
+  return hi - lo > 1e-6 ? [Number(lo.toPrecision(4)), Number(hi.toPrecision(4))] : null;
+}
+
 // The loudness of the track each follower listens to, made ahead of the render (and again when the
 // track changes), so the player and the export read the same thing.
 function feedMods() {
@@ -44,6 +59,13 @@ function feedMods() {
     ...(holder === state.masterTrack && typeof masterEq !== 'undefined' ? masterEq.bands : [])];
   // Spectral Blocks' bands have their own modulators too.
   const blockBands = (holder) => (holder.fx || []).filter((f) => f.type === 'blockfx').flatMap((f) => f.params.slots || []);
+  // (Those set to follow their signal have its window worked out once they have been fed.)
+  queueMicrotask(() => {
+    for (const holder of holders) for (const fx of [...(holder.fx || []), ...eqBands(holder), ...blockBands(holder)]) for (const m of fx.mods || []) {
+      const span = m.auto && modSpan(m);
+      if (span) m.from = span;
+    }
+  });
   for (const holder of holders) {
     for (const fx of holder.fx || []) followNotes(fx);
     for (const fx of [...(holder.fx || []), ...[...eqBands(holder), ...blockBands(holder)].map((b) => ({ mods: b.mods }))]) {
@@ -51,7 +73,9 @@ function feedMods() {
         m.bpm = bpm;
         if (m.kind === 'hits') { // the hits of the track it listens to: its notes, for an instrument
           const from = !m.source || m.source === 'self' ? holder : state.tracks.find((t) => t.id === m.source);
-          const hits = !from ? [] : from === state.masterTrack ? songHits() : hitsOf(from);
+          const sequenced = String(m.source).startsWith('seq:') ? stepSources(holder).find((x) => x.id === m.source) : null;
+          if (sequenced) sequenced.m.bpm = bpm;
+          const hits = sequenced ? DSP.seqHits(sequenced.m, total, state.sr) : !from ? [] : from === state.masterTrack ? songHits() : hitsOf(from);
           const key = hits.join();
           if (m.hitsKey !== key) { m.hits = hits.slice(); Object.defineProperty(m, 'hitsKey', { value: key, enumerable: false, writable: true, configurable: true }); }
           continue;
@@ -191,7 +215,7 @@ function addMod(owner, info, key, kind, refresh) {
     }
   }
   owner.mods = (owner.mods || []).filter((m) => m.key !== key); // one for each setting
-  owner.mods.push({ key, label, kind, on: true, min, max, step, invert: false, log: min > 0 && max / min >= 50, ...KIND_DEFAULTS[kind] });
+  owner.mods.push({ key, label, kind, on: true, min, max, step, invert: false, log: min > 0 && max / min >= 50, ...JSON.parse(JSON.stringify(KIND_DEFAULTS[kind])) });
   owner.modOpen = true;
   refresh();
 }
@@ -213,6 +237,7 @@ function modMenuFor(event, owner, info, key, refresh) {
   const item = (text, run) => make('button', { textContent: text, onclick: () => { closeModMenu(); run(); } });
   modMenuBox = make('div', { className: 'modMenu' },
     item(have && have.kind === 'lfo' ? 'LFO on this (reset)' : 'Add an LFO to this', () => addMod(owner, info, key, 'lfo', refresh)),
+    item(have && have.kind === 'seq' ? 'Step sequencer on this (reset)' : 'Add a step sequencer to this', () => addMod(owner, info, key, 'seq', refresh)),
     item(have && have.kind === 'env' ? 'Envelope follower on this (reset)' : 'Add an envelope follower to this', () => addMod(owner, info, key, 'env', refresh)),
     item(have && have.kind === 'hits' ? 'Transient modulator on this (reset)' : 'Add a transient modulator to this (ducking style)', () => addMod(owner, info, key, 'hits', refresh)),
     item(have && have.kind === 'pitch' ? 'Pitch modulator on this (reset)' : 'Add a pitch modulator to this', () => addMod(owner, info, key, 'pitch', refresh)),
@@ -253,7 +278,6 @@ function modList(fx, info, track, refresh) {
       return list;
     };
     const on = make('input', { type: 'checkbox', checked: m.on !== false, onchange() { m.on = this.checked; audioChanged(); } });
-    const invert = make('input', { type: 'checkbox', checked: !!m.invert, onchange() { m.invert = this.checked; audioChanged(); } });
     const hits = m.kind === 'hits', tuned = m.kind === 'pitch', struck = m.kind === 'vel';
     const preview = make('canvas', { className: 'modPreview', title: m.kind === 'lfo' ? 'The shape and the range it moves through; the dot is where it is now' : hits ? 'Grey: the track whose hits it follows. White marks: the hits. Yellow: what the setting does. Wheel to zoom.' : 'How loud the track is now, between Quiet and Loud' });
     if (tuned) preview.title = 'Grey: what it listens to. Yellow: the pitch, as it moves the setting. Wheel to zoom.';
@@ -265,11 +289,17 @@ function modList(fx, info, track, refresh) {
     }
     const row = make('div', { className: 'mod' },
       make('div', { className: 'modTitle' }, make('label', {}, on, `${m.label} · ${KIND_NAMES[m.kind]}`),
-        make('label', { title: 'Turns the direction upside down' }, invert, 'Invert'),
         make('button', { textContent: '✕', title: 'Remove', onclick: () => { fx.mods = fx.mods.filter((x) => x !== m); refresh(); } })),
-      dial(hits ? 'Resting' : tuned ? 'At low note' : struck ? 'At softest' : 'From', 'min', lo, hi, step, (v) => `${v}${unit}`, hits ? 'The setting between hits' : tuned ? 'The setting when the pitch is the low note or under' : 'The setting at the bottom of the modulation'),
-      dial(hits ? 'At a hit' : tuned ? 'At high note' : struck ? 'At hardest' : 'To', 'max', lo, hi, step, (v) => `${v}${unit}`, hits ? 'The setting a hit takes it to' : tuned ? 'The setting when the pitch is the high note or over' : 'The setting at the top of the modulation'), preview);
-    if (m.kind === 'lfo') {
+      modRange(m, { lo, hi, step, unit }), preview);
+    if (m.kind === 'seq') {
+      preview.style.cssText = 'height: 110px; width: 100%; grid-column: 1 / -1; touch-action: none; cursor: crosshair';
+      preview.title = 'Drag across the steps to draw them; the squares underneath are the triggers each step sends';
+      stepDrawing(preview, m);
+      row.append(dial('Steps', 'steps', 1, 16, 1, (v) => `${v}`), make('label', {}, 'Speed ', pick('beats', BEAT_LENGTHS, () => { refresh(); })),
+        ...(m.beats < 0 ? [dial('Beats', 'beatsCustom', 0.0625, 32, 0.0625, (v) => `${v} beat${v === 1 ? '' : 's'} a step`, 'Length of one step in beats at the project BPM')] : []),
+        ...(m.beats ? [] : [dial('Rate', 'rateHz', 0.1, 200, 0.1, (v) => `${v} Hz`, 'Steps a second')]),
+        dial('Glide', 'glide', 0, 500, 1, (v) => `${v} ms`, 'Slides from one step to the next; 0 jumps'));
+    } else if (m.kind === 'lfo') {
       row.append(make('label', {}, 'Shape ', pick('shape', DSP.MOD_SHAPES.map((n, i) => [i, n]))),
         make('label', {}, 'Speed ', pick('beats', BEAT_LENGTHS, () => { refresh(); })),
         ...(m.beats < 0 ? [dial('Beats', 'beatsCustom', 0.0625, 32, 0.0625, (v) => `${v} beat${v === 1 ? '' : 's'} a cycle`, 'Length of one cycle in beats at the project BPM: any fraction')] : []),
@@ -287,7 +317,7 @@ function modList(fx, info, track, refresh) {
         dial('Shift', 'shift', -200, 200, 0.5, (v) => `${v} ms`, 'Moves the changes earlier (negative) or later than the notes'),
         dial('Glide', 'glide', 0, 500, 1, (v) => `${v} ms`, 'Slides from one velocity to the next; 0 jumps'));
     } else if (hits) {
-      row.append(make('label', {}, 'Hits of ', pick('source', [['self', 'This track'], ...other.map((t) => [t.id, t.name])])),
+      row.append(make('label', {}, 'Hits of ', pick('source', [['self', 'This track'], ...other.map((t) => [t.id, t.name]), ...stepSources(track).map((x) => [x.id, x.name])])),
         dial('Shift', 'shift', -200, 200, 0.5, (v) => `${v} ms`, 'When it starts: before the hit (negative) or after it'),
         dial('Attack', 'attack', 0, 200, 0.5, (v) => `${v} ms`, 'How long it takes to get there'),
         dial('Hold', 'hold', 0, 500, 1, (v) => `${v} ms`, 'How long it stays'),
@@ -307,6 +337,69 @@ function modList(fx, info, track, refresh) {
 // level now), and on the knob it moves a blue ring for the range with a dot where it is right now.
 const modPreviews = new Map(); // canvas -> { fx, m }
 
+// The range of one modulator: the same controls as a patch cable's.
+function modRange(m, { lo, hi, step, unit }) {
+  const c = { min: lo, max: hi, log: !!m.log && lo > 0, text: (v) => `${Number(v.toPrecision(4))}${unit}` };
+  const valueAt = (t) => { const v = c.log ? lo * (hi / lo) ** t : lo + (hi - lo) * t; return step ? Number((Math.round(v / step) * step).toPrecision(8)) : v; };
+  const travelOf = (v) => Math.max(0, Math.min(1, c.log ? Math.log(Math.max(lo, v) / lo) / Math.log(hi / lo) : (v - lo) / (hi - lo || 1)));
+  const [a, b] = [travelOf(Math.min(m.min, m.max)), travelOf(Math.max(m.min, m.max))];
+  const range = { lo: a, hi: b, inv: !!m.invert !== m.min > m.max, ...(m.from ? { from: m.from } : {}), ...(m.auto ? { auto: true } : {}) };
+  const keep = () => {
+    Object.assign(m, { min: valueAt(range.lo), max: valueAt(range.hi), invert: !!range.inv });
+    if (range.from) m.from = range.from; else delete m.from;
+    if (range.auto) m.auto = true; else delete m.auto;
+    audioChanged();
+  };
+  const measured = () => { const span = modSpan(m); if (!span) status('That signal does not move, so it has no range to measure.'); return span; };
+  return make('div', { className: 'rangeRow' }, ...RangeUI.controls({ c, range, keep, measured, valueAt, travelOf }));
+}
+
+// Drawing on a sequencer's picture: the bars are the steps' values, the strip under them its triggers.
+const TRIG_STRIP = 18;
+function stepDrawing(canvas, m) {
+  const steps = () => Math.max(1, Math.round(m.steps || 8));
+  canvas.onpointerdown = (down) => {
+    down.preventDefault();
+    const box = canvas.getBoundingClientRect(), tall = box.height * (1 - TRIG_STRIP / 110);
+    const at = (e) => Math.max(0, Math.min(steps() - 1, Math.floor(((e.clientX - box.left) / box.width) * steps())));
+    if (down.clientY - box.top > tall) {
+      const k = at(down);
+      m.trig = m.trig.map((v, i) => (i === k ? (v ? 0 : 1) : v));
+      audioChanged();
+      return;
+    }
+    let last = null;
+    const draw = (e) => {
+      const k = at(e), v = Math.max(0, Math.min(1, 1 - (e.clientY - box.top) / tall));
+      const from = last || [k, v], values = m.values.slice();
+      // (A quick drag jumps over steps: those between are filled in along the way.)
+      for (let i = Math.min(k, from[0]); i <= Math.max(k, from[0]); i++) values[i] = k === from[0] ? v : from[1] + ((v - from[1]) * (i - from[0])) / (k - from[0]);
+      m.values = values;
+      last = [k, v];
+      audioChanged();
+    };
+    const up = () => { window.removeEventListener('pointermove', draw); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', draw);
+    window.addEventListener('pointerup', up);
+    draw(down);
+  };
+}
+function drawSteps(g, w, h, m, at) {
+  const n = Math.max(1, Math.round(m.steps || 8)), each = w / n, strip = (h * TRIG_STRIP) / 110, tall = h - strip;
+  const playing = ((Math.floor(DSP.lfoCycles(m, at, state.sr)) % n) + n) % n;
+  g.fillStyle = '#15171b';
+  g.fillRect(0, 0, w, h);
+  for (let i = 0; i < n; i++) {
+    const v = m.values[i] ?? 0;
+    g.fillStyle = i === playing ? '#ffe600' : '#4cc2ff';
+    g.globalAlpha = i === playing ? 0.95 : 0.6;
+    g.fillRect(i * each + 1, tall - Math.max(2, v * tall), each - 2, Math.max(2, v * tall));
+    g.globalAlpha = 1;
+    g.fillStyle = m.trig[i] ? '#ff9d2e' : '#2f343d';
+    g.fillRect(i * each + 2, tall + 3, each - 4, strip - 5);
+  }
+}
+
 function modNow(m) {
   const at = typeof position === 'function' ? position() : 0;
   return DSP.modValues([{ ...m, on: true }], at, state.sr)[m.key];
@@ -319,6 +412,7 @@ function drawModPreviews() {
     if (!canvas.clientWidth) continue;
     const { g, w, h, ratio } = fit(canvas), pad = 5 * ratio, top = pad, bottom = h - pad;
     if (m.kind === 'hits' || m.kind === 'pitch' || m.kind === 'vel') { drawHitView(g, w, h, ratio, m, track, at); continue; }
+    if (m.kind === 'seq') { drawSteps(g, w, h, m, at); continue; }
     g.fillStyle = '#15171b';
     g.fillRect(0, 0, w, h);
     g.fillStyle = '#242830';

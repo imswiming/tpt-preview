@@ -178,6 +178,9 @@
   .modAssigns { display: flex; flex-direction: column; gap: 3px; }
   .modAssign { display: grid; grid-template-columns: 1fr auto auto auto; gap: 6px; align-items: center; font-size: 12px; }
   .modAssign output { min-width: 48px; }
+  .modAssign.ranged, .mod > .rangeRow, .modAssign .rangeRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; grid-column: 1 / -1; font-size: 12px; }
+  .modAssign.ranged > span:first-child { font-weight: 600; flex-basis: 100%; }
+  .mod .rangeRow .dualRange, .modAssign .dualRange { width: 180px; }
   .modRack .modNumber input[type=range], .modRack .modAssign input[type=range] { width: auto; }
   .modRack .modOptions select { width: auto; }
   .modRack input[type=checkbox] { width: auto; }
@@ -266,9 +269,9 @@
   .knobCell.assigned input, .knobCell.assigned .knob { pointer-events: none; }
   #patchMacro { display: flex; flex-direction: column; gap: 4px; max-height: 30vh; overflow: auto; padding: 6px 12px; background: #1d2026; border-bottom: 1px solid var(--line); font-size: 12px; }
   #patchMacro[hidden] { display: none; }
-  .macroRow { display: flex; align-items: center; gap: 8px; }
-  .macroRow b { min-width: 220px; }
-  .macroRow .inputEnd { width: 70px; }
+  .macroRow { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+  .macroRow > b { min-width: 220px; }
+  .macroRow .dualRange { width: 220px; }
   #patchCables path.loose { pointer-events: none; stroke-dasharray: 5 4; }
   .patchModule { position: absolute; width: 184px; background: #2a2e36; border: 1px solid #0b0d10; border-top: 3px solid var(--hue); border-radius: 5px; font-size: 11px; z-index: 1; box-shadow: 0 3px 10px #0007; }
   .patchModule .name { display: flex; justify-content: space-between; padding: 2px 6px; font-weight: 600; color: var(--hue); cursor: move; user-select: none; touch-action: none; }
@@ -300,12 +303,12 @@
   .dualRange i { position: absolute; top: 6px; height: 4px; background: #4cc2ff; }
   .dualRange b { position: absolute; top: 1px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; border: 2px solid #4cc2ff; box-sizing: border-box; }
   #patchRange { flex-wrap: wrap; }
-  #patchRange .inputSpan { display: flex; align-items: center; gap: 5px; }
-  #patchRange .inputEnd { width: 5em; }
+  .rangeRow .inputSpan { display: flex; align-items: center; gap: 5px; }
+  .rangeRow .inputEnd { width: 5em; }
   .shiftRange { position: relative; width: 120px; height: 6px; background: #454c58; border-radius: 3px; cursor: ew-resize; touch-action: none; margin: 0 6px; }
   .shiftRange b { position: absolute; left: 50%; top: -4px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; border: 2px solid #4cc2ff; box-sizing: border-box; }
-  #patchRange output { min-width: 14em; }
-  #patchRange button.on { background: #ff9d2e; color: #14161a; }
+  .rangeRow output { min-width: 14em; }
+  .rangeRow button.on { background: #ff9d2e; color: #14161a; }
   #patchMenu { position: fixed; z-index: 80; max-width: calc(100vw - 8px); background: #232730; border: 1px solid var(--line); border-radius: 8px; padding: 4px; display: flex; flex-direction: column; box-shadow: 0 8px 24px #0008; font-size: 12px; }
   #patchMenu b { padding: 3px 6px; }
   #patchMenu .columns { display: flex; align-items: flex-start; gap: 2px; overflow-x: auto; overflow-y: hidden; }
@@ -557,6 +560,23 @@
   #rollCanvas { touch-action: none; cursor: crosshair; }
   #empty { padding: 60px 12px; }
   p.help { margin: 0; padding: 8px 12px; font-size: 12px; }
+  #patchMenu .menuFind { width: 100%; min-width: 180px; box-sizing: border-box; margin: 4px 0; }
+  #patchMenu button.first { background: #343a45; }
+  .macroPad.physics { height: auto; aspect-ratio: 1; min-width: 180px; }
+  .macroPad i.ball { display: flex; align-items: center; justify-content: center; margin: 0; transform: translate(-50%, -50%); font: 600 10px system-ui; font-style: normal; color: #14161a; border-radius: 50%; box-sizing: border-box; pointer-events: none; }
+  .jsonBox { position: fixed; z-index: 70; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(640px, 90vw); display: flex; flex-direction: column; gap: 8px; padding: 12px; background: #22262d; border: 1px solid #3a404a; border-radius: 8px; box-shadow: 0 6px 18px #0008; }
+  .jsonBox textarea { height: 40vh; background: #111318; color: inherit; border: 1px solid #3a404a; font: 11px monospace; }
+  .trigRow { display: flex; gap: 2px; margin: 2px 6px; }
+  .trigRow button { flex: 1; min-width: 0; height: 12px; padding: 0; border: 0; border-radius: 2px; background: #2f343d; cursor: pointer; }
+  .trigRow button.on { background: #ff9d2e; }
+  #patchCables path.link { stroke-width: 1.5; stroke-dasharray: 6 4; opacity: .75; pointer-events: none; }
+  #patchCables path.link.over { stroke-width: 4; opacity: 1; }
+  .assignDots { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 10px; padding: 4px 6px 6px; }
+  .assignDots span { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 9px; opacity: .85; }
+  .assignDots i { width: 12px; height: 12px; border-radius: 50%; background: #111; border: 2px solid var(--hue); cursor: crosshair; touch-action: none; }
+  .assignDots i.used { background: var(--hue); }
+  .patchModule .name button.eye { margin-left: auto; font-size: 9px; }
+  .patchModule .name button.eye.off { opacity: .5; }
 </style>
 <script src="coi.js"></script>
 <script src="zoom.js"></script>
@@ -1010,6 +1030,7 @@
 <script src="padmix.js"></script>
 <script src="padui.js"></script>
 <script src="automation.js"></script>
+<script src="rangeui.js"></script>
 <script src="modulation.js"></script>
 <script src="modrack.js"></script>
 <script src="macros.js"></script>

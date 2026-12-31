@@ -1592,13 +1592,20 @@
     const from = patch.modules.find((m) => m.id === c.from[0]);
     return from && (UPWARD.includes(from.type) || ((from.type === 'midi' || from.type === 'note') && c.from[1] > 0) || (from.type === 'shape' && c.from[1] === 0));
   });
+  // Where a knob stands for a macro at `v`.
+  function placed(c, a, v) {
+    let u = Math.max(0, Math.min(1, v));
+    // (`input`, [low, high]: the stretch of the macro's travel that covers the knob's range.)
+    if (a.input && a.input[1] !== a.input[0]) u = Math.max(0, Math.min(1, (u - a.input[0]) / (a.input[1] - a.input[0])));
+    return valueAt(c, a.lo + (a.hi - a.lo) * (a.inv ? 1 - u : u));
+  }
   // Where a knob on a macro stands (with the macro at `at`, else where it is set).
   function assigned(patch, a, at) {
     const from = patch.modules.find((x) => x.id === a.from), to = patch.modules.find((x) => x.id === a.to[0]);
     const c = from && to && knobOf(to.type, a.to[1]);
     if (!c) return undefined;
-    const v = Math.max(0, Math.min(1, at ?? from.params[a.axis] ?? 0));
-    return valueAt(c, a.lo + (a.hi - a.lo) * (a.inv ? 1 - v : v));
+    // (A second dot's place, without physics, is the pad's own.)
+    return placed(c, a, at ?? from.params[a.axis] ?? from.params[String(a.axis)[0]] ?? 0);
   }
   // The stretch of the knob a cable moves it over: as set by hand, else what its depth amounts to.
   function rangeOf(patch, id, key) {
@@ -1648,7 +1655,9 @@
     // (A muted cable is there to be seen and switched back on, and carries nothing.)
     if (patch?.cables?.some((c) => c.mute)) patch = { ...patch, cables: patch.cables.filter((c) => !c.mute) };
     // Knobs put on a macro knob or XY pad stand where it has them.
-    const assigns = patch?.assign || [];
+    // (Those on a pad with its physics running move as it does, sample by sample.)
+    const bouncing = physical(patch), riding = (patch?.assign || []).filter((a) => bouncing.has(a.from));
+    const assigns = (patch?.assign || []).filter((a) => !bouncing.has(a.from));
     if (assigns.length) {
       const whole = patch;
       patch = { ...patch, modules: patch.modules.map((m) => {
@@ -1671,6 +1680,10 @@
     if (states) states.set('~cables', values);
     const into = nodes.map((node) => node.wires.map((w) => w.map(([from, output]) => base[from] + output)));
     const feeds = nodes.map((node) => [...node.wires.flat(), ...Object.values(node.mods || {}).flat()].map(([from]) => from));
+    for (const a of riding) {
+      const pad = nodes.findIndex((node) => node.key === a.from);
+      if (pad >= 0) nodes.forEach((node, n) => { if (n !== pad && String(node.key).split('~')[0] === a.to[0]) feeds[n].push(pad); });
+    }
     // Each module after what feeds it; in a loop, one of them hears the sample before.
     const order = [], seen = new Set();
     const visit = (n) => { if (seen.has(n)) return; seen.add(n); feeds[n].forEach(visit); order.push(n); };
@@ -1698,7 +1711,20 @@
         key, c: knobOf(m.type, key), at: x.p[key] ?? knobOf(m.type, key).start,
         depth: m.params?.[`~${key}`] ?? DEPTH, one: upward(patch, m.id, key), from: w.map(([node, output]) => base[node] + output),
       }));
-      x.moving = mods.length > 0;
+      const dots = riding.filter((a) => a.to[0] === String(m.key).split('~')[0]).map((a) => {
+        const pad = nodes.findIndex((node) => node.key === a.from), c = knobOf(m.type, a.to[1]);
+        return pad < 0 || !c ? null : { a, c, key: a.to[1], at: base[pad] + MODULES.xypad.outputs.indexOf(a.axis), was: NaN };
+      }).filter((d) => d && d.at >= 0);
+      const ride = () => {
+        for (const d of dots) {
+          const v = values[d.at];
+          if (v === d.was) continue;
+          d.was = v;
+          x.p[d.key] = placed(d.c, d.a, v);
+          for (const q of mods) if (q.key === d.key) q.at = x.p[d.key];
+        }
+      };
+      x.moving = mods.length > 0 || dots.length > 0;
       // Automation curves turn knobs as the song goes: `env.knobs` is { "knob:module:key": value },
       // replaced each time it moves.
       const own = `knob:${String(m.key).split('~')[0]}:`;
@@ -1721,9 +1747,10 @@
           for (const d of mods) if (d.key === key) d.at = seen[name];
         }
       };
-      if (!mods.length) return () => { if (env.knobs !== seen) curved(); tick(read, out); };
+      if (!mods.length && !dots.length) return () => { if (env.knobs !== seen) curved(); tick(read, out); };
       return () => {
         if (env.knobs !== seen) curved();
+        ride();
         for (const d of mods) {
           let v = 0;
           for (let j = 0; j < d.from.length; j++) v += values[d.from[j]];
@@ -2249,6 +2276,29 @@
 
   // The step sequencers can run from a clock of their own instead of one cabled in: a note value at
   // the song's tempo, or so many steps a second.
+  // The value sequencers send a trigger of their own at each step that has it switched on, and their
+  // steps can be spread over any range.
+  const TRIG_MS = 5;
+  for (const type of ['seq', 'pitchseq']) {
+    const def = MODULES[type], make = def.make, at = def.outputs.length;
+    def.outputs = [...def.outputs, 'trig'];
+    def.params = [...def.params, ...(type === 'seq' ? [k('from', 'Lowest', -10, 10, 0), k('to', 'Highest', -10, 10, 1)] : [k('range', 'Range', 1, 48, 12, show(' st'))]),
+      ...Array.from({ length: 16 }, (_, n) => list(`t${n + 1}`, `Trigger ${n + 1}`, ['–', '●'], 1))];
+    def.make = (x, state) => {
+      const tick = make(x, state);
+      let was = state.n, left = 0;
+      return (i, out) => {
+        tick(i, out);
+        const p = x.p;
+        if (type === 'seq') out[0] = p.from + out[0] * (p.to - p.from);
+        else if (p.range !== 12) out[0] = Math.round((out[0] * 12 * p.range) / 12) / 12;
+        if (state.n !== was) { was = state.n; left = p[`t${state.n + 1}`] ? Math.ceil((TRIG_MS / 1000) * x.sr) : 0; }
+        out[at] = left > 0 ? 1 : 0;
+        if (left > 0) left--;
+      };
+    };
+  }
+
   const SIXTEENTH = BEATS.findIndex((b) => b[0] === '1/16');
   for (const type of ['seq', 'pitchseq', 'triggers']) {
     const def = MODULES[type], make = def.make;
@@ -2274,7 +2324,110 @@
   // put on them (patch.assign: { from: module, axis, to: [module, knob], lo, hi, inv }, lo and hi
   // being places on the knob's travel).
   MODULES.macroknob = { name: 'Macro knob', group: 'In / out', inputs: [], outputs: [], params: [k('value', 'Value', 0, 1, 0)], make: () => () => {} };
-  MODULES.xypad = { name: 'XY pad', group: 'In / out', inputs: [], outputs: [], params: [k('x', 'X', 0, 1, 0), k('y', 'Y', 0, 1, 0)], make: () => () => {} };
+  // The XY pad, and its physics: up to four dots in the box that fall, bounce off the walls and each
+  // other, and are pushed by whatever is cabled in. It is worked out in the sound engine every
+  // PAD_BLOCK samples (straight lines between), from the start of the note, so knobs on the dots move
+  // exactly as they are heard; the pad on screen runs the same working.
+  const PAD_DOTS = 4, PAD_BLOCK = 32;
+  function padWorld(seed = 1) {
+    let n = (seed * 2654435761) >>> 0 || 1;
+    const random = () => { n ^= n << 13; n >>>= 0; n ^= n >>> 17; n ^= n << 5; n >>>= 0; return n / 4294967296; };
+    return { balls: [], level: 0, random, x: null, y: null };
+  }
+  const radius = (p, i) => Math.max(0.01, Math.min(0.3, p.size * ((p.sizes && p.sizes[i]) || 1)));
+  // A dot's place as the knobs on it see it: 0..1 over all it can reach.
+  const reachOf = (v, r) => Math.max(0, Math.min(1, (v - r) / (1 - 2 * r)));
+  function padStep(world, p, dt, kick = 0, pushX = 0, pushY = 0) {
+    const count = Math.max(1, Math.min(PAD_DOTS, Math.round(p.dots))), balls = world.balls, { random } = world;
+    while (balls.length < count) {
+      const i = balls.length, r = radius(p, i), a = random() * 2 * Math.PI;
+      const x = i ? 0.15 + 0.7 * random() : r + p.x * (1 - 2 * r), y = i ? 0.15 + 0.7 * random() : r + p.y * (1 - 2 * r);
+      balls.push({ x, y, vx: Math.cos(a) * p.speed, vy: Math.sin(a) * p.speed, home: [x, y], turn: random() * 2 * Math.PI });
+    }
+    balls.length = count;
+    // (Turning the X or Y knob puts the first dot there.)
+    if (world.x !== null && (world.x !== p.x || world.y !== p.y)) {
+      const r = radius(p, 0);
+      Object.assign(balls[0], { x: r + p.x * (1 - 2 * r), y: r + p.y * (1 - 2 * r) });
+      balls[0].home = [balls[0].x, balls[0].y];
+    }
+    world.x = p.x;
+    world.y = p.y;
+    // The kick input: how loud it is pushes the dots up, and each rise in it throws them.
+    const was = world.level;
+    world.level = Math.max(Math.min(4, kick), was * Math.exp(-dt / 0.08));
+    const rise = Math.max(0, world.level - was);
+    const gx = Math.sin((p.tilt * Math.PI) / 180), gy = -Math.cos((p.tilt * Math.PI) / 180);
+    const drag = Math.exp(-p.damping * dt), lift = p.push * world.level;
+    for (let i = 0; i < count; i++) {
+      const b = balls[i];
+      b.vx += (gx * p.gravity - gx * lift + p.push * pushX + p.pull * (b.home[0] - b.x)) * dt + rise * p.push * 0.4 * Math.cos(b.turn);
+      b.vy += (gy * p.gravity - gy * lift + p.push * pushY + p.pull * (b.home[1] - b.y)) * dt + rise * p.push * 0.4 * Math.sin(b.turn);
+      b.vx *= drag;
+      b.vy *= drag;
+      const fast = Math.hypot(b.vx, b.vy);
+      if (fast > 12) { b.vx *= 12 / fast; b.vy *= 12 / fast; }
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      if (p.hold && p.hold[0] === i) { // held by the pointer, and thrown when let go
+        b.vx = Math.max(-6, Math.min(6, (p.hold[1] - b.x) * 20));
+        b.vy = Math.max(-6, Math.min(6, (p.hold[2] - b.y) * 20));
+        b.x = p.hold[1];
+        b.y = p.hold[2];
+      }
+    }
+    const walls = (b, r) => {
+      if (b.x < r) { b.x = r; b.vx = Math.abs(b.vx) * p.bounce; }
+      if (b.x > 1 - r) { b.x = 1 - r; b.vx = -Math.abs(b.vx) * p.bounce; }
+      if (b.y < r) { b.y = r; b.vy = Math.abs(b.vy) * p.bounce; }
+      if (b.y > 1 - r) { b.y = 1 - r; b.vy = -Math.abs(b.vy) * p.bounce; }
+    };
+    for (let i = 0; i < count; i++) {
+      for (let j = i + 1; j < count && p.collide !== 0; j++) {
+        const a = balls[i], b = balls[j], ra = radius(p, i), rb = radius(p, j);
+        let dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy);
+        if (d >= ra + rb) continue;
+        if (d < 1e-9) { dx = 1; dy = 0; d = 1e-9; }
+        const nx = dx / (dx || dy ? Math.hypot(dx, dy) : 1), ny = dy / (dx || dy ? Math.hypot(dx, dy) : 1);
+        const ma = ra * ra, mb = rb * rb, over = ra + rb - d, closing = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+        a.x -= (nx * over * mb) / (ma + mb); a.y -= (ny * over * mb) / (ma + mb);
+        b.x += (nx * over * ma) / (ma + mb); b.y += (ny * over * ma) / (ma + mb);
+        if (closing >= 0) continue;
+        const hit = (-(1 + p.bounce) * closing) / (1 / ma + 1 / mb);
+        a.vx -= (hit / ma) * nx; a.vy -= (hit / ma) * ny;
+        b.vx += (hit / mb) * nx; b.vy += (hit / mb) * ny;
+      }
+    }
+    balls.forEach((b, i) => walls(b, radius(p, i)));
+  }
+  MODULES.xypad = { name: 'XY pad', group: 'In / out', quiet: true,
+    inputs: [['kick', 'kick'], ['pushx', 'push X'], ['pushy', 'push Y']],
+    // (Not shown as sockets: the dots' places, for the knobs on them and the screen.)
+    outputs: ['x', 'y', 'x2', 'y2', 'x3', 'y3', 'x4', 'y4'],
+    params: [k('x', 'X', 0, 1, 0), k('y', 'Y', 0, 1, 0), list('physics', 'Physics', ['Off', 'On']), k('dots', 'Dots', 1, PAD_DOTS, 3, (v) => `${Math.round(v)}`), k('size', 'Dot size', 0.02, 0.2, 0.07),
+      k('gravity', 'Gravity', -5, 5, 1), k('tilt', 'Gravity angle', -180, 180, 0, (v) => `${Math.round(v)}°`), k('bounce', 'Elasticity', 0, 1, 0.9), k('damping', 'Damping', 0, 5, 0.2),
+      k('pull', 'Spring home', 0, 40, 0), k('push', 'Input force', 0, 20, 4), k('speed', 'Start speed', 0, 4, 0.8), list('collide', 'Collisions', ['Off', 'On'], 1)],
+    make: (x, state) => {
+      const world = state.pad || (state.pad = padWorld(x.seed)), from = new Float64Array(8), to = new Float64Array(8);
+      let n = 0, peak = 0;
+      const places = (p, into) => { for (let i = 0; i < PAD_DOTS; i++) { const b = world.balls[i] || world.balls[0], r = radius(p, world.balls[i] ? i : 0); into[2 * i] = reachOf(b.x, r); into[2 * i + 1] = reachOf(b.y, r); } };
+      return (i, out) => {
+        const p = x.p;
+        if (!p.physics) { for (let d = 0; d < 8; d++) out[d] = d % 2 ? p.y : p.x; return; }
+        peak = Math.max(peak, Math.abs(i(0)));
+        if (n === 0) {
+          if (!world.balls.length) { padStep(world, p, 0); places(p, to); }
+          from.set(to);
+          padStep(world, p, PAD_BLOCK / x.sr, peak, i(1), i(2));
+          places(p, to);
+          peak = 0;
+        }
+        const t = (n + 1) / PAD_BLOCK;
+        for (let d = 0; d < 8; d++) out[d] = from[d] + (to[d] - from[d]) * t;
+        n = (n + 1) % PAD_BLOCK;
+      };
+    } };
+  const physical = (patch) => new Set((patch?.modules || []).filter((m) => m.type === 'xypad' && m.params.physics).map((m) => m.id));
 
   // Whole octaves up or down, beside the semitones. (The wavetable has had its own all along.)
   for (const type of ['osc', 'swarm', 'union', 'sampler']) {
@@ -2383,7 +2536,7 @@
   MODULES.pitchunit = { name: 'Pitch unit', group: 'Data', hidden: true, inputs: [['in', 'pitch']], outputs: ['out'], params: [],
     make: (x) => (i, out) => { out[0] = UNITS[x.p.as](i(0)); } };
 
-  const api = { slicesOf, feedbackProbe, assigned, inputSpan, reach, upward, wavetableFrom, wavetableView, WARPS, SPREADS, TABLE_NAMES, rangeOf, travelOf, valueAt, filterStream, filterResponse, BARE, keyed, wireKeys, stepAt, preview, sampleOf, withMidi, DEPTH, turned, knobOf, EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, TIMES, loopNotes, ringing, defaults, compile, voice, stream, stereo, tail };
+  const api = { padWorld, padStep, radius, reachOf, placed, PAD_DOTS, slicesOf, feedbackProbe, assigned, inputSpan, reach, upward, wavetableFrom, wavetableView, WARPS, SPREADS, TABLE_NAMES, rangeOf, travelOf, valueAt, filterStream, filterResponse, BARE, keyed, wireKeys, stepAt, preview, sampleOf, withMidi, DEPTH, turned, knobOf, EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, TIMES, loopNotes, ringing, defaults, compile, voice, stream, stereo, tail };
   api.source = String(modularModule); // for the audio thread and the workers
   if (typeof module !== 'undefined') module.exports = api;
   else root.Modular = api;

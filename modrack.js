@@ -159,11 +159,18 @@ const ModRack = (() => {
   }
 
   // The compiled assignments to one destination, one entry for each setting.
+  // The lowest and highest a modulator goes (over half a minute), or null if it stays put.
+  function spanOf(src) {
+    let lo = Infinity, hi = -Infinity;
+    for (let at = 0; at < state.sr * 30; at += 64) { const u = DSP.sourceValue(src, at, state.sr); if (u < lo) lo = u; if (u > hi) hi = u; }
+    return hi - lo > 1e-6 ? [Number(lo.toPrecision(4)), Number(hi.toPrecision(4))] : null;
+  }
+
   function compiled(holder, wanted, targets, blocked, byNote = false) {
     const out = new Map();
     for (const link of wanted) {
       const m = list(holder).find((x) => x.id === link.mod), target = targets.find((t) => t.key === link.key);
-      if (!m || m.on === false || !target || !link.depth || blocked.has(link)) continue;
+      if (!m || m.on === false || !target || (!link.depth && !link.offset) || blocked.has(link)) continue;
       let entry = out.get(link.key);
       if (!entry) {
         const base = target.base();
@@ -175,10 +182,12 @@ const ModRack = (() => {
       if (byNote && src.trig) src = { ...src, trig: [] };
       // (The granular instrument's own effects are not a note's, so they go by the written notes.)
       if (byNote && src.own && holder.instrument !== 'Granular') src = { ...src, steps: [] };
-      entry.parts.push({ depth: link.depth, src });
+      if (link.auto) link.from = spanOf(compileSource(holder, m)) || link.from;
+      entry.parts.push({ depth: link.depth, src, ...(link.offset ? { offset: link.offset } : null), ...(link.from ? { from: link.from } : null) });
       // How far it can reach, for what has to allow for the extremes (echo tails, hit shifts).
       const at = DSP.along(entry, Math.min(entry.hi, Math.max(entry.lo, entry.base)));
-      const up = entry.parts.reduce((v, p) => v + Math.max(0, p.depth), 0), down = entry.parts.reduce((v, p) => v + Math.min(0, p.depth), 0);
+      const ends = entry.parts.map((p) => [p.offset || 0, (p.offset || 0) + p.depth]);
+      const up = ends.reduce((v, e) => v + Math.max(0, ...e), 0), down = ends.reduce((v, e) => v + Math.min(0, ...e), 0);
       entry.min = DSP.back(entry, Math.max(0, at + down));
       entry.max = DSP.back(entry, Math.min(1, at + up));
     }
@@ -346,6 +355,7 @@ const ModRack = (() => {
       const m = list(holder).find((x) => x.id === link.mod);
       if (m) items.push(item(`Remove ${nameOf(holder, m)}`, () => unassign(holder, link)));
     }
+    if (older && spec.fx && Engine.FX[spec.fx.type]?.stream) items.push(item('Step sequencer on this', () => addMod(spec.fx, effectInfo(spec.fx), key, 'seq', chainChanged)));
     if (older && spec.fx && Engine.FX[spec.fx.type]?.stream) items.push(item('Transient modulator on this (ducking style)', () => addMod(spec.fx, effectInfo(spec.fx), key, 'hits', chainChanged)));
     if (older && spec.fx && Engine.FX[spec.fx.type]?.stream) items.push(item('Pitch modulator on this (notes or heard pitch)', () => addMod(spec.fx, effectInfo(spec.fx), key, 'pitch', chainChanged)));
     if (older) items.push(item('This effect’s own LFO or follower (from and to)…', older));
@@ -787,20 +797,53 @@ const ModRack = (() => {
     return { label: fx ? `${Engine.FX[fx.type].name}: ${t ? t.label : link.key}` : 'a removed effect', target: t };
   };
 
+  // How one assignment moves its setting: the same controls as a patch cable's. The range is kept
+  // as a distance from where the knob is (`offset`, then `depth` more), so it goes along with it.
+  function rangeFor(holder, m, link, target) {
+    const pitch = link.key === 'pitch', scale = pitch ? 96 : 1;
+    const c = pitch ? { min: -48, max: 48, log: false, text: (v) => `${Number(v.toFixed(1))} st` }
+      : target ? { min: target.lo, max: target.hi, log: !!target.log, text: (v) => `${Number(v.toPrecision(4))}${target.unit || ''}` }
+        : { min: 0, max: 1, log: false, text: (v) => String(v) };
+    const clip = (t) => Math.max(0, Math.min(1, t));
+    const base = pitch ? 0.5 : target ? clip(DSP.along(target, target.base())) : 0;
+    const a = base + (link.offset || 0) / scale, b = a + link.depth / scale;
+    const range = { lo: clip(Math.min(a, b)), hi: clip(Math.max(a, b)), inv: link.depth < 0, ...(link.from ? { from: link.from } : {}), ...(link.auto ? { auto: true } : {}) };
+    let turned = range.inv;
+    const keep = () => {
+      if (target || pitch) {
+        link.offset = ((range.inv ? range.hi : range.lo) - base) * scale;
+        link.depth = (range.inv ? range.lo - range.hi : range.hi - range.lo) * scale;
+      } else if (turned !== range.inv) link.depth = -link.depth;
+      turned = range.inv;
+      if (range.from) link.from = range.from; else delete link.from;
+      if (range.auto) link.auto = true; else delete link.auto;
+      changed(holder, false);
+    };
+    const measured = () => { const span = spanOf(compileSource(holder, m)); if (!span) status('That signal does not move, so it has no range to measure.'); return span; };
+    return RangeUI.controls({ c, range, keep, measured, knob: !!target || pitch });
+  }
+  function rangeAssign(holder, m, link, target, label) {
+    return make('div', { className: 'modAssign ranged rangeRow' }, make('span', { textContent: label }), ...rangeFor(holder, m, link, target),
+      make('button', { textContent: '✕', title: `Remove from ${label}`, onclick: () => unassign(holder, link) }));
+  }
+
   // The assignments of one modulator, each with its depth.
   function assignments(holder, m) {
     const mine = links(holder).filter((l) => l.mod === m.id);
     const blocked = wiring().blocked;
     return make('div', { className: 'modAssigns' }, ...mine.map((link) => {
-      const { label } = describe(holder, link);
+      const { label, target } = describe(holder, link);
       const pitch = link.key === 'pitch';
+      if (target && link.key !== 'level') return rangeAssign(holder, m, link, target, label + (blocked.has(link) ? ' (off: would loop)' : ''));
       const input = make('input', { type: 'range', min: pitch ? -48 : -1, max: pitch ? 48 : 1, step: pitch ? 0.5 : 0.01, value: link.depth });
       const show = (v) => (pitch ? `${v > 0 ? '+' : ''}${v} st` : `${v > 0 ? '+' : ''}${Math.round(v * 100)}%`);
       const out = make('output', { textContent: show(link.depth) });
       input.oninput = () => { link.depth = Number(input.value); out.textContent = show(link.depth); changed(holder, false); };
       input.onchange = () => changed(holder, true);
+      // (Loudness has no travel of its own: its depth, and the signal's window.)
+      const extra = link.key === 'level' ? make('div', { className: 'rangeRow' }, ...rangeFor(holder, m, link, null)) : '';
       return make('div', { className: 'modAssign' }, make('span', { textContent: label + (blocked.has(link) ? ' (off: would loop)' : '') }), input, out,
-        make('button', { textContent: '✕', title: `Remove from ${label}`, onclick: () => unassign(holder, link) }));
+        extra, make('button', { textContent: '✕', title: `Remove from ${label}`, onclick: () => unassign(holder, link) }));
     }));
   }
 
@@ -882,13 +925,13 @@ const ModRack = (() => {
     const from = input.knobAngle(Number(input.value));
     const at = DSP.along(spec, (spec.fromInput || Number)(Number(input.value)));
     const angle = (add) => input.knobAngle((spec.toInput || Number)(DSP.back(spec, Math.max(0, Math.min(1, at + add)))));
-    const depth = mine.reduce((v, l) => v + l.depth, 0);
-    const to = angle(depth);
-    const [a, b] = [Math.min(from, to), Math.max(from, to)], p = polar(a, 14), q = polar(b, 14);
+    const depth = mine.reduce((v, l) => v + l.depth, 0), offset = mine.reduce((v, l) => v + (l.offset || 0), 0);
+    const to = angle(offset + depth), start = offset ? angle(offset) : from;
+    const [a, b] = [Math.min(start, to), Math.max(start, to)], p = polar(a, 14), q = polar(b, 14);
     range.setAttribute('d', b - a < 0.5 ? '' : `M ${p[0]} ${p[1]} A 14 14 0 ${b - a > 180 ? 1 : 0} 1 ${q[0]} ${q[1]}`);
     const m = list(spec.holder).find((x) => x.id === mine[0].mod);
     const u = m ? DSP.sourceValue(compileSource(spec.holder, m), position(), state.sr) : 0;
-    const now = polar(angle(depth * u), 14);
+    const now = polar(angle(offset + depth * DSP.windowed(mine[0].from, u)), 14);
     dot.setAttribute('cx', now[0]);
     dot.setAttribute('cy', now[1]);
   }
