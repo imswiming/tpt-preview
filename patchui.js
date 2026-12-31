@@ -30,7 +30,10 @@ const PatchUI = (() => {
     panel.append(make('div', { className: 'strip' }), make('div', { id: 'patchScroll' }, world));
     document.body.append(panel);
     world.addEventListener('pointerdown', (e) => { if (e.target === world) { picked = null; marks(); } });
-    window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !panel.hidden) { panel.hidden = true; showChain(); } });
+    // (The layer of cables covers the world, so a click on empty space may land on it.)
+    world.addEventListener('contextmenu', (e) => { if (e.target === world || e.target === cables) offer(e); });
+    window.addEventListener('pointerdown', (e) => { if (menu && !menu.contains(e.target)) shut(); }, true);
+    window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !panel.hidden) { if (menu) return shut(); panel.hidden = true; showChain(); } });
   }
 
   function strip() {
@@ -55,8 +58,8 @@ const PatchUI = (() => {
     }
     add.onchange = () => {
       if (!add.value) return;
-      const at = panel.querySelector('#patchScroll');
-      edit((p) => p.modules.push({ id: `m${Date.now().toString(36)}${p.modules.length}`, type: add.value, x: at.scrollLeft + 40 + (p.modules.length % 5) * 24, y: at.scrollTop + 40 + (p.modules.length % 5) * 24, params: defaults(add.value) }), true);
+      const at = panel.querySelector('#patchScroll'), step = (open.patch().modules.length % 5) * 24;
+      insert(add.value, at.scrollLeft + 40 + step, at.scrollTop + 40 + step);
     };
     const quality = make('select', { title: 'How many times faster than the track the patch runs. Higher keeps fast modulation clean; lower uses less CPU.' });
     for (const n of [1, 2, 4]) quality.add(new Option(`${n}× quality`, n));
@@ -85,8 +88,44 @@ const PatchUI = (() => {
     }
     parts.push(make('button', { textContent: source ? 'Stop' : 'Play', onclick: () => { if (source) stop(); else play(); strip(); } }),
       make('button', { textContent: 'Close', onclick: () => { panel.hidden = true; showChain(); } }),
-      make('small', { textContent: 'Drag from one port to another (or click both) to wire them. Click a cable to remove it. Several cables into one input add up.' }));
+      make('small', { textContent: 'Drag from one port to another (or click both) to wire them; drop a cable on a knob to have it turn that knob. Right-click empty space or a cable to add a module there. Click a cable to remove it. Several cables into one input add up.' }));
     bar.replaceChildren(...parts);
+  }
+
+  // Puts a new module at x, y; with `cable` (its number), in the middle of that cable.
+  function insert(type, x, y, cable) {
+    const module = { id: `m${Date.now().toString(36)}${open.patch().modules.length}`, type, x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)), params: defaults(type) };
+    edit((p) => {
+      if (type === 'midi' && open.kind === 'synth') Object.assign(p, Modular.withMidi(p, module));
+      else p.modules.push(module);
+      const c = cable === undefined ? null : p.cables[cable];
+      if (!c) return;
+      // In by the input that answers to the one the cable went to, else the main one.
+      const names = MODULES[type].inputs.map((i) => i[0]), end = p.modules.find((m) => m.id === c.to[0]);
+      const wanted = typeof c.to[1] === 'string' ? null : MODULES[end.type].inputs[c.to[1]][0];
+      const into = [wanted, 'in', 'left', 'phase'].map((k) => names.indexOf(k)).find((i) => i >= 0) ?? 0;
+      p.cables.splice(cable, 1, { from: c.from, to: [module.id, into] }, { from: [module.id, 0], to: c.to });
+    }, true);
+  }
+
+  let menu = null;
+  const shut = () => { if (menu) menu.remove(); menu = null; };
+  function offer(event, cable) {
+    event.preventDefault();
+    event.stopPropagation();
+    shut();
+    const box = world.getBoundingClientRect(), x = event.clientX - box.left, y = event.clientY - box.top;
+    menu = make('div', { id: 'patchMenu' }, make('b', { textContent: cable === undefined ? 'Add here' : 'Insert into this cable' }));
+    for (const group of Object.keys(HUES)) {
+      const list = Object.entries(MODULES).filter(([type, def]) => def.group === group && (open.kind === 'effect' ? type !== 'midi' : type !== 'audioin')
+        && (cable === undefined || (def.inputs.length && def.outputs.length)));
+      if (!list.length) continue;
+      menu.append(make('small', { textContent: group }), ...list.map(([type, def]) => make('button', { textContent: def.name, onclick: () => { shut(); insert(type, x, y, cable); } })));
+    }
+    panel.append(menu);
+    // Kept on the screen.
+    menu.style.left = `${Math.max(4, Math.min(event.clientX, innerWidth - menu.offsetWidth - 4))}px`;
+    menu.style.top = `${Math.max(4, Math.min(event.clientY, innerHeight - menu.offsetHeight - 4))}px`;
   }
 
   function marks() {
@@ -96,9 +135,10 @@ const PatchUI = (() => {
   function join(a, b) {
     if (a.out === b.out) return;
     const [from, to] = a.out ? [a, b] : [b, a];
+    const onKnob = typeof to.i === 'string'; // its socket has to be drawn
     edit((p) => {
       if (!p.cables.some((c) => c.from[0] === from.id && c.from[1] === from.i && c.to[0] === to.id && c.to[1] === to.i)) p.cables.push({ from: [from.id, from.i], to: [to.id, to.i] });
-    });
+    }, onKnob);
   }
 
   function port(id, out, i, label) {
@@ -121,10 +161,16 @@ const PatchUI = (() => {
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
         line.remove();
-        const over = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.port');
-        if (over && over !== el) {
+        const under = document.elementFromPoint(ev.clientX, ev.clientY), over = under?.closest('.port');
+        const onKnob = out && under?.closest('[data-knob]');
+        if (!over && onKnob) {
+          const [oid, key] = onKnob.dataset.knob.split(':');
+          join(me, { id: oid, out: false, i: key });
+          picked = null;
+          marks();
+        } else if (over && over !== el) {
           const [oid, way, n] = over.dataset.port.split(':');
-          join(me, { id: oid, out: way === 'o', i: Number(n) });
+          join(me, { id: oid, out: way === 'o', i: Number.isNaN(Number(n)) ? n : Number(n) });
           picked = null;
           marks();
         }
@@ -152,7 +198,8 @@ const PatchUI = (() => {
       if (!a || !b) return;
       const type = patch.modules.find((m) => m.id === c.from[0]).type;
       const path = svg('path', { d: curve(centre(a), centre(b)), stroke: hue(type) });
-      path.onclick = () => edit((p) => p.cables.splice(n, 1));
+      path.onclick = () => edit((p) => { p.cables.splice(n, 1); }, typeof c.to[1] === 'string');
+      path.oncontextmenu = (e) => offer(e, n);
       cables.append(path);
     });
     // A loop that can't go round as often as asked says so.
@@ -163,6 +210,15 @@ const PatchUI = (() => {
   function control(m, c) {
     const value = m.params[c.key] === undefined ? c.start : m.params[c.key];
     const set = (v) => edit((p) => { p.modules.find((x) => x.id === m.id).params[c.key] = v; });
+    // A short list is a row of buttons; a long one stays a menu.
+    if (c.names && !c.tracks && !c.targets && c.names.length <= 12) {
+      const row = make('div', { className: 'choices' }, ...c.names.map((name, n) => make('button', { textContent: name, className: n === Number(value) ? 'on' : '', onclick: () => {
+        for (const [i, b] of [...row.children].entries()) b.className = i === n ? 'on' : '';
+        set(n);
+        row.dispatchEvent(new Event('change', { bubbles: true })); // the pictures follow
+      } })));
+      return make('div', { className: 'chooser' }, make('span', { textContent: c.label }), row);
+    }
     if (c.names) {
       const pickOne = make('select');
       if (c.tracks) {
@@ -189,7 +245,67 @@ const PatchUI = (() => {
       output.textContent = c.text(v);
       set(v);
     };
-    return make('label', {}, c.label, input, output);
+    const knob = make('label', {}, c.label, input, output);
+    if (!Modular.knobOf(m.type, c.key) || m.type === 'loop') return knob;
+    const cell = make('div', { className: 'knobCell' }, knob);
+    cell.dataset.knob = `${m.id}:${c.key}`;
+    // A cable on this knob shows as a socket on it, with how far the cable turns it (less than 0: the other way).
+    if (open.patch().cables.some((x) => x.to[0] === m.id && x.to[1] === c.key)) {
+      const depth = m.params[`~${c.key}`] ?? Modular.DEPTH;
+      const slider = make('input', { type: 'range', min: -1, max: 1, step: 0.005, value: depth });
+      const shown = make('output', { textContent: `${Math.round(depth * 100)}%` });
+      slider.oninput = () => {
+        const v = Number(slider.value);
+        shown.textContent = `${Math.round(v * 100)}%`;
+        edit((p) => { p.modules.find((x) => x.id === m.id).params[`~${c.key}`] = v; });
+      };
+      cell.classList.add('wired');
+      cell.prepend(port(m.id, false, c.key, ''));
+      cell.append(make('label', { className: 'depth', title: 'How far the cable turns this knob' }, 'Depth', slider, shown));
+    }
+    return cell;
+  }
+
+  // A picture of what a module does: the wave it makes, the envelope's shape, the recording it plays.
+  const PICTURED = ['osc', 'swarm', 'union', 'wavetable', 'reader', 'bend', 'shaper', 'lfo', 'adsr', 'ad', 'sampler'];
+  function picture(m) {
+    const canvas = make('canvas', { width: 360, height: 100, className: 'modPicture' });
+    canvas.paint = () => {
+      const patch = open.patch(), now = patch.modules.find((x) => x.id === m.id);
+      if (!now) return;
+      const g = canvas.getContext('2d'), w = canvas.width, h = canvas.height;
+      g.clearRect(0, 0, w, h);
+      g.fillStyle = g.strokeStyle = hue(m.type);
+      g.lineWidth = 2;
+      if (m.type === 'sampler') {
+        const { data, name } = Modular.sampleOf(patch), each = data.length / w;
+        for (let x = 0; x < w; x++) {
+          let lo = 0, hi = 0;
+          for (let i = Math.floor(x * each); i < Math.floor((x + 1) * each); i++) { lo = Math.min(lo, data[i]); hi = Math.max(hi, data[i]); }
+          g.fillRect(x, h / 2 - hi * (h / 2 - 2), 1, Math.max(1, (hi - lo) * (h / 2 - 2)));
+        }
+        g.fillStyle = '#ffe600';
+        g.fillRect(Math.round((now.params.start || 0) * w), 0, 2, h);
+        canvas.title = `${name || 'The built-in sound'}: the yellow line is where it starts`;
+        return;
+      }
+      const made = Modular.preview(patch, m.id, w);
+      if (!made) return;
+      const envelope = m.type === 'adsr' || m.type === 'ad';
+      let most = 1e-6;
+      for (const v of made.data) most = Math.max(most, Math.abs(v));
+      // An envelope stands on the floor; a wave sits about the middle, filling the height.
+      const at = (v) => (envelope ? h - 3 - v * (h - 6) : h / 2 - (v / Math.max(most, 0.5)) * (h / 2 - 3));
+      g.globalAlpha = 0.25;
+      g.fillRect(0, envelope ? h - 3 : h / 2, w, 1);
+      if (envelope && made.off < w) g.fillRect(made.off, 0, 1, h); // the key is let go here
+      g.globalAlpha = 1;
+      g.beginPath();
+      made.data.forEach((v, x) => (x ? g.lineTo(x, at(v)) : g.moveTo(x, at(v))));
+      g.stroke();
+    };
+    canvas.paint();
+    return canvas;
   }
 
   // The game of life's grid: click or drag to draw what it starts as; "Watch" runs the rules here
@@ -436,6 +552,11 @@ const PatchUI = (() => {
           make('div', {}, ...def.inputs.map(([, label], i) => port(m.id, false, i, label))),
           make('div', {}, ...def.outputs.map((label, i) => port(m.id, true, i, label)))),
         make('div', { className: 'params' }, ...def.params.map((c) => control(m, c))));
+      if (PICTURED.includes(m.type)) {
+        const seen = picture(m);
+        box.querySelector('.params').before(seen);
+        for (const type of ['input', 'change']) box.addEventListener(type, () => seen.paint());
+      }
       if (m.type === 'life') box.append(lifeGrid(m));
       if (m.type === 'loop') {
         const note = make('small', { title: 'Wire send through any modules back to return' });
@@ -478,6 +599,7 @@ const PatchUI = (() => {
     world.style.width = `${Math.max(1600, ...patch.modules.map((m) => m.x + 420))}px`;
     world.style.height = `${Math.max(900, ...patch.modules.map((m) => m.y + 420))}px`;
     wires();
+    requestAnimationFrame(wires); // again once the knobs are in, which moves the sockets
   }
   function openPatch(what) {
     build();

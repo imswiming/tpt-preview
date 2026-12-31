@@ -10,7 +10,7 @@ const ResynthUI = (() => {
   function change(more, hearIt) {
     track.resynth = { ...track.resynth, ...more };
     clearTimeout(settle);
-    settle = setTimeout(() => { if (state.tracks.includes(track)) { notesChanged(track); if (hearIt) hear(); } }, 150);
+    settle = setTimeout(() => { if (state.tracks.includes(track)) { notesChanged(track); drawGram(); if (hearIt) hear(); } }, 150);
   }
   function playOriginal() {
     const s = track.resynth;
@@ -22,6 +22,92 @@ const ResynthUI = (() => {
     node.buffer = buffer;
     node.connect(audioContext.destination);
     node.start();
+    last = { track, began: performance.now(), original: true };
+  }
+
+  // ------------------------------------------------- the playback marker and the spectrogram
+  let last = null; // what was last played by hand: { track, began, held, off, original }
+  let area = null, gram = null, line = null, following = false, drawn = '';
+  // A note of `t`'s has been started by hand, to last `held` seconds. Returns what says it was let go.
+  function heard(t, held) {
+    const note = (last = { track: t, began: performance.now(), held });
+    return () => { note.off = performance.now(); };
+  }
+  // How far along the sound (0 to 1) a note `t` seconds old is, or null once it has ended.
+  function along(s, t, held) {
+    const long = s.model.length / s.model.sr, speed = Math.max(0.05, s.speed || 1), loop = s.mode === 'loop';
+    if (t < 0 || t > (loop || s.hold ? held + (s.release ?? 120) / 1000 : long / speed)) return null;
+    if (s.hold) return Math.max(0, Math.min(1, s.position));
+    let p = t * speed;
+    const a = Math.min(0.98, Math.max(0, s.loopStart || 0)) * long, size = Math.max(0.005, Math.min((s.loopMs || 500) / 1000, long - a));
+    if (loop && p >= a + size) p = a + ((p - a) % size);
+    return Math.min(1, p / long);
+  }
+  // Where the song or the hand-played note is in the sound.
+  function playing() {
+    const s = track.resynth;
+    if (!s.model) return null;
+    if (source) {
+      const { bpm, offset } = grid(), now = position() / state.sr - offset;
+      let found = null;
+      for (const n of track.notes) {
+        const u = along(s, now - (n.start * 60) / bpm, (n.length * 60) / bpm);
+        if (u !== null && (!found || n.start > found.start)) found = { u, start: n.start };
+      }
+      return found && found.u;
+    }
+    if (!last || last.track !== track || (last.off && performance.now() - last.off > 120)) return null;
+    const t = (performance.now() - last.began) / 1000;
+    if (!last.original) return along(s, t, last.held);
+    const long = s.original.length / s.model.sr;
+    return t <= long ? t / long : null;
+  }
+  function follow() {
+    if (!panel || panel.hidden) { following = false; return; }
+    requestAnimationFrame(follow);
+    const u = line && line.isConnected ? playing() : null, canvas = gram;
+    if (!line) return;
+    line.hidden = u === null || !canvas;
+    if (!line.hidden) line.style.transform = `translateX(${canvas.offsetLeft + u * canvas.clientWidth}px)`;
+  }
+  // The sound as it is set, laid out along the same run as the rows under it.
+  function drawGram() {
+    const s = track.resynth, canvas = gram;
+    if (!canvas || !canvas.isConnected || !s.model) return;
+    const key = JSON.stringify([s.name, s.model.length, s.engine, s.values, s.curves, s.delayMs, s.size]);
+    if (key === drawn && canvas.dataset.done) return;
+    drawn = key;
+    setTimeout(() => {
+      if (canvas !== gram || key !== drawn) return;
+      const sr = s.model.sr, long = s.model.length;
+      // At its own speed and played once through, so that left to right is the way along the sound.
+      const data = R.render(s.model, { ...s, speed: 1, mode: 'once', hold: false }, 0, long, sr);
+      const N = 2048, w = canvas.width, h = canvas.height, g = canvas.getContext('2d'), image = g.createImageData(w, h);
+      const window_ = Float64Array.from({ length: N }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N));
+      const re = new Float64Array(N), im = new Float64Array(N), top = Math.min(20000, sr / 2);
+      const bins = Array.from({ length: h + 1 }, (_, y) => (30 * (top / 30) ** (1 - y / h) * N) / sr);
+      for (let x = 0; x < w; x++) {
+        const from = Math.round((x / w) * long) - N / 2;
+        for (let i = 0; i < N; i++) { re[i] = (data[from + i] || 0) * window_[i]; im[i] = 0; }
+        DSP.fft(re, im, false);
+        for (let y = 0; y < h; y++) {
+          const lo = Math.max(0, Math.floor(bins[y + 1])), hi = Math.min(N / 2, Math.max(lo + 1, Math.ceil(bins[y])));
+          let most = 0;
+          for (let k = lo; k < hi; k++) most = Math.max(most, re[k] * re[k] + im[k] * im[k]);
+          // 0 at 80 dB below a full-level sine, 1 at it.
+          const v = Math.max(0, Math.min(1, 1 + (10 * Math.log10(most / ((N / 4) * (N / 4)) + 1e-12)) / 80)), at = 4 * (y * w + x);
+          image.data[at] = 255 * Math.min(1, v * 1.8);
+          image.data[at + 1] = 255 * Math.max(0, v * 1.5 - 0.45);
+          image.data[at + 2] = 255 * (v < 0.5 ? v : Math.max(0, 1.5 - 2 * v) + Math.max(0, v - 0.8) * 3);
+          image.data[at + 3] = 255;
+        }
+      }
+      g.putImageData(image, 0, 0);
+      g.fillStyle = 'rgba(255,255,255,.7)';
+      g.font = '10px system-ui';
+      for (const hz of [100, 1000, 10000]) if (hz < top) g.fillText(hz >= 1000 ? `${hz / 1000}k` : `${hz}`, 3, h * (1 - Math.log(hz / 30) / Math.log(top / 30)) + 3);
+      canvas.dataset.done = '1';
+    }, 30);
   }
   function hear() {
     const s = track.resynth;
@@ -189,7 +275,13 @@ const ResynthUI = (() => {
       make('label', { title: 'Stay at this position while a note is held, so the knob sweeps what you hear' }, hold, ' Hold here'));
     const about = `${s.name}: ${s.model.partials.length} partials, root ${noteName2(s.root)}. ${s.model.v === 2 && s.original ? `The leftover (noise and hits, which Noise level turns) holds ${left(s)}% of the sound. ` : ''}Click in a row below to draw how that setting changes along the sound.`;
     const older = s.model.v !== 2 && s.original ? [make('button', { textContent: 'Analyse again (closer to the original)', onclick: again })] : [];
-    panel.replaceChildren(head, make('small', { textContent: about }), ...older, bar, sweep, ...lanes);
+    gram = make('canvas', { width: 700, height: 170, className: 'gram', title: 'Spectrogram of the sound as it is set: low notes at the bottom' });
+    line = make('div', { className: 'playhead', hidden: true });
+    area = make('div', { className: 'sweepArea' },
+      make('div', { className: 'lane2' }, make('span', { textContent: 'Spectrogram' }), make('span'), make('span'), gram, make('span')), ...lanes, line);
+    panel.replaceChildren(head, make('small', { textContent: about }), ...older, bar, sweep, area);
+    drawGram();
+    if (!following) { following = true; requestAnimationFrame(follow); }
   }
 
   function open(t) {
@@ -261,5 +353,5 @@ const ResynthUI = (() => {
     open(t);
   };
 
-  return { device, open, samplerControls, take: (t, data, sr, name) => { open(t); take(data, sr, name); } };
+  return { device, open, heard, samplerControls, take: (t, data, sr, name) => { open(t); take(data, sr, name); } };
 })();

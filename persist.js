@@ -83,7 +83,8 @@
     else {
       out = {};
       for (const [k, v] of Object.entries(value)) {
-        if (SKIP.has(k)) continue;
+        // (A number by one of these names is a setting, such as a rhythm's count of hits.)
+        if (SKIP.has(k) && typeof v !== 'number') continue;
         const p = plain(v, path, depth + 1);
         if (p !== undefined) out[k] = p;
       }
@@ -182,19 +183,24 @@
     // The mix devices always start switched off (their settings come back, they are just not
     // running), as a fresh page does; each one switches itself on when its controls are touched.
     const OFF = ['quantize', 'deflange', 'lab', 'shifter', 'spectral', 'limiter', 'harm', 'widen'];
+    // (An imported file is put back exactly: there they stay as they were saved.)
     for (const [id, value] of Object.entries(snap.controls)) setControl(id, OFF.includes(id) ? false : value);
     // Putting a device's slider back switches the device on, so they are switched off after.
     for (const id of OFF) { const box = document.getElementById(id); if (box && box.checked) { box.checked = false; box.dispatchEvent(new Event('change', { bubbles: true })); } }
+    if (snap.imported) for (const id of OFF) { const box = document.getElementById(id); if (box && snap.controls[id]) { box.checked = true; box.dispatchEvent(new Event('change', { bubbles: true })); } }
 
     const tracks = [];
     for (const saved of snap.tracks) {
       const t = { ...newTrack(saved.name, [new Float32Array(1)]), ...saved, processed: null, info: '' };
       delete t.audioId;
+      delete t.clipList;
       if (!t.midi) {
         const audio = await getAudio(String(saved.id));
         if (!audio) continue; // its recording is gone: leave the track out
         t.audio = audio;
         await Peaks.prepare(audio); // for its picture, a piece at a time
+        // A saved file also holds the pieces the recording was cut into.
+        if (saved.clipList) Object.assign(t, { clips: saved.clipList, built: audio });
       }
       tracks.push(t);
     }
@@ -230,10 +236,73 @@
     else showMaster(!!snap.devices);
     tracks.forEach((t) => { if (!t.midi) written.set(t.id, serialOf(t.audio)); });
     lastSignature = signature(snapshot());
+    if (snap.imported) lastSignature = ''; // save it again without what only the file needed
     audioChanged(); // the first picture was made before every setting was back
-    status('Your last session is back.');
+    status(snap.imported ? 'Scene imported.' : 'Your last session is back.');
     return true;
   }
+
+  // -------------------------------------------------------- a file on the drive
+  async function saveFile() {
+    if (!state.tracks.length) { status('There is nothing to save yet.'); return; }
+    const stamp = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ').replace(':', '.');
+    const name = `scene ${stamp}.tptscene`;
+    try {
+      // Where the browser can, ask where to put it; otherwise it goes with the downloads.
+      const target = window.showSaveFilePicker
+        ? await window.showSaveFilePicker({ suggestedName: name, types: [{ description: 'Scene', accept: { 'application/octet-stream': ['.tptscene'] } }] }) : null;
+      status('Saving the scene…');
+      const snap = snapshot();
+      snap.tracks.forEach((saved, i) => {
+        const t = state.tracks[i];
+        if (t.midi) return;
+        saved.audio_ = t.audio;
+        if (t.clips) saved.clipList = plain(t.clips);
+      });
+      const blob = new Blob(SceneFile.pack(snap), { type: 'application/octet-stream' });
+      if (target) {
+        const out = await target.createWritable();
+        await out.write(blob);
+        await out.close();
+      } else {
+        const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name });
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      }
+      status(`Scene saved (${(blob.size / 1048576).toFixed(1)} MB).`);
+    } catch (e) {
+      if (e.name === 'AbortError') return; // the choice of place was cancelled
+      console.warn('Could not save the scene:', e);
+      status(`Could not save the scene: ${e.message}`);
+    }
+  }
+
+  async function importFile(file) {
+    try {
+      status('Reading the scene…');
+      const snap = SceneFile.unpack(await file.arrayBuffer());
+      if (!snap || snap.version !== 1 || !Array.isArray(snap.tracks) || !snap.tracks.length) throw new Error('There are no tracks in this file.');
+      if (state.tracks.length && !confirm('Import replaces the scene you have open. Carry on?')) { status('Import cancelled.'); return; }
+      // Put where the browser keeps the session, then load it as a reload does.
+      ready = false; // nothing of the old scene is to be saved over it
+      while (saving) await new Promise((done) => setTimeout(done, 50));
+      await wipe();
+      for (const saved of snap.tracks) {
+        if (saved.audio_) await putAudio(String(saved.id), saved.audio_);
+        delete saved.audio_;
+      }
+      await put('project', LAST, { ...snap, imported: true });
+      location.href = location.pathname;
+    } catch (e) {
+      ready = true;
+      console.warn('Could not import the scene:', e);
+      status(`Could not import: ${e.message}`);
+    }
+  }
+  $('saveScene').onclick = saveFile;
+  $('importScene').onclick = () => $('sceneFile').click();
+  $('sceneFile').onchange = () => { const file = $('sceneFile').files[0]; $('sceneFile').value = ''; if (file) importFile(file); };
+  window.Scene = { saveFile, importFile };
 
   // ------------------------------------------------------------------- go
   $('forget').onclick = async () => {

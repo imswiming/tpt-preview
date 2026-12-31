@@ -1407,12 +1407,18 @@ function oneNote(track, pitch, held, seconds) {
 
 // Plays one note now: in the audio thread if this instrument can be, else worked out here. What is
 // returned lets it go.
-function playNote(track, pitch, held, seconds) {
+function playNote(track, pitch, held, seconds, holding) {
   const times = noteTimes(track, held, seconds);
-  const let_go = Instruments.press(track, { pitch, start: 0, length: times.held }, times.length);
+  const let_go = holding
+    ? Instruments.press(track, { pitch, start: 0, length: LONGEST * 2 }, LONGEST * state.sr) // (beats at 120 a minute)
+    : Instruments.press(track, { pitch, start: 0, length: times.held }, times.length);
   if (let_go) return let_go;
   const made = oneNote(track, pitch, held, seconds);
-  return Instruments.ring(track, made) || playOnce(made);
+  const stop = Instruments.ring(track, made) || playOnce(made);
+  if (track.instrument !== 'Resynth') return stop;
+  // Its screen shows how far through the sound the note is.
+  const released = ResynthUI.heard(track, times.held / 2);
+  return (release) => { released(); stop(release); };
 }
 
 // A short taste of the note being placed.
@@ -1445,7 +1451,8 @@ function playKey(track, step) {
   return sound(track, MidiTools.locked(track, 12 * (keyOctave + 1) + step));
 }
 
-const HOLD = 6; // seconds a key can be held before its note ends
+const HOLD = 6; // how long a held note lasts, where it has to be made whole before it can be heard
+const LONGEST = 600; // and where it is made as it plays: till it is let go
 
 // ---------------------------------------------------------------- recording what is played
 
@@ -1507,7 +1514,7 @@ function sound(track, pitch) {
     return null;
   }
   const written = noteDown(track, pitch);
-  const let_go = playNote(track, pitch, HOLD * 2, HOLD + 0.5);
+  const let_go = playNote(track, pitch, HOLD * 2, HOLD + 0.5, true);
   return () => {
     written?.();
     const release = soundOf(track)?.release ?? 0.1;

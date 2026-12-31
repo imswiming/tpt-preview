@@ -816,9 +816,9 @@
   // An instrument ready to play its notes a stretch at a time: spec is { notes, instrument, bpm,
   // offset (s), length (samples), sample, preset (a synth sound the audio thread may not have) }. mix() adds what sounds in samples `from` to from + n
   // into L and R (cleared by the caller); only L is written unless it is `stereo`.
-  function player(spec, sr, changed = false) {
+  function player(spec, sr, changed = false, memory = null) {
     const { notes, instrument, bpm, offset, length, sample, preset, drive } = spec;
-    const c = { notes, instrument, bpm, offsetS: offset, length, sample, preset, sr, changed, links: linksOf(drive), made: new Map() };
+    const c = { notes, instrument, bpm, offsetS: offset, length, sample, preset, sr, changed, memory, links: linksOf(drive), made: new Map() };
     // The granular instrument is a whole synthesizer of its own, in cloud.js.
     if (instrument === 'Granular') {
       const cloud = Cloud().engine(notes, sample, sr, bpm, offset, length, c.links);
@@ -827,6 +827,7 @@
     const voices = notes.map((n) => voiceOfNote(c, n)).filter((v) => v && v.from < v.to);
     return {
       stereo: twoSided(instrument, sample),
+      carries: instrument === 'Patch synth', // a changed one goes on where the last one was
       mix(L, R, from, n) {
         for (const v of voices) {
           const a = Math.max(from, v.from), b = Math.min(from + n, v.to);

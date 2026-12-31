@@ -147,13 +147,19 @@
   function voices(Midi, sr, buffers, at, loop) {
     const SWAP = 512;
     let pos = at, now = null, old = null, done = 0, pending = null;
-    const made = scratch(), before = scratch();
-    const make = (spec) => Midi.player(spec, sr, !!now);
+    const made = scratch(), before = scratch(), memory = new Map(); // what these notes remember
+    const make = (spec) => Midi.player(spec, sr, !!now, memory);
     // (Names are turned back into recordings as a change arrives: one waiting its turn may outlive them.)
     const change = (spec) => {
       if (!now) now = make(spec);
       else if (old) pending = spec;
-      else { old = now; now = make(spec); done = 0; }
+      else {
+        const next = make(spec);
+        // One that carries straight on from where the last had got to takes its place at once: run
+        // side by side, the two would be working the same oscillators and delays.
+        if (!(next.carries && now.carries)) { old = now; done = 0; }
+        now = next;
+      }
     };
     const play = (unit, out, offset, from, n) => {
       const whole = !offset && n === out[0].length; // only a loop's end needs part of a block
