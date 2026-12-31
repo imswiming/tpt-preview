@@ -53,8 +53,8 @@ const BlockFxUI = (() => {
   const setSlot = (i, more, redraw) => set((p) => Object.assign(p.slots[i], more), redraw);
 
   const button = (text, onclick, title = '', on = false) => make('button', { textContent: text, title, className: on ? 'on' : '', onclick });
-  function choose(options, value, pick, title = '') {
-    const s = make('select', { title });
+  function choose(options, value, pick, title = '', className = '') {
+    const s = make('select', { title, className });
     for (const [v, text] of options) s.add(new Option(text, v));
     s.value = value;
     s.onchange = () => pick(s.value);
@@ -193,7 +193,7 @@ const BlockFxUI = (() => {
     if (type.teeth) card.append(levelBars(i, s.teeth), slider('Between', s.floor, { text: percent }, (v) => setSlot(i, { floor: v }), 'How much comes through between the harmonics'));
     if (!type.stereo) {
       card.append(make('label', { title: 'Only the bins the mask lets through are changed' }, 'Mask ',
-        choose([['none', 'None'], ['harmonic', 'Harmonics'], ['between', 'Between harmonics'], ['loud', 'Loud bins'], ['quiet', 'Quiet bins']], s.mask, (v) => setSlot(i, { mask: v }, true))));
+        choose([['none', 'None'], ['harmonic', 'Harmonics'], ['between', 'Between harmonics'], ['loud', 'Loud bins'], ['quiet', 'Quiet bins']], s.mask, (v) => setSlot(i, { mask: v }, true), '', 'asButtons')));
       if (s.mask === 'loud' || s.mask === 'quiet') card.append(slider('Mask level', s.maskDb, { min: -60, max: 0, step: 1, text: (v) => `${v} dB` }, (v) => setSlot(i, { maskDb: v }), 'Below the loudest bin in the range'));
       else if (s.mask !== 'none' && !type.f0) {
         card.append(slider('Mask pitch', Math.log2(s.f0 / 20) / 7, { text: (v) => hzText(20 * 2 ** (v * 7)) }, (v) => setSlot(i, { f0: 20 * 2 ** (v * 7) })),
@@ -336,36 +336,17 @@ const BlockFxUI = (() => {
   }
 
   // ------------------------------------------------------------------ choices as buttons
-  // Every list on this screen is shown as a row of buttons. The list itself stays, unseen, and is
+  // The mask modes are shown as a row of buttons. The list itself stays, unseen, and is
   // told what was picked, so whatever it did it still does.
   const TIPS = {
-    'Off': 'Nothing: the band is left alone',
-    'Precision EQ': 'Turn the range up or down, with edges as steep or soft as you like',
-    'Harmonic filter': 'Keep the harmonics of a note and lower what is between them',
-    'Contrast': 'Push loud and quiet parts further apart, or bring them together',
-    'Cut quiet': 'Remove what is quieter than the threshold',
-    'Cut loud': 'Remove what is louder than the threshold',
-    'Clip': 'Hold the loudest parts of the spectrum down to a level',
-    'Smear': 'Scatter the timing within each frequency, for a washed out sound',
-    'Harmonic shift': 'Move the pitch up or down by semitones',
-    'Frequency shift': 'Move every frequency by the same number of Hz, so tones turn metallic',
-    'Repitch to note': 'Move the pitch it finds to one chosen note',
-    'Left follows right pitch': 'The left channel is moved to the right channel’s pitch',
-    'Vocode': 'The left channel takes on the shape of the right channel',
-    'Harmonic vocode': 'The same, harmonic by harmonic of the left channel’s note',
-    'Convolve': 'Multiply the two channels: only what they share rings out',
-    'Phase swap': 'Left’s loudness with right’s timing',
-    'Loudest wins': 'Each frequency comes from whichever channel is louder there',
     'None': 'No mask: the whole range is changed',
     'Harmonics': 'Only the harmonics of a note are changed',
     'Between harmonics': 'Only what lies between the harmonics is changed',
     'Loud bins': 'Only frequencies louder than the mask level are changed',
     'Quiet bins': 'Only frequencies quieter than the mask level are changed',
-    'Beats': 'The delay is counted in beats of the song',
-    'Milliseconds': 'The delay is counted in milliseconds',
   };
   function asButtons() {
-    for (const list of panel.querySelectorAll('select')) {
+    for (const list of panel.querySelectorAll('select.asButtons')) {
       const about = list.title || list.closest('label')?.title || '';
       const row = make('div', { className: 'blockChoices' });
       const mark = () => row.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.value === String(list.value)));

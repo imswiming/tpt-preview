@@ -132,6 +132,16 @@ const Instruments = (() => {
     return (release) => to.node.port.postMessage({ off: { id, release } });
   }
 
+  // A note that had to be worked out on the page is sent to the same place as the ones played as
+  // they go, so it too goes through the effects. Returns its note off, or null if it can't.
+  function ring(track, channels) {
+    const to = keys();
+    if (!to || audioContext.sampleRate !== state.sr) return null;
+    const id = ++presses;
+    tell(to, track, new Map(), { ring: { id, track: track.id, data: [channels[0], channels[1] || channels[0]] } });
+    return (release) => to.node.port.postMessage({ off: { id, release } });
+  }
+
   // A knob was turned: notes still sounding take the new sound.
   function moved(track) {
     const to = audioContext && nodes.get(audioContext);
@@ -143,9 +153,9 @@ const Instruments = (() => {
   // The audio thread is got ready at the first click or key once there is an instrument track, so
   // that the first note played on it is prompt.
   const ready = () => {
-    if (state.sr && state.tracks.some((t) => t.midi && plays(t))) keys();
+    if (state.sr && state.tracks.some((t) => t.midi)) keys();
   };
   for (const type of ['pointerdown', 'keydown']) addEventListener(type, ready, true);
 
-  return { plays, spec, playing, press, moved, route };
+  return { plays, spec, playing, press, ring, moved, route };
 })();

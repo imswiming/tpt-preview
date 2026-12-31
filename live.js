@@ -212,6 +212,19 @@
         line.set(spec);
         list.push({ id, track, line, spec, pos: 0, length: spec.length, fading: false, level: 1, step: 0 });
       },
+      // A note already worked out, as a recording: it goes the same way as the rest.
+      play({ id, track, data }) {
+        const held = list.filter((v) => !v.fading), own = scratch();
+        if (held.length >= KEY_VOICES) fadeOut(held[0], 0.005);
+        let pos = 0;
+        const pull = (n) => {
+          const out = own(n);
+          out.forEach((ch, c) => { ch.fill(0); ch.set(data[c].subarray(pos, pos + n)); });
+          pos += n;
+          return out;
+        };
+        list.push({ id, track, line: { set() {}, pull }, spec: {}, pos: 0, length: data[0].length, fading: false, level: 1, step: 0 });
+      },
       off(id, release) {
         for (const v of list) if (v.id === id && !v.fading) fadeOut(v, Math.max(0.01, release));
       },
@@ -1591,6 +1604,7 @@
           if (data.graph) player.update(data.graph);
           if (data.set) player.board(data.set.track).set(data.set.track, data.set.sound);
           if (data.on) { player.board(data.on.track).on(data.on); this.quiet = 0; }
+          if (data.ring) { player.board(data.ring.track).play(data.ring); this.quiet = 0; }
           if (data.off) player.release(data.off.id, data.off.release);
           for (const key of data.drop || []) player.drop(key);
         };
@@ -1662,7 +1676,7 @@
   async function load(context, DSP) {
     try {
       // The instruments go with it: each module's own source, the ones it leans on first.
-      const modules = [DSP, root.Modular, root.Synth, root.Shatter, root.BlockFx, root.Vise, root.Ridgeline, root.Unmix, root.Cloud, root.Spectral, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source);
+      const modules = [DSP, root.Modular, root.Synth, root.Shatter, root.BlockFx, root.Vise, root.Ridgeline, root.Unmix, root.Cloud, root.Spectral, root.BeatSynth, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source);
       const code = `${modules.map((m) => `(${m.source})(globalThis);`).join('\n')}\n(${liveModule})(globalThis);`;
       // A blob address is refused to a page opened from a file; a data address isn't.
       for (const address of [() => URL.createObjectURL(new Blob([code], { type: 'text/javascript' })),
@@ -1682,7 +1696,7 @@
   }
 
   // Everything a worker needs to play tracks as the audio thread does.
-  const workerSource = () => [root.DSP, root.Modular, root.Synth, root.Shatter, root.BlockFx, root.Vise, root.Ridgeline, root.Unmix, root.Cloud, root.Spectral, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source)
+  const workerSource = () => [root.DSP, root.Modular, root.Synth, root.Shatter, root.BlockFx, root.Vise, root.Ridgeline, root.Unmix, root.Cloud, root.Spectral, root.BeatSynth, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source)
     .map((m) => `(${m.source})(globalThis);`).join('\n') + `\n(${liveModule})(globalThis);`;
 
   // A worker that records tracks in the background (see Tape.renderer). It needs no shared memory,

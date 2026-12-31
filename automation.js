@@ -192,7 +192,7 @@ $('recAuto').onclick = () => {
   state.recording = !state.recording;
   $('recAuto').className = state.recording ? 'on' : '';
   recording = null;
-  status(state.recording ? 'Recording: play, then move a Gain, Clipper, Trash, Delay or Reverb control.' : 'Recording off.');
+  status(state.recording ? 'Recording: press Play, then play keys or pads, or move a Gain, Clipper, Trash, Delay or Reverb control.' : 'Recording off.');
 };
 
 function recordAuto(track, fx, key, value) {

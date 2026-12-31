@@ -221,8 +221,10 @@ function hitPad(track, i) {
   audioContext = audioContext || new AudioContext();
   audioContext.resume();
   const length = Math.max(1, Math.round(Math.min(10, seconds) * state.sr));
+  hitDown(track, pitch, length / beatSamples());
   if (!Instruments.press(track, { pitch, start: 0, length: (length / state.sr) * 2 }, length)) {
-    playOnce(Midi.channels([{ pitch, start: 0, length: (length / state.sr) * 2 }], 'Sampler', state.sr, 120, 0, length, sample));
+    const made = Midi.channels([{ pitch, start: 0, length: (length / state.sr) * 2 }], 'Sampler', state.sr, 120, 0, length, sample);
+    if (!Instruments.ring(track, made)) playOnce(made);
   }
 }
 
@@ -1409,7 +1411,8 @@ function playNote(track, pitch, held, seconds) {
   const times = noteTimes(track, held, seconds);
   const let_go = Instruments.press(track, { pitch, start: 0, length: times.held }, times.length);
   if (let_go) return let_go;
-  return playOnce(oneNote(track, pitch, held, seconds));
+  const made = oneNote(track, pitch, held, seconds);
+  return Instruments.ring(track, made) || playOnce(made);
 }
 
 // A short taste of the note being placed.
@@ -1444,12 +1447,69 @@ function playKey(track, step) {
 
 const HOLD = 6; // seconds a key can be held before its note ends
 
+// ---------------------------------------------------------------- recording what is played
+
+// A key or pad has gone down. With Record on and the song playing, this returns what writes the note
+// into the track once its length is known: how long the key was held, unless a length (in beats)
+// is given. Otherwise null.
+function noteDown(track, pitch) {
+  if (!state.recording || !source) return null;
+  // (What is heard is a little behind where the player has got to.)
+  const late = audioContext.outputLatency || audioContext.baseLatency || 0;
+  const at = Math.max(0, sampleToBeats(position() - late * state.sr));
+  const began = performance.now(), bpm = grid().bpm, end = source.loop ? sampleToBeats(playRange[1]) : Infinity;
+  let done = false;
+  return (beats) => {
+    if (done || !state.tracks.includes(track)) return;
+    done = true;
+    const length = Math.max(1 / 16, Math.min(end - at, beats ?? ((performance.now() - began) * bpm) / 60000));
+    writeNote(track, { pitch, start: at, length });
+  };
+}
+
+// A hit on the drum machine is also put on the nearest step of the pattern playing there, so it is
+// still there after the pattern is edited (and plays each time the pattern comes round).
+function writeNote(track, note) {
+  let notes = null;
+  if (track.instrument === 'Eight drum' && track.kit) {
+    const seq = track.kit.seq, rate = BeatSynth.RATES[seq.rate][1], row = note.pitch - BeatSynth.BASE;
+    let beats = note.start + rate / 2;
+    for (let n = 0; n < seq.loops * seq.chain.length; n++) {
+      const which = seq.chain[n % seq.chain.length], long = seq.patterns[which].len * rate;
+      if (beats >= long) { beats -= long; continue; }
+      const step = Math.floor(beats / rate);
+      const patterns = seq.patterns.map((p, i) => (i !== which ? p : { len: p.len, rows: p.rows.map((r, ch) => (ch === row ? { ...r, t: r.t | (1 << step) } : r)) }));
+      const next = { ...seq, patterns }, key = (x) => `${x.pitch} ${x.start.toFixed(4)}`;
+      // Only what the new step adds: notes drawn or moved by hand are left as they are.
+      const had = new Set(BeatSynth.notes(seq).map(key));
+      notes = [...track.notes, ...BeatSynth.notes(next).filter((x) => !had.has(key(x)))];
+      track.kit = { ...track.kit, seq: next };
+      break;
+    }
+  }
+  track.notes = notes || [...track.notes, note];
+  notesChanged(track);
+  if (state.selected === track) showRoll();
+}
+
+// A hit is written a moment after it is heard, so the player, told of it, doesn't sound it again.
+function hitDown(track, pitch, beats) {
+  const written = noteDown(track, pitch);
+  if (written) setTimeout(() => written(beats), 200);
+}
+
 // One note, heard over whatever else is playing. A drum is hit; anything else sounds until the
 // function returned is called.
 function sound(track, pitch) {
-  if (track.instrument === 'Drum kit' || track.instrument === 'Eight drum') { playNote(track, pitch, 0.8, 1.5); return null; }
+  if (track.instrument === 'Drum kit' || track.instrument === 'Eight drum') {
+    hitDown(track, pitch, 0.25);
+    playNote(track, pitch, 0.8, 1.5);
+    return null;
+  }
+  const written = noteDown(track, pitch);
   const let_go = playNote(track, pitch, HOLD * 2, HOLD + 0.5);
   return () => {
+    written?.();
     const release = soundOf(track)?.release ?? 0.1;
     let_go(track.instrument === 'Paint' ? release / 1000 : release); // (the paint synth's is in milliseconds)
   };
