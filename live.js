@@ -1119,6 +1119,11 @@
       return { set: (p) => line.set(p.spec), pull: line.pull };
     };
 
+    // Notes being played from the keyboard, a set for each track, as the source of its chain.
+    const boards = new Map();
+    const board = (id) => boards.get(id) || boards.set(id, keyboard(Midi, sr, tracks)).get(id);
+    STAGES.keys = (pull, at, loop, { id }) => ({ set() {}, pull: (n) => board(id).render(n) });
+
     // A track's chain, or the recording of it while nothing on the track has changed.
     STAGES.deck = (pull, at, loop) => {
       const unit = Tape.deck({ Live: { createPlayer }, DSP, Midi, sr, at, loop, store, buffers: tracks,
@@ -1217,6 +1222,8 @@
           ? add(`deck ${name}`, 'deck', [], { settings: { stem: s } })
           : s.ring !== undefined
           ? add(`ring ${name} ${s.ring}`, 'ring', [], { ring: s.ring })
+          : s.keys
+          ? add(`keys ${name}`, 'keys', [], { settings: { id: s.id } })
           : s.inst
           ? add(`inst ${name} ${s.inst.spec.instrument}`, 'inst', [], { settings: s.inst })
           : add(`source ${name} ${s.key}`, 'source', [], { track: s.key });
@@ -1519,6 +1526,10 @@
     }
 
     return {
+      board,
+      // How many keyboard notes are still sounding.
+      sounding: () => [...boards.values()].reduce((sum, b) => sum + b.count, 0),
+      release(id, seconds) { for (const b of boards.values()) b.off(id, seconds); },
       add(key, track) { tracks.set(key, track); },
       drop(key) { tracks.delete(key); },
       // Start at `at`; `range` is [from, to] to go round, or null to play to the end.
@@ -1563,23 +1574,36 @@
 
   // In the audio thread.
   if (typeof root.registerProcessor === 'function') {
-    // Keyboard and pad notes, heard whether or not the song is playing.
+    // Keyboard and pad notes, heard whether or not the song is playing, through their track's
+    // effects and the master's: a player of its own, whose tracks come from the keys.
     root.registerProcessor('keys', class extends root.AudioWorkletProcessor {
       constructor() {
         super();
-        const buffers = new Map();
-        this.keys = keyboard(root.Midi, root.sampleRate, buffers);
+        const player = (this.player = createPlayer(root.DSP, root.sampleRate));
+        player.add('silence', [new Float32Array(1), new Float32Array(1)]);
+        player.start(0, null);
+        this.quiet = Infinity; // samples of silence since the last note: past a few seconds, it rests
         this.port.onmessage = ({ data }) => {
-          for (const [key, value] of data.add || []) buffers.set(key, value);
-          if (data.set) this.keys.set(data.set.track, data.set.sound);
-          if (data.on) this.keys.on(data.on);
-          if (data.off) this.keys.off(data.off.id, data.off.release);
-          for (const key of data.drop || []) buffers.delete(key);
+          for (const [key, value] of data.add || []) player.add(key, value);
+          if (data.graph) player.update(data.graph);
+          if (data.set) player.board(data.set.track).set(data.set.track, data.set.sound);
+          if (data.on) { player.board(data.on.track).on(data.on); this.quiet = 0; }
+          if (data.off) player.release(data.off.id, data.off.release);
+          for (const key of data.drop || []) player.drop(key);
         };
       }
 
       process(inputs, outputs) {
-        if (this.keys.count) this.keys.render(outputs[0][0].length).forEach((ch, c) => outputs[0][c].set(ch));
+        const sounding = this.player.sounding();
+        if (!sounding && this.quiet > 4 * root.sampleRate) return true;
+        const n = outputs[0][0].length, block = this.player.render(n);
+        if (!block) return true;
+        let loud = sounding > 0;
+        for (let c = 0; c < outputs[0].length; c++) {
+          outputs[0][c].set(block[c]);
+          for (let i = 0; !loud && i < n; i++) if (Math.abs(block[c][i]) > 1e-5) loud = true;
+        }
+        this.quiet = loud ? 0 : this.quiet + n;
         return true;
       }
     });

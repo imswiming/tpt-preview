@@ -8,6 +8,7 @@ const RidgelineUI = (() => {
   document.head.append(Object.assign(document.createElement('style'), { textContent: `
     .ridge { display: flex; flex-direction: column; gap: 8px; min-width: 520px; padding: 10px; border-radius: 3px; background: #1d2421; color: #dfe6da; }
     .ridge canvas { width: 100%; height: 90px; background: #141917; border-bottom: 2px solid #8fbf7a; }
+    .ridge canvas.wave { height: 220px; border: 0; cursor: ns-resize; }
     .ridge .styles { display: flex; flex-wrap: wrap; gap: 4px; }
     .ridge .styles button { border: 1px solid #4a5a50; background: none; color: inherit; padding: 2px 10px; border-radius: 0; cursor: pointer; }
     .ridge .styles button[aria-pressed="true"] { background: #8fbf7a; color: #141917; }
@@ -118,7 +119,47 @@ const RidgelineUI = (() => {
       screen.show(into, out, into < -90 ? 0 : Math.max(0, into + (fx.params.unity ? 0 : fx.params.gain) - out)); // (nothing is taken off silence)
     }
   }
-  function close() { panel.hidden = true; clearTimeout(timer); showChain(); }
+  // The waveform itself around the playback bar: amber is what the limiter took off, green what is left.
+  let span = 0.08, frame = 0, painted = ''; // seconds across
+  const seconds = (v) => (v < 1 ? `${Math.round(v * 1000)} ms` : `${v} s`);
+  function wave(canvas, note) {
+    if (!panel || panel.hidden || !canvas.isConnected) return;
+    frame = requestAnimationFrame(() => wave(canvas, note));
+    const result = view && view.result, sr = state.sr;
+    if (!result) return;
+    const ratio = window.devicePixelRatio || 1, w = Math.round(canvas.clientWidth * ratio), h = Math.round(canvas.clientHeight * ratio);
+    const now = source ? position() : position() || state.onsets[0] || 0;
+    const stamp = [result.from, now, span, w, h, fx.params.ceiling, fx.params.gain, fx.params.unity].join() + view.key;
+    if (!w || !h || stamp === painted) return;
+    painted = stamp;
+    if (canvas.width !== w || canvas.height !== h) Object.assign(canvas, { width: w, height: h });
+    const g = canvas.getContext('2d'), n = result.into[0].length, across = Math.max(16, Math.min(n, Math.round(span * sr)));
+    const start = Math.max(0, Math.min(n - across, Math.round(now - result.from - across / 2)));
+    const push = fx.params.unity ? 1 : 10 ** (fx.params.gain / 20), ceiling = 10 ** ((fx.params.ceiling - (fx.params.unity ? fx.params.gain : 0)) / 20);
+    let top = ceiling;
+    for (const ch of result.into) for (let i = start; i < start + across; i++) top = Math.max(top, Math.abs(ch[i]) * push);
+    const y = (v) => h / 2 - (v / (top * 1.05)) * (h / 2);
+    g.clearRect(0, 0, w, h);
+    const trace = (chs, scale, colour) => {
+      g.fillStyle = colour;
+      for (let x = 0; x < w; x++) {
+        const from = start + Math.floor((x / w) * across), to = Math.max(from + 1, start + Math.floor(((x + 1) / w) * across));
+        let lo = Infinity, hi = -Infinity;
+        // (One sample more, so the line joins up when zoomed right in.)
+        for (const ch of chs) for (let i = from; i <= to && i < n; i++) { lo = Math.min(lo, ch[i]); hi = Math.max(hi, ch[i]); }
+        if (lo <= hi) g.fillRect(x, y(hi * scale), 1, Math.max(ratio, y(lo * scale) - y(hi * scale)));
+      }
+    };
+    trace(result.into, push, '#e2a33c');
+    trace(result.out, 1, '#8fbf7a');
+    g.fillStyle = '#dfe6da';
+    for (const v of [ceiling, -ceiling]) for (let x = 0; x < w; x += 8 * ratio) g.fillRect(x, y(v), 4 * ratio, ratio);
+    g.fillRect(Math.round(((now - result.from - start) / across) * w), 0, ratio, h);
+    note.textContent = `${seconds(span)} across. Amber: taken off. Green: what comes out. Dashed: the ceiling. Scroll to zoom.`;
+  }
+  const SPANS = [0.005, 0.01, 0.02, 0.04, 0.08, 0.15, 0.3, 0.6, 1];
+
+  function close() { panel.hidden = true; clearTimeout(timer); cancelAnimationFrame(frame); showChain(); }
   function open(t, effect) {
     track = t;
     fx = effect;
@@ -144,9 +185,19 @@ const RidgelineUI = (() => {
     bar.style.cssText = 'display: flex; gap: 8px; align-items: center; margin-bottom: 8px;';
     panel.replaceChildren(bar);
     screen = create(panel, fx.params, changed);
+    const canvas = el('canvas', { className: 'wave' }), note = el('small', { textContent: 'Working out the waveform…' });
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const at = SPANS.indexOf(span);
+      span = SPANS[Math.max(0, Math.min(SPANS.length - 1, at + Math.sign(e.deltaY)))];
+    }, { passive: false });
+    screen.element.prepend(canvas, note);
     panel.hidden = false;
     clearTimeout(timer);
+    cancelAnimationFrame(frame);
+    painted = '';
     follow();
+    wave(canvas, note);
   }
   // The effect's box in the chain.
   function controls(body, t, effect) {

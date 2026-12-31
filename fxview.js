@@ -254,8 +254,23 @@ function makeFxView(track, fx) {
 
 // The piece of the track around the playback bar, before and after this effect, worked out in the
 // background with everything ahead of it in the chain applied first.
+// What goes into the master over a stretch of the song: every track heard, after its own effects.
+async function mixPiece(tracks, from, lead, length) {
+  const pieces = await Promise.all(tracks.map((t) => fxPiece(t.processed, chainOf(t), from, lead, length, hitsOf(t))));
+  const sum = [new Float32Array(lead + length), new Float32Array(lead + length)];
+  pieces.forEach((piece, i) => sum.forEach((ch, c) => {
+    const src = piece[c] || piece[0];
+    for (let n = 0; n < src.length && n < ch.length; n++) ch[n] += src[n] * tracks[i].gain;
+  }));
+  return sum;
+}
+
 function fxWindow(view) {
-  const { track, fx } = view, input = track.processed, index = track.fx.indexOf(fx);
+  const { track, fx } = view, master = track === state.masterTrack, index = track.fx.indexOf(fx);
+  const solo = master && active().some((t) => t.solo);
+  const heard = master ? active().filter((t) => !(t.mute || (solo && !t.solo))) : [];
+  if (master && (!heard.length || !heard.every((t) => t.processed))) return view.result;
+  const input = master ? heard[0].processed : track.processed;
   if (!input || index < 0) return view.result;
   const sr = state.sr, length = sr, step = Math.round(0.1 * sr);
   const now = source ? position() : position() || state.onsets[0] || 0;
@@ -264,11 +279,18 @@ function fxWindow(view) {
   const tap = (to) => [{ type: 'map', on: true, params: { nodes: track.fx, wires: [...track.wires.filter((w) => w.to !== 'out'), ...to] } }];
   const before = track.wires ? tap(track.wires.filter((w) => w.to === fx.id).map((w) => ({ ...w, to: 'out' }))) : track.fx.slice(0, index);
   const after = track.wires ? tap([{ from: fx.id, to: 'out', level: 0 }]) : [...before, fx];
-  const hits = hitsOf(track), key = JSON.stringify([before, fx, from, input[0].length, hits]);
+  const hits = master ? songHits() : hitsOf(track);
+  const key = JSON.stringify([before, fx, from, input[0].length, hits,
+    heard.map((t) => [idOf(t.processed), t.gain, chainOf(t).filter((f) => f.on)])]);
   if (view.key !== key && !view.busy && !patching) { // the change being heard comes first
     view.busy = true;
     const lead = Math.min(from, Math.round(0.25 * sr)); // for filters and envelopes to settle
-    const run = (list) => fxPiece(input, list, from, lead, length, hits);
+    const mix = master ? mixPiece(heard, from, lead, length) : null;
+    const run = !master ? (list) => fxPiece(input, list, from, lead, length, hits)
+      : (list) => mix.then((into) => {
+        const on = list.filter((f) => f.on), copy = into.map((ch) => ch.slice());
+        return on.length ? previewEngine('chain', { track: copy, sr, fx: on, onsets: hits.map((o) => o - (from - lead)) }) : copy;
+      });
     Promise.all([run(before), run(after)])
       .then(([into, out]) => {
         view.result = { from, into: into.map((ch) => ch.subarray(lead)), out: out.map((ch) => ch.subarray(lead)) };

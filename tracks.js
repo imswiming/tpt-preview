@@ -1173,6 +1173,7 @@ function instrumentMoved(track, taste) {
 }
 
 function notesChanged(track) {
+  Instruments.moved(track); // (keys being held take a change of sound too)
   renderMidi(track);
   heard();
 }

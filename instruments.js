@@ -93,7 +93,7 @@ const Instruments = (() => {
     if (!made) {
       const node = new AudioWorkletNode(audioContext, 'keys', { numberOfInputs: 0, outputChannelCount: [2] });
       node.connect(audioContext.destination);
-      nodes.set(audioContext, (made = { node, sent: new Set(), used: new Map() }));
+      nodes.set(audioContext, (made = { node, sent: new Set(), used: new Map(), routed: new Set() }));
     }
     return made;
   }
@@ -101,12 +101,19 @@ const Instruments = (() => {
   // Sends a message, with any recording the node doesn't have yet, and forgets those no longer used.
   function tell(to, track, buffers, message) {
     const add = [...buffers].filter(([key]) => !to.sent.has(key));
+    to.routed.add(track.id);
     add.forEach(([key]) => to.sent.add(key));
     to.used.set(track.id, new Set(buffers.keys()));
     const wanted = new Set([...to.used.values()].flatMap((set) => [...set]));
     const drop = [...to.sent].filter((key) => !wanted.has(key));
     drop.forEach((key) => to.sent.delete(key));
-    to.node.port.postMessage({ add, drop, ...message });
+    to.node.port.postMessage({ add, drop, graph: keysGraph(to.routed), ...message });
+  }
+
+  // An effect was changed: the played notes go through it as it is now.
+  function route() {
+    const to = audioContext && nodes.get(audioContext);
+    if (to && to.routed.size) to.node.port.postMessage({ graph: keysGraph(to.routed) });
   }
 
   // Note on. `note` starts at 0 (in beats at 120 BPM) and is heard for `length` samples at most.
@@ -140,5 +147,5 @@ const Instruments = (() => {
   };
   for (const type of ['pointerdown', 'keydown']) addEventListener(type, ready, true);
 
-  return { plays, spec, playing, press, moved };
+  return { plays, spec, playing, press, moved, route };
 })();

@@ -640,14 +640,7 @@ function livePlan(quick = false) {
     })
       : made[head] ? [{ key: use(made[head]), gain: 1, fx: [] }] : null;
   if (!stems) return null;
-  const master = original ? [] : [
-    ...(fx.master && !headHasEq ? fx.master.flatMap((f) => Engine.liveStages(f, quick)) : []),
-    ...(!headHasEq && fx.eq ? Engine.eqStages(fx.eq, quick) : []),
-    fx.harm && { type: 'harmonics', ...fx.harm },
-    fx.spectral && { type: 'spectral', ...fx.spectral },
-    fx.limit && { type: 'limit', ...fx.limit },
-    fx.widen && { type: 'widen', ...fx.widen },
-  ].filter(Boolean);
+  const master = original ? [] : masterStages(fx, !headHasEq && fx.master, !headHasEq && fx.eq, quick);
   const graph = {
     stems, master: versioned(master, 'master'), original: use(made.original), length: length(), trim: !original && fx.keepVolume ? made.trim : 1,
     wet: Number($('wet').value), hear: state.hear, mono: $('monoCheck').checked,
@@ -666,8 +659,34 @@ function playablePlan() {
   return fresh(quick) ? quick : null;
 }
 
+// The master's devices, as stages for a player.
+const masterStages = (fx, list, eq, quick) => [
+  ...(list || []).flatMap((f) => Engine.liveStages(f, quick)),
+  ...(eq ? Engine.eqStages(eq, quick) : []),
+  fx.harm && { type: 'harmonics', ...fx.harm },
+  fx.spectral && { type: 'spectral', ...fx.spectral },
+  fx.limit && { type: 'limit', ...fx.limit },
+  fx.widen && { type: 'widen', ...fx.widen },
+].filter(Boolean);
+
+// What notes played from the keyboard go through: their track's effects, then the master's. Those
+// that can't work as the sound goes are left out, as are ducking and plug-ins.
+function keysGraph(ids) {
+  const fx = fxNow();
+  const playable = (f) => f.on && f.type !== 'duck' && f.type !== 'vst' && !!Engine.FX[f.type].live && Engine.FX[f.type].live(f.params, true) !== null;
+  // (Automation follows the song, which these notes are not on.)
+  const named = (list, where) => versioned(list.map(({ curves, ...f }) => f), where, [], () => state.sr);
+  const stems = state.tracks.filter((t) => ids.has(t.id)).map((t) => ({
+    id: t.id, keys: true, gain: t.gain,
+    fx: named(chainOf(t).filter(playable).flatMap((f) => Engine.liveStages(f, true)), `keys track ${t.id}`),
+  }));
+  const master = masterStages(fx, fx.master && fx.master.filter(playable), fx.eq, true);
+  return { stems, master: named(master, 'keys master'), original: 'silence', length: Number.MAX_SAFE_INTEGER, trim: 1, wet: 1, hear: 'processed', mono: $('monoCheck').checked };
+}
+
 // Send the player what it needs for the current settings.
 function updateLive() {
+  if (typeof Instruments !== 'undefined') Instruments.route();
   if (!source || !source.live) return;
   const plan = playablePlan();
   if (plan) source.update(plan);
