@@ -660,19 +660,51 @@
           s.sub = frac(s.sub + d / 2);
         };
       } },
+    // Position is where it is playing: moved (by hand, a cable, a curve, a macro) it jumps there,
+    // the old place fading out over "Jump release" and the new one in over "Jump attack".
     sampler: { name: 'Sample player', group: 'Oscillators', inputs: [['pitch', 'pitch'], ['trig', 'trig', 'gate'], ['start', 'start']], outputs: ['out'],
-      params: [k('semi', 'Semitones', -48, 48, 0, show(' st')), k('start', 'Start', 0, 0.99, 0), list('loop', 'Loop', ['No', 'Yes']), k('depth', 'Pitch in ×', -48, 48, 12, show(' st')),
+      params: [k('position', 'Position', 0, 1, 0), list('slice', 'Slices', ['No', 'Yes']), k('jumpA', 'Jump attack', 0, 500, 5, ms), k('jumpR', 'Jump release', 0, 500, 5, ms),
+        k('semi', 'Semitones', -48, 48, 0, show(' st')), k('start', 'Start', 0, 0.99, 0), list('loop', 'Loop', ['No', 'Yes']), k('depth', 'Pitch in ×', -48, 48, 12, show(' st')),
         amount('Start in ×', 0.5), list('track', 'Follows keys', ['No', 'Yes'], 1)],
       make(x, s) {
         s.at = s.at === undefined ? -1 : s.at;
+        s.gain = s.gain === undefined ? 1 : s.gain;
+        s.old = s.old === undefined ? -1 : s.old;
+        const read = (data, at) => {
+          if (at < 0 || at >= data.length - 1) return 0;
+          const n = at | 0;
+          return data[n] + (data[n + 1] - data[n]) * (at - n);
+        };
         return (i, out) => {
           const p = x.p, { data, sr } = x.sample(), trig = i(1);
-          if (trig > 0.5 && !(s.was > 0.5)) s.at = clamp(p.start + i(2) * p.amount, 0, 0.99) * data.length;
+          if (trig > 0.5 && !(s.was > 0.5)) { s.at = clamp(p.start + i(2) * p.amount, 0, 0.99) * data.length; s.gain = 1; s.old = -1; }
           s.was = trig;
-          if (s.at < 0 || s.at >= data.length - 1) { out[0] = 0; if (p.loop && s.at >= 0) s.at = p.start * data.length; return; }
-          const n = s.at | 0;
-          out[0] = data[n] + (data[n + 1] - data[n]) * (s.at - n);
-          s.at = Math.max(0, s.at + (sr / x.sr) * 2 ** ((p.semi + i(0) * p.depth + (p.track ? x.pitch() - 60 : 0)) / 12));
+          // Where Position now asks for: a place, or the start of one of the slices.
+          let want = clamp(p.position, 0, 1), slices = null;
+          if (p.slice) { slices = slicesOf(data, sr); want = Math.min(slices.length - 1, Math.floor(want * slices.length)); }
+          const key = p.slice ? -1 - want : want;
+          if (s.seen === undefined) s.seen = key;
+          // (A move made while the last one is still fading waits for it.)
+          if (key !== s.seen && s.old < 0 && s.gain >= 1) {
+            s.seen = key;
+            if (p.jumpR > 0 && s.at >= 0 && s.at < data.length - 1) { s.old = s.at; s.fade = 1; }
+            s.at = Math.min(data.length - 2, slices ? slices[want] : want * (data.length - 1));
+            s.gain = p.jumpA > 0 ? 0 : 1;
+          }
+          const rate = (sr / x.sr) * 2 ** ((p.semi + i(0) * p.depth + (p.track ? x.pitch() - 60 : 0)) / 12);
+          let v = read(data, s.at) * s.gain;
+          if (s.gain < 1) s.gain = p.jumpA > 0 ? Math.min(1, s.gain + 1000 / (p.jumpA * x.sr)) : 1;
+          if (s.old >= 0) {
+            v += read(data, s.old) * s.fade;
+            s.old += rate;
+            s.fade -= p.jumpR > 0 ? 1000 / (p.jumpR * x.sr) : 1;
+            if (s.fade <= 0 || s.old >= data.length - 1) s.old = -1;
+          }
+          out[0] = v;
+          p.playhead = s.at < 0 ? p.start : Math.min(1, s.at / data.length);
+          if (s.at < 0) return;
+          if (s.at >= data.length - 1) { if (p.loop) s.at = p.start * data.length; return; }
+          s.at = Math.max(0, s.at + rate);
         };
       } },
     shape: { name: 'Shape', group: 'LFO and time', inputs: [['trig', 'restart'], ['rate', 'rate'], ['at', 'at']], outputs: ['out', '± out', 'end'],
@@ -1434,10 +1466,20 @@
     const nodes = [], copies = new Map(), loops = new Map(), ownerOf = new Map();
     const add = (key, type, def, params, seed) => nodes.push({ key, type, def, params, seed, wires: def.inputs.map(() => []) }) - 1;
     for (const plan of plans.values()) for (const id of plan.body) ownerOf.set(id, plan);
+    // Feedback on a cable ({ times, mix, delay }): what the module it goes into makes comes back to
+    // the same input, `times` over (0: for ever). Counted, that is a copy of the module each time,
+    // every one of them heard by whatever listens to it.
+    const again = new Map();
+    for (const c of cables) {
+      const to = c.fb && byId.get(c.to[0]);
+      if (!to || to.type === 'loop' || typeof c.to[1] !== 'number' || ownerOf.has(to.id) || !MODULES[to.type].inputs[c.to[1]] || !MODULES[to.type].outputs.length) continue;
+      (again.get(to.id) || again.set(to.id, []).get(to.id)).push(c);
+    }
+    const timesFor = (id) => again.get(id)?.reduce((most, c) => Math.max(most, Math.min(16, Math.round(c.fb.times) || 0)), 0) || 0;
     modules.forEach((m, n) => {
       const plan = plans.get(m.id);
       if (!plan) {
-        const rounds = ownerOf.get(m.id)?.rounds || 1;
+        const rounds = ownerOf.get(m.id)?.rounds || 1 + timesFor(m.id);
         copies.set(m.id, Array.from({ length: rounds }, (_, r) => add(r ? `${m.id}~${r}` : m.id, m.type, MODULES[m.type], m.params, n)));
         return;
       }
@@ -1466,6 +1508,7 @@
       // From inside a loop to outside it: every round's, added together.
       return owner && owner === plan ? [[mine[r], output]] : mine.map((at) => [at, output]);
     };
+    const fbCables = new Set([...again.values()].flat());
     for (const c of cables) {
       const from = byId.get(c.from[0]), to = byId.get(c.to[0]), input = c.to[1];
       if (!from || !to || !(c.from[1] < MODULES[from.type].outputs.length)) continue;
@@ -1480,7 +1523,8 @@
       const loop = loops.get(to.id);
       if (!loop) {
         const owner = ownerOf.get(to.id) || null;
-        copies.get(to.id).forEach((at, r) => nodes[at].wires[input].push(...sources(c.from, owner, r)));
+        // The signal fed back goes into the first copy only; the others get what the one before made.
+        copies.get(to.id).forEach((at, r) => { if (!fbCables.has(c) || !r) nodes[at].wires[input].push(...sources(c.from, owner, r)); });
         continue;
       }
       const plan = plans.get(to.id);
@@ -1491,7 +1535,31 @@
       } else if (loop.forever) nodes[loop.tail].wires[1].push(...sources(c.from, null, 0));
       else for (let r = 0; r < plan.rounds; r++) nodes[loop.sends[r + 1]].wires[0].push(...sources(c.from, plan, r));
     }
+    for (const [id, fed] of again) {
+      const m = byId.get(id), def = MODULES[m.type], mine = copies.get(id);
+      for (const c of fed) {
+        const input = c.to[1], forever = !timesFor(id);
+        // (A right-hand input is fed from the right-hand output.)
+        const output = def.inputs[input][0] === 'right' && def.outputs.length > 1 ? 1 : 0;
+        const mix = Math.max(0, Math.min(1, c.fb.mix ?? 0.5));
+        const params = { times: TIMES.indexOf(forever ? 0 : 1), level: mix > 0 ? 20 * Math.log10(mix) : -200, delay: c.fb.delay || 0 };
+        for (let r = 0; r < (forever ? 1 : mine.length - 1); r++) {
+          const trip = add(`${id}~fb${r}:${input}`, 'loop', LOOP_PARTS.round, params, modules.indexOf(m));
+          nodes[trip].wires[0].push([mine[r], output]);
+          nodes[mine[forever ? r : r + 1]].wires[input].push([trip, 0]);
+        }
+      }
+    }
     return nodes;
+  }
+
+  // What a scope on a cable with feedback shows: what comes out after the last time round.
+  function feedbackProbe(patch, from, into) {
+    const c = (patch.cables || []).find((x) => x.fb && x.from[0] === from[0] && x.from[1] === from[1] && x.to[0] === into[0] && x.to[1] === into[1]);
+    const m = c && patch.modules.find((x) => x.id === into[0]), def = m && MODULES[m.type];
+    if (!def || !def.outputs.length || typeof into[1] !== 'number') return from;
+    const times = Math.max(0, Math.min(16, Math.round(c.fb.times) || 0));
+    return [times ? `${m.id}~${times}` : m.id, def.inputs[into[1]][0] === 'right' && def.outputs.length > 1 ? 1 : 0];
   }
 
   // What the page says under each loop that can't do all it was asked.
@@ -1504,6 +1572,7 @@
       const p = { ...defaults('loop'), ...m.params }, times = timesOf(m);
       t += ((times || Math.min(40, Math.ceil(60 / -Math.min(-1.5, p.level)))) * p.delay) / 1000;
     }
+    for (const c of (patch?.cables || []).filter((x) => x.fb?.delay)) t += ((c.fb.times || 40) * c.fb.delay) / 1000;
     return t;
   }
 
@@ -1523,6 +1592,14 @@
     const from = patch.modules.find((m) => m.id === c.from[0]);
     return from && (UPWARD.includes(from.type) || ((from.type === 'midi' || from.type === 'note') && c.from[1] > 0) || (from.type === 'shape' && c.from[1] === 0));
   });
+  // Where a knob on a macro stands (with the macro at `at`, else where it is set).
+  function assigned(patch, a, at) {
+    const from = patch.modules.find((x) => x.id === a.from), to = patch.modules.find((x) => x.id === a.to[0]);
+    const c = from && to && knobOf(to.type, a.to[1]);
+    if (!c) return undefined;
+    const v = Math.max(0, Math.min(1, at ?? from.params[a.axis] ?? 0));
+    return valueAt(c, a.lo + (a.hi - a.lo) * (a.inv ? 1 - v : v));
+  }
   // The stretch of the knob a cable moves it over: as set by hand, else what its depth amounts to.
   function rangeOf(patch, id, key) {
     const m = patch.modules.find((x) => x.id === id), c = knobOf(m.type, key), set = m.params[`~${key}`];
@@ -1570,6 +1647,18 @@
   function compile(patch, env, states, probe) {
     // (A muted cable is there to be seen and switched back on, and carries nothing.)
     if (patch?.cables?.some((c) => c.mute)) patch = { ...patch, cables: patch.cables.filter((c) => !c.mute) };
+    // Knobs put on a macro knob or XY pad stand where it has them.
+    const assigns = patch?.assign || [];
+    if (assigns.length) {
+      const whole = patch;
+      patch = { ...patch, modules: patch.modules.map((m) => {
+        const mine = assigns.filter((a) => a.to[0] === m.id);
+        if (!mine.length) return m;
+        const params = { ...m.params };
+        for (const a of mine) { const v = assigned(whole, a); if (v !== undefined) params[a.to[1]] = v; }
+        return { ...m, params };
+      }) };
+    }
     if (patch?.cables?.some((c) => UNITS[c.as])) patch = converted(patch);
     const nodes = expand((patch?.modules || []).filter((m) => MODULES[m.type]), patch?.cables || []);
     const base = [];
@@ -1616,6 +1705,15 @@
       let seen;
       const curved = () => {
         seen = env.knobs;
+        // (An automated macro takes the knobs on it with it.)
+        for (const a of assigns) {
+          const at = seen && seen[`knob:${a.from}:${a.axis}`];
+          if (at === undefined || a.to[0] !== String(m.key).split('~')[0]) continue;
+          const v = assigned(patch, a, at);
+          if (v === undefined) continue;
+          x.p[a.to[1]] = v;
+          for (const d of mods) if (d.key === a.to[1]) d.at = v;
+        }
         for (const name in seen) {
           if (!name.startsWith(own)) continue;
           const key = name.slice(own.length);
@@ -1661,6 +1759,10 @@
   const CLOCKS = [4, 2, 1, 0.5, 1 / 3, 0.25, 0.125]; // beats in one of the Clock's steps
   function stepAt(patch, id, seconds, bpm) {
     const m = patch.modules.find((x) => x.id === id), cable = patch.cables.find((c) => c.to[0] === id && c.to[1] === 0);
+    if (m && m.params.own && seconds !== null && seconds >= 0) {
+      const p = { ...defaults(m.type), ...m.params };
+      return Math.floor(seconds * (p.sync ? bpm / 60 / BEATS[p.beats][1] : p.rate)) % Math.round(p.steps);
+    }
     const clock = cable && patch.modules.find((x) => x.id === cable.from[0]);
     if (!m || !clock || clock.type !== 'clock' || seconds === null || !(seconds >= 0)) return -1;
     const per = CLOCKS[clock.params.per ?? 5];
@@ -1677,7 +1779,7 @@
     const phasor = { id: '~ph', type: 'phasor', params: {} };
     let modules = [mine, out], cables = [{ from: [id, 0], to: ['~out', 0] }], sr = 48000, off = n;
     const C4 = 261.6256;
-    if (['osc', 'swarm', 'union', 'wavetable'].includes(m.type)) sr = C4 * 2 ** (((p.semi || 0) + (p.fine || 0) / 100) / 12) * (n / 2); // two cycles
+    if (['osc', 'swarm', 'union', 'wavetable'].includes(m.type)) sr = C4 * 2 ** (((p.semi || 0) + 12 * Math.round(p.oct || 0) + (p.fine || 0) / 100) / 12) * (n / 2); // two cycles
     else if (m.type === 'lfo') sr = (p.sync ? 2 / BEATS[p.beats][1] : p.rate) * n; // one cycle
     else if (m.type === 'reader' || m.type === 'bend') {
       modules = [phasor, mine, out];
@@ -1740,6 +1842,19 @@
 
   // The recording a patch's sample player plays.
   const sampleOf = (patch) => (patch.sample && patch.sample.data && patch.sample.data.length > 1 ? patch.sample : defaultSample());
+  // Where the slices of a sample start: at its hits, or in sixteen equal parts where it has none.
+  const sliced = new WeakMap();
+  function slicesOf(data, sr) {
+    let found = sliced.get(data);
+    if (!found) {
+      const hits = dsp().detectOnsets(data, sr);
+      if (hits.length && hits[0] < sr * 0.03) hits[0] = 0;
+      else hits.unshift(0);
+      found = hits.length > 1 ? hits : Array.from({ length: 16 }, (_, n) => Math.floor((n * data.length) / 16));
+      sliced.set(data, found);
+    }
+    return found;
+  }
 
   // Wires module number `n` to what comes from the keys (the MIDI input `keys`), wherever it would
   // have taken them by itself. `cables` and `modules` are added to.
@@ -1983,7 +2098,7 @@
       modules: modules.map(([type, col, , params], n) => ({ id: `m${n + 1}`, type, x: left(col), y: place[n], params: { ...defaults(type), ...params } })),
       cables: cables.map(([a, ao, b, bi]) => ({ from: [`m${a + 1}`, ao], to: [`m${b + 1}`, bi] })),
       macros: [0, 0, 0, 0],
-      quality: 4,
+      quality: 1,
       id: Math.random().toString(36).slice(2, 10),
     };
   }
@@ -2132,6 +2247,66 @@
   const BARE = { ...PRESETS.synth };
   for (const [name, make] of Object.entries(BARE)) PRESETS.synth[name] = () => keyed(make());
 
+  // The step sequencers can run from a clock of their own instead of one cabled in: a note value at
+  // the song's tempo, or so many steps a second.
+  const SIXTEENTH = BEATS.findIndex((b) => b[0] === '1/16');
+  for (const type of ['seq', 'pitchseq', 'triggers']) {
+    const def = MODULES[type], make = def.make;
+    def.params = [list('own', 'Clock', ['Cable', 'Own']), list('sync', 'Speed in', ['Hz', 'BPM'], 1),
+      list('beats', 'Every', BEATS.map((b) => b[0]), SIXTEENTH), k('rate', 'Rate', 0.1, 200, 8, show(' Hz', 1), true), ...def.params];
+    def.make = (x, state) => {
+      const tick = make(x, state);
+      state.phase = state.phase || 0;
+      let reset = 0;
+      return (i, out) => {
+        if (!x.p.own) return tick(i, out);
+        const now = i(1);
+        if (now > 0.5 && !(reset > 0.5)) { state.phase = 0; state.was = 0; }
+        reset = now;
+        const gate = state.phase < 0.5 ? 1 : 0;
+        state.phase = frac(state.phase + (x.p.sync ? x.bpm / 60 / BEATS[x.p.beats][1] : x.p.rate) / x.sr);
+        return tick((n) => (n === 0 ? gate : i(n)), out);
+      };
+    };
+  }
+
+  // Front-panel controls, like the face of a synth: no sockets, nothing cabled. Knobs elsewhere are
+  // put on them (patch.assign: { from: module, axis, to: [module, knob], lo, hi, inv }, lo and hi
+  // being places on the knob's travel).
+  MODULES.macroknob = { name: 'Macro knob', group: 'In / out', inputs: [], outputs: [], params: [k('value', 'Value', 0, 1, 0)], make: () => () => {} };
+  MODULES.xypad = { name: 'XY pad', group: 'In / out', inputs: [], outputs: [], params: [k('x', 'X', 0, 1, 0), k('y', 'Y', 0, 1, 0)], make: () => () => {} };
+
+  // Whole octaves up or down, beside the semitones. (The wavetable has had its own all along.)
+  for (const type of ['osc', 'swarm', 'union', 'sampler']) {
+    const def = MODULES[type], make = def.make, at = def.params.findIndex((c) => c.key === 'semi');
+    def.params = [...def.params.slice(0, at), k('oct', 'Octave', -4, 4, 0, (v) => `${Math.round(v) > 0 ? '+' : ''}${Math.round(v)}`), ...def.params.slice(at)];
+    def.make = (x, state) => {
+      const tick = make(x, state);
+      return (i, out) => {
+        const p = x.p, octaves = Math.round(p.oct);
+        if (!octaves) return tick(i, out);
+        const semi = p.semi;
+        p.semi = semi + 12 * octaves;
+        tick(i, out);
+        p.semi = semi;
+      };
+    };
+  }
+
+  // Every source of sound has a level of its own (1 is as it was).
+  for (const type of ['osc', 'swarm', 'union', 'sampler', 'noise']) {
+    const def = MODULES[type], make = def.make, count = def.outputs.length;
+    def.params = [...def.params, k('level', 'Level', 0, 1, 1)];
+    def.make = (x, state) => {
+      const tick = make(x, state);
+      return (i, out) => {
+        tick(i, out);
+        const level = x.p.level;
+        if (level !== 1) for (let n = 0; n < count; n++) out[n] *= level;
+      };
+    };
+  }
+
   // Every knob that sets a speed can instead keep time: a note value at the song's tempo.
   for (const type of ['lfo', 'chorus', 'life']) {
     const def = MODULES[type], make = def.make, at = def.params.findIndex((c) => c.key === 'rate');
@@ -2208,7 +2383,7 @@
   MODULES.pitchunit = { name: 'Pitch unit', group: 'Data', hidden: true, inputs: [['in', 'pitch']], outputs: ['out'], params: [],
     make: (x) => (i, out) => { out[0] = UNITS[x.p.as](i(0)); } };
 
-  const api = { inputSpan, reach, upward, wavetableFrom, wavetableView, WARPS, SPREADS, TABLE_NAMES, rangeOf, travelOf, valueAt, filterStream, filterResponse, BARE, keyed, wireKeys, stepAt, preview, sampleOf, withMidi, DEPTH, turned, knobOf, EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, TIMES, loopNotes, ringing, defaults, compile, voice, stream, stereo, tail };
+  const api = { slicesOf, feedbackProbe, assigned, inputSpan, reach, upward, wavetableFrom, wavetableView, WARPS, SPREADS, TABLE_NAMES, rangeOf, travelOf, valueAt, filterStream, filterResponse, BARE, keyed, wireKeys, stepAt, preview, sampleOf, withMidi, DEPTH, turned, knobOf, EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, TIMES, loopNotes, ringing, defaults, compile, voice, stream, stereo, tail };
   api.source = String(modularModule); // for the audio thread and the workers
   if (typeof module !== 'undefined') module.exports = api;
   else root.Modular = api;

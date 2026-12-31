@@ -218,18 +218,23 @@
         line.set(spec);
         list.push({ id, track, line, spec, pos: 0, length: spec.length, fading: false, level: 1, step: 0 });
       },
-      // A note already worked out, as a recording: it goes the same way as the rest.
-      play({ id, track, data }) {
+      // A note already worked out, as a recording: it goes the same way as the rest. With `loop`
+      // ([from, to], in samples) it goes round between those until it is let go.
+      play({ id, track, data, loop }) {
         const held = list.filter((v) => !v.fading), own = scratch();
         if (held.length >= KEY_VOICES) fadeOut(held[0], 0.005);
         let pos = 0;
         const pull = (n) => {
           const out = own(n);
-          out.forEach((ch, c) => { ch.fill(0); ch.set(data[c].subarray(pos, pos + n)); });
+          out.forEach((ch, c) => {
+            ch.fill(0);
+            if (!loop) return ch.set(data[c].subarray(pos, pos + n));
+            for (let i = 0, at = pos; i < n; i++, at++) ch[i] = data[c][at < loop[1] ? at : loop[0] + ((at - loop[0]) % (loop[1] - loop[0]))];
+          });
           pos += n;
           return out;
         };
-        list.push({ id, track, line: { set() {}, pull }, spec: {}, pos: 0, length: data[0].length, fading: false, level: 1, step: 0 });
+        list.push({ id, track, line: { set() {}, pull }, spec: {}, pos: 0, length: loop ? 3600 * sr : data[0].length, fading: false, level: 1, step: 0 });
       },
       off(id, release) {
         for (const v of list) if (v.id === id && !v.fading) fadeOut(v, Math.max(0.01, release));
@@ -884,7 +889,11 @@
       formant: (pull) => streamed(DSP.formantStream(sr), [])(pull),
       sublevel: (pull) => streamed(DSP.subLevelStream(sr), ['freqHz'])(pull),
       patch: (pull) => streamed(root.Modular.stream(sr), ['mix'])(pull),
-      multifilter: (pull) => streamed(root.Modular.filterStream(sr), ['mix'])(pull),
+      multifilter(pull) {
+        // (A curve or modulator on the filter's kind puts a number in "type": that wins.)
+        const stream = root.Modular.filterStream(sr);
+        return streamed({ process: (p, l, r, out) => stream.process(typeof p.type === 'number' ? p : { ...p, type: p.filterType }, l, r, out) }, ['mix'])(pull);
+      },
       compressor: (pull) => streamed(DSP.compressorStream(sr), ['thresholdDb', 'ratio', 'kneeDb', 'makeupDb', 'mix'])(pull),
       clipper(pull) {
         let was = null;

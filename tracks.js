@@ -1378,13 +1378,14 @@ function drawRoll() {
 
 // Plays a sound (one channel or two) straight to the speakers. Returns what lets it go early,
 // fading over `release` seconds.
-function playOnce(channels) {
+function playOnce(channels, loop) {
   audioContext = audioContext || new AudioContext();
   audioContext.resume();
   const buffer = audioContext.createBuffer(channels.length, channels[0].length, state.sr);
   channels.forEach((data, c) => buffer.copyToChannel(data, c));
   const node = audioContext.createBufferSource();
   node.buffer = buffer;
+  if (loop) Object.assign(node, { loop: true, loopStart: loop[0] / state.sr, loopEnd: loop[1] / state.sr });
   const level = audioContext.createGain();
   node.connect(level).connect(audioContext.destination);
   node.start();
@@ -1420,12 +1421,18 @@ function oneNote(track, pitch, held, seconds) {
 // returned lets it go.
 function playNote(track, pitch, held, seconds, holding) {
   const times = noteTimes(track, held, seconds);
+  // (The limits on length are for a note tried out; a held one gets all of it.)
+  if (holding) times.length = Math.max(times.length, Math.round(state.sr * seconds));
   const let_go = holding
     ? Instruments.press(track, { pitch, start: 0, length: LONGEST * 2 }, LONGEST * state.sr) // (beats at 120 a minute)
     : Instruments.press(track, { pitch, start: 0, length: times.held }, times.length);
   if (let_go) return let_go;
-  const made = oneNote(track, pitch, held, seconds);
-  const stop = Instruments.ring(track, made) || playOnce(made);
+  // A looping painted sound held down goes round till the key comes up, however long that is.
+  const painted = holding && track.instrument === 'Paint' ? soundOf(track) : null;
+  const round = painted?.mode === 'loop' ? Paint.loopBuffer(painted, state.sr, grid().bpm, pitch - painted.root) : null;
+  const made = round ? [round.data] : holding ? Midi.channels([{ pitch, start: 0, length: held }], track.instrument, state.sr, 120, 0, times.length, soundOf(track)) : oneNote(track, pitch, held, seconds);
+  const loop = round ? [round.intro, round.data.length] : undefined;
+  const stop = Instruments.ring(track, made, loop) || playOnce(made, loop);
   if (track.instrument !== 'Resynth') return stop;
   // Its screen shows how far through the sound the note is.
   const released = ResynthUI.heard(track, times.held / 2);
@@ -1462,7 +1469,7 @@ function playKey(track, step) {
   return sound(track, MidiTools.locked(track, 12 * (keyOctave + 1) + step));
 }
 
-const HOLD = 6; // how long a held note lasts, where it has to be made whole before it can be heard
+const HOLD = 30; // how long a held note lasts, where it has to be made whole before it can be heard
 const LONGEST = 600; // and where it is made as it plays: till it is let go
 
 // ---------------------------------------------------------------- recording what is played

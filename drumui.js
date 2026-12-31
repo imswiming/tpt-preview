@@ -113,8 +113,12 @@ const DrumUI = (() => {
     };
     canvas.onpointerup = () => { if (drag) { drag = null; refresh(); settled(track); } };
     canvas.oncontextmenu = (e) => e.preventDefault();
-    canvas.ondblclick = (e) => { // a new point on a tone's pitch line
-      const [x, y] = at(e), t = (x / SPECTRUM.w) * ms;
+    canvas.ondblclick = (e) => { // a new point on a tone's pitch line, or an old one taken away
+      const [x, y] = at(e), t = (x / SPECTRUM.w) * ms, hit = near(x, y);
+      if (hit && hit.hd.kind === 'pitch') {
+        if (hit.hd.index) { hit.hd.block.pitch.splice(hit.hd.index, 1); refresh(); settled(track); }
+        return;
+      }
       const tone = voice.blocks.filter((b) => b.type === 'tone').sort((a, b) => Math.abs(logY(a.freq * 2 ** (DS.curveAt(a.pitch, t) / 12), SPECTRUM.h) - y) - Math.abs(logY(b.freq * 2 ** (DS.curveAt(b.pitch, t) / 12), SPECTRUM.h) - y))[0];
       if (!tone || Math.abs(logY(tone.freq * 2 ** (DS.curveAt(tone.pitch, t) / 12), SPECTRUM.h) - y) > 14) return;
       tone.pitch = tone.pitch || [[0, 0]];
@@ -148,7 +152,7 @@ const DrumUI = (() => {
     canvas.onpointerdown = (e) => {
       const [x, y] = at(e);
       drag = points.findIndex((p) => Math.hypot(X(p[0]) - x, Y(p[1]) - y) < 9);
-      if (e.button === 2) { if (drag > 0 || (drag === 0 && points.length > 1 && !o.keepFirst)) { points.splice(drag, 1); onchange(true); paint(); } drag = -1; e.preventDefault(); return; }
+      if (e.button === 2 || (e.detail >= 2 && drag >= 0)) { if (drag > 0 || (drag === 0 && points.length > 1 && !o.keepFirst)) { points.splice(drag, 1); onchange(true); paint(); } drag = -1; e.preventDefault(); return; }
       if (drag < 0) { points.push([unX(x), Math.max(o.ymin, Math.min(o.ymax, unY(y)))]); points.sort((a, b) => a[0] - b[0]); drag = points.findIndex((p) => Math.abs(X(p[0]) - x) < 1); onchange(false); paint(); }
       canvas.setPointerCapture(e.pointerId);
     };

@@ -285,7 +285,8 @@
       params: () => ({ type: 3, cutoff: 1000, res: 0.3, drive: 1, vary: 0.3, mix: 1 }),
       get choices() { return { type: (root.Modular || require('./modular.js')).MODULES.multi.params[0].names }; },
       stream: (DSP, sr) => (root.Modular || require('./modular.js')).filterStream(sr),
-      live: (p) => ({ type: 'multifilter', ...p }),
+      // (Its own "type" is which filter; the stage's "type" is which effect, so the first travels as filterType.)
+      live: (p) => ({ ...p, type: 'multifilter', filterType: p.type }),
       apply: (DSP, t, sr, p) => {
         const out = (root.Modular || require('./modular.js')).filterStream(sr).process(p, t[0], t[1] || t[0]);
         return t.length > 1 ? out : [out[0]];

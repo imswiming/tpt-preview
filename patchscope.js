@@ -84,7 +84,7 @@ const PatchScope = (() => {
       if (data) draw();
     } })));
     const canvas = canvases.wave;
-    const me = { open, from, pinned: false };
+    const me = { open, from, pinned: false, into: cable.to, fed: !!cable.fb };
     const pin = el('button', { className: 'pin', textContent: 'Pin', title: 'Keep this scope; the next cable you click gets one of its own', onclick: () => {
       me.pinned = !me.pinned;
       pin.classList.toggle('on', me.pinned);
@@ -112,7 +112,7 @@ const PatchScope = (() => {
       time: () => begin + r.done / r.rate,
     };
     r.env = env;
-    r.compile = () => { r.tick = Modular.compile(r.patch, env, r.states, from); };
+    r.compile = () => { r.tick = Modular.compile(r.patch, env, r.states, cable.fb ? Modular.feedbackProbe(r.patch, from, cable.to) : from); };
     r.compile();
     r.ring = new Float32Array(Math.ceil(span * r.rate * 2) + 2);
     return r;
@@ -299,7 +299,9 @@ const PatchScope = (() => {
   }
 
   let scopes = [], dock = null, frame = 0;
-  const same = (scope, cable) => scope.from[0] === cable.from[0] && scope.from[1] === cable.from[1] && scope.from[2] === cable.as;
+  // (A cable with feedback has a scope of its own: it shows the far side of the last time round.)
+  const same = (scope, cable) => scope.from[0] === cable.from[0] && scope.from[1] === cable.from[1] && scope.from[2] === cable.as
+    && scope.fed === !!cable.fb && (!scope.fed || (scope.into[0] === cable.to[0] && scope.into[1] === cable.to[1]));
   function drop(scope) {
     scope.box.remove();
     scopes = scopes.filter((x) => x !== scope);

@@ -17,8 +17,14 @@ const PaintUI = (() => {
   function commit(more) {
     track.paint = { ...track.paint, ...more };
     clearTimeout(settle);
-    settle = setTimeout(() => { if (state.tracks.includes(track)) notesChanged(track); if (player) start(true); }, 120);
+    settle = setTimeout(() => { if (state.tracks.includes(track)) notesChanged(track); if (player) start(true); ready(); }, 120);
     picture();
+  }
+  // A looping sound's root note is made while nothing else is going on, so a key plays it at once.
+  let readying = 0;
+  function ready() {
+    clearTimeout(readying);
+    readying = setTimeout(() => { const s = track && track.paint; if (s && s.mode === 'loop' && state.tracks.includes(track)) Paint.loopBuffer(s, state.sr || 48000, grid().bpm, 0); }, 60);
   }
   const remember = () => { undo.push(spec()); if (undo.length > 40) undo.shift(); redo = []; };
   const setLayer = (more, keep) => { if (!keep) remember(); commit({ layers: spec().layers.map((l, n) => (n === chosen ? { ...l, ...more } : l)) }); };
@@ -49,6 +55,13 @@ const PaintUI = (() => {
       g.putImageData(img, 0, 0);
     });
   }
+  // Where the loop's marks are on the canvas (0 to 1): its bounds, the bound it wraps at and how far
+  // the blend reaches from there.
+  function loopMarks(s) {
+    const a = Math.max(0, Math.min(0.98, s.loopStart || 0)), b = Math.max(a + 0.02, Math.min(1, s.loopEnd ?? 1)), back = s.direction === 'backward';
+    const edge = back ? a : b, mark = edge + (back ? 1 : -1) * (((s.blend || 0) * (b - a)) / 2);
+    return { a, b, edge, mark };
+  }
   // Octave lines, beat lines, the brush outline and the playing head.
   let pointer = null, dragged = null;
   function guides() {
@@ -67,6 +80,10 @@ const PaintUI = (() => {
       g.fillStyle = 'rgba(255,255,255,0.12)'; g.fillRect(0, y, w, 1);
       g.fillStyle = 'rgba(255,255,255,0.55)'; g.fillText(`A${Math.log2(f / 55) + 1}`, 3, y - 2);
     }
+    // 50 Hz marked, and the bottom of the canvas.
+    const low = h - (P.rowOfHz(50) + 0.5) * sy;
+    g.fillStyle = 'rgba(127,255,212,0.35)'; g.fillRect(0, low, w, 1);
+    g.fillStyle = 'rgba(127,255,212,0.9)'; g.fillText('50 Hz', 28, low + 10); g.fillText(`${Math.round(P.hzOfRow(0))} Hz`, 3, h - 3);
     const beats = s.sync ? s.beats : 8;
     g.fillStyle = 'rgba(255,255,255,0.1)';
     for (let i = 1; i < beats; i++) g.fillRect(U(i / beats), 0, 1, h);
@@ -89,10 +106,26 @@ const PaintUI = (() => {
         }
       }
     }
+    if (s.mode === 'loop') {
+      // The loop's bounds, with a tab to drag each by, and the stretch it blends over.
+      const { a, b, edge, mark } = loopMarks(s);
+      g.fillStyle = 'rgba(0,0,0,0.45)';
+      g.fillRect(0, 0, U(a), h);
+      g.fillRect(U(b), 0, w - U(b), h);
+      g.fillStyle = 'rgba(255,200,60,0.22)';
+      g.fillRect(Math.min(U(edge), U(mark)), 0, Math.abs(U(mark) - U(edge)), h);
+      g.strokeStyle = 'rgba(255,200,60,0.9)';
+      g.beginPath(); g.moveTo(U(edge), h); g.lineTo(U(mark), 0); g.stroke();
+      g.fillStyle = '#ffc83c';
+      for (const x of [a, b]) { g.fillRect(U(x) - 1, 0, 2, h); g.fillRect(Math.max(0, Math.min(w - 12, U(x) - 6)), 0, 12, 14); }
+      g.beginPath(); g.arc(Math.max(7, Math.min(w - 7, U(mark))), 24, 6, 0, 2 * Math.PI); g.fill();
+      g.fillText(`blend ${Math.round((s.blend || 0) * 100)}%`, Math.min(w - 70, U(mark) + 9), 28);
+    }
     if (player) {
       const L = P.length(s, grid().bpm);
       let u = (audioContext.currentTime - started) / L;
-      if (s.direction === 'ping-pong') { u %= 2; if (u > 1) u = 2 - u; } else { u = s.mode === 'loop' ? u % 1 : Math.min(1, u); if (s.direction === 'backward') u = 1 - u; }
+      if (P.bounded(s)) { u = P.loopHead(s, u); if (s.direction === 'backward') u = 1 - u; }
+      else if (s.direction === 'ping-pong') { u %= 2; if (u > 1) u = 2 - u; } else { u = s.mode === 'loop' ? u % 1 : Math.min(1, u); if (s.direction === 'backward') u = 1 - u; }
       g.fillStyle = '#7fffd4';
       g.fillRect(U(u) - 1, 0, 2, h);
       wav.frame(u);
@@ -116,14 +149,18 @@ const PaintUI = (() => {
     audioContext = audioContext || new AudioContext();
     audioContext.resume();
     const loops = s.mode === 'loop', period = loops && s.direction === 'ping-pong' ? 2 * L : L;
-    const data = wav.soundFor(loops ? period : L);
-    const buffer = audioContext.createBuffer(1, loops ? period : data.length, sr);
+    const own = P.bounded(s) ? P.loopBuffer(s, sr, bpm) : null;
+    const data = own ? own.data : wav.soundFor(loops ? period : L);
+    const buffer = audioContext.createBuffer(1, loops && !own ? period : data.length, sr);
     buffer.copyToChannel(data.subarray(0, buffer.length), 0);
-    const was = keep && player ? (audioContext.currentTime - started) % (period / sr) : 0;
+    let was = keep && player ? audioContext.currentTime - started : 0;
+    if (own) { if (was * sr >= data.length) was = (own.intro + ((was * sr - own.intro) % own.period)) / sr; }
+    else if (keep && player) was %= period / sr;
     if (player) { player.onended = null; player.stop(); }
     player = audioContext.createBufferSource();
     player.buffer = buffer;
     player.loop = loops;
+    if (own) { player.loopStart = own.intro / sr; player.loopEnd = data.length / sr; }
     player.connect(audioContext.destination);
     player.onended = () => stopIt();
     player.start(0, loops ? was : Math.min(was, buffer.duration - 0.01));
@@ -135,9 +172,35 @@ const PaintUI = (() => {
   function wire() {
     const cell = (e) => { const r = over.getBoundingClientRect(), [va, vb] = wav.shared(); return [(va + ((e.clientX - r.left) / r.width) * (vb - va)) * W - 0.5, (1 - (e.clientY - r.top) / r.height) * H - 0.5]; };
     over.onpointerleave = () => { pointer = null; };
-    over.onpointermove = (e) => { pointer = cell(e); };
+    // A loop's tabs and the blend's dot, at the top of the canvas.
+    const grip = (e) => {
+      const s = spec();
+      if (s.mode !== 'loop') return null;
+      const r = over.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, [va, vb] = wav.shared();
+      const U = (u) => ((u - va) / (vb - va)) * r.width, { a, b, mark } = loopMarks(s), zoom = r.width / over.clientWidth || 1;
+      if (y > 32 * zoom) return null;
+      if (y > 16 * zoom) return Math.abs(x - Math.max(7, Math.min(r.width - 7, U(mark)))) < 10 * zoom ? 'blend' : null;
+      const near = [['loopStart', a], ['loopEnd', b]].map(([key, u]) => [Math.abs(x - Math.max(6, Math.min(r.width - 6, U(u)))), key]).sort((p, q) => p[0] - q[0])[0];
+      return near[0] < 9 * zoom ? near[1] : null;
+    };
+    const dragLoop = (down, what) => {
+      const moveTo = (e) => {
+        const r = over.getBoundingClientRect(), [va, vb] = wav.shared(), u = Math.max(0, Math.min(1, va + ((e.clientX - r.left) / r.width) * (vb - va)));
+        const s = spec(), { a, b } = loopMarks(s);
+        const more = what === 'loopStart' ? { loopStart: Math.min(u, b - 0.02) } : what === 'loopEnd' ? { loopEnd: Math.max(u, a + 0.02) }
+          : { blend: Math.max(0, Math.min(1, (s.direction === 'backward' ? u - a : b - u) / ((b - a) / 2))) };
+        commit(Object.fromEntries(Object.entries(more).map(([key, v]) => [key, Math.round(v * 1000) / 1000])));
+      };
+      const up = () => { window.removeEventListener('pointermove', moveTo); window.removeEventListener('pointerup', up); show(); };
+      remember();
+      window.addEventListener('pointermove', moveTo);
+      window.addEventListener('pointerup', up);
+    };
+    over.onpointermove = (e) => { pointer = cell(e); over.style.cursor = grip(e) ? 'ew-resize' : ''; };
     over.onpointerdown = (down) => {
       down.preventDefault();
+      const held = grip(down);
+      if (held) return dragLoop(down, held);
       if (picking()) return wav.paintDown(down, cell, over);
       if (!current().visible) return status('That layer is hidden.');
       const from = cell(down), shaped = tool === 'line' || tool === 'rect' || tool === 'ellipse';
@@ -241,11 +304,14 @@ const PaintUI = (() => {
     const px = (v) => `${Math.round(v)}`, pct = (v) => `${Math.round(v * 100)}%`;
     panel.querySelector('.paintHead').replaceChildren(make('strong', { textContent: 'PAINT SYNTH' }),
       button('▶ Play', 'Space', () => (player ? stopIt() : start()), 'playPaint'),
-      choice('Plays ', s.mode, [['once', 'One shot'], ['loop', 'Looping']], (v) => commit({ mode: v })),
+      choice('Plays ', s.mode, [['once', 'One shot'], ['loop', 'Looping']], (v) => { commit({ mode: v }); show(); }),
       choice('Direction ', s.direction, [['forward', 'Forwards'], ['backward', 'Backwards'], ['ping-pong', 'Ping-pong']], (v) => commit({ direction: v })),
-      choice('Timed in ', s.sync ? 'beats' : 'seconds', [['seconds', 'Seconds'], ['beats', 'Beats']], (v) => { commit({ sync: v === 'beats' }); show(); }),
-      s.sync ? choice('Across ', String(s.beats), [0.25, 0.5, 1, 2, 4, 8, 16, 32].map((b) => [String(b), `${b} beat${b === 1 ? '' : 's'}`]), (v) => commit({ beats: Number(v) }))
-        : slider('One pass ', Math.log10(s.seconds), -1.3, 1.5, 0.005, (v) => `${(10 ** v).toFixed(2)} s`, (v) => commit({ seconds: +(10 ** v).toFixed(3) }), 'How long the head takes to cross the canvas'),
+      ...(s.mode === 'loop' ? [slider('Loop blend ', s.blend || 0, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => commit({ blend: v }), 'How much of the loop its end and start are crossfaded over (drag the yellow dot on the canvas)')] : []),
+      // Speed: free (a time for one pass, hurried or slowed) or a note value at the song's tempo.
+      choice('Speed ', s.sync ? 'beats' : 'seconds', [['seconds', 'Free'], ['beats', 'Synced to BPM']], (v) => { commit({ sync: v === 'beats', speed: 1 }); show(); }),
+      ...(s.sync ? [choice('One pass ', String(s.beats), [['1/16', 0.25], ['1/8 triplet', 1 / 3], ['1/8', 0.5], ['1/4 triplet', 2 / 3], ['1/4', 1], ['1/2', 2], ['1 bar', 4], ['2 bars', 8], ['4 bars', 16], ['8 bars', 32]].map(([name, beats]) => [String(beats), name]), (v) => commit({ beats: Number(v) }), 'The note value the head takes to cross the canvas')]
+        : [slider('One pass ', Math.log10(s.seconds), -1.3, 1.5, 0.005, (v) => `${(10 ** v).toFixed(2)} s`, (v) => commit({ seconds: +(10 ** v).toFixed(3) }), 'How long the head takes to cross the canvas'),
+          slider('× ', Math.log2(s.speed || 1), -3, 3, 0.05, (v) => `×${(2 ** v).toFixed(2)}`, (v) => commit({ speed: +(2 ** v).toFixed(3) }), 'Faster or slower, without changing the pitch')]),
       choice('Root ', String(s.root), Array.from({ length: 73 }, (_, i) => [String(24 + i), noteName2(24 + i)]), (v) => commit({ root: Number(v) }), 'The note that plays the canvas as painted'),
       slider('Level ', s.gainDb, -24, 24, 0.5, (v) => `${v} dB`, (v) => commit({ gainDb: v })),
       button('Undo', 'Ctrl+Z', () => step(undo, redo)), button('Redo', 'Ctrl+Y', () => step(redo, undo)),
@@ -271,6 +337,7 @@ const PaintUI = (() => {
   function close() { stopIt(); panel.hidden = true; showChain(); showRoll(); }
 
   function open(t) {
+    if (t.paint) Paint.upgrade(t.paint.layers); // (before any brush touches it)
     if (!panel) {
       canvas = make('canvas', { width: W, height: H, className: 'paintCanvas' });
       over = make('canvas', { className: 'paintOver' });

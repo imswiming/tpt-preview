@@ -3,8 +3,20 @@
 (function paintModule(root) {
   'use strict';
 
-  const COLS = 512, ROWS = 240, LOW = 30, HIGH = 16000, TAU = 2 * Math.PI, RANGE = 60;
-  const PER_OCTAVE = (ROWS - 1) / Math.log2(HIGH / LOW);
+  // The canvas was 240 rows from 30 Hz; `UNDER` more have since gone in below (to about 20 Hz), so
+  // that 50 Hz is well clear of the bottom. The spacing is as it was, so paintings keep their pitches.
+  const COLS = 512, WAS = 240, UNDER = 16, ROWS = WAS + UNDER, HIGH = 16000, TAU = 2 * Math.PI, RANGE = 60;
+  const PER_OCTAVE = (WAS - 1) / Math.log2(HIGH / 30), LOW = 30 * 2 ** (-UNDER / PER_OCTAVE);
+  // A painting saved on the shorter canvas is put where it was on this one.
+  function upgrade(layers) {
+    for (const l of layers) {
+      if (!l.data || l.data.length !== COLS * WAS) continue;
+      const data = new Float32Array(COLS * ROWS);
+      data.set(l.data, COLS * UNDER);
+      l.data = data;
+    }
+    return layers;
+  }
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
   const hzOfRow = (r) => LOW * 2 ** (r / PER_OCTAVE);
   const rowOfHz = (f) => Math.log2(f / LOW) * PER_OCTAVE;
@@ -13,10 +25,11 @@
 
   const BLENDS = ['add', 'subtract', 'replace', 'mask'], KINDS = ['tone', 'noise'];
   const layer = (name, kind = 'tone') => ({ name, kind, blend: 'add', visible: true, opacity: 1, data: new Float32Array(COLS * ROWS) });
-  const fresh = () => ({ layers: [layer('Layer 1')], seconds: 2, sync: false, beats: 4, mode: 'once', direction: 'forward', root: 60, release: 80, gainDb: 0 });
+  const fresh = () => ({ layers: [layer('Layer 1')], seconds: 2, sync: false, beats: 4, mode: 'once', direction: 'forward', root: 60, release: 80, gainDb: 0, loopStart: 0, loopEnd: 1, blend: 0, speed: 1 });
 
   // What the layers add up to, bottom first: [tones, noise].
   function composite(layers) {
+    upgrade(layers);
     const tone = new Float32Array(COLS * ROWS), noise = new Float32Array(COLS * ROWS);
     for (const l of layers) {
       if (!l.visible || !l.opacity) continue;
@@ -402,7 +415,8 @@
   }
 
   // ----------------------------------------------------------------- synthesis
-  const length = (p, bpm) => (p.sync ? (p.beats * 60) / (bpm || 120) : p.seconds);
+  // (`speed` hurries or slows the head across the canvas; the pitches stay where they are painted.)
+  const length = (p, bpm) => (p.sync ? (p.beats * 60) / (bpm || 120) : p.seconds) / (p.speed || 1);
 
   // The painted part of one note: every row a sine wave (for noise, one whose pitch jitters) following
   // its brightness.
@@ -433,7 +447,11 @@
           if (was || now) {
             const by = (now - was) / count;
             let a = was;
-            for (let i = 0; i < count; i++) { a += by; out[i0 + i] += a * Math.sin(phase); phase += step; }
+            // (The sine is turned round a step at a time: far quicker than working each one out.)
+            let s = Math.sin(phase), c = Math.cos(phase);
+            const ds = Math.sin(step), dc = Math.cos(step);
+            for (let i = 0, j = i0; i < count; i++, j++) { a += by; out[j] += a * s; const next = s * dc + c * ds; c = c * dc - s * ds; s = next; }
+            phase += step * count;
           } else phase += step * count;
           if (jitter) phase += (random() - 0.5) * 1.5;
           phase %= TAU;
@@ -474,9 +492,67 @@
     }
     return out;
   }
-  const render = (p, semis, held, sr, bpm) => finish(raw(p, semis, held, sr, bpm), p, semis, held, sr, bpm);
+  // ------------------------------------------------------------ loop bounds and blend
+  // A loop with bounds of its own (or a blend) is made from one pass of the canvas: played from the
+  // start to the far bound, then round between the two. `blend` (0 to 1) is how much of the loop, up
+  // to half of it, the end and the start are crossfaded over.
+  const bounded = (p) => p.mode === 'loop' && ((p.loopStart || 0) > 0 || (p.loopEnd ?? 1) < 1 || (p.blend || 0) > 0);
+  // The bounds in the order they are played (backwards, the canvas is read from its right).
+  function loopBounds(p) {
+    const a = clamp(p.loopStart || 0, 0, 0.98), b = clamp(p.loopEnd ?? 1, a + 0.02, 1);
+    const [lo, hi] = p.direction === 'backward' ? [1 - b, 1 - a] : [a, b];
+    return { lo, hi, fade: p.direction === 'ping-pong' ? 0 : (clamp(p.blend || 0, 0, 1) * (hi - lo)) / 2 };
+  }
+  // Where the head is in one pass (0 to 1) after `t` passes' worth of time.
+  function loopHead(p, t) {
+    const { lo, hi, fade } = loopBounds(p), span = hi - lo;
+    if (p.direction === 'ping-pong') { if (t <= hi) return t; const c = (t - hi) % (2 * span); return c < span ? hi - c : lo + c - span; }
+    return t <= hi - fade ? t : lo + ((t - (hi - fade)) % (span - fade));
+  }
+  const oncePass = (p) => ({ ...p, mode: 'once', direction: p.direction === 'backward' ? 'backward' : 'forward' });
+  // `total` samples of the loop. Also: where WebAudio may repeat it from (`intro`), and how often.
+  function loopSound(pass, p, total) {
+    const n = pass.length, at = loopBounds(p), lo = Math.round(at.lo * n), hi = Math.round(at.hi * n), span = hi - lo, out = new Float32Array(total);
+    if (p.direction === 'ping-pong') {
+      for (let i = 0; i < total; i++) { const c = i < hi ? -1 : (i - hi) % (2 * span); out[i] = pass[c < 0 ? i : c < span ? hi - 1 - c : lo + c - span]; }
+      return out;
+    }
+    // (Never quite a hard cut: a few samples are always crossfaded, or it clicks.)
+    const f = Math.min(span >> 1, Math.max(64, Math.round(at.fade * n))), period = span - f;
+    for (let i = 0; i < total; i++) {
+      if (i < hi - f) { out[i] = pass[i]; continue; }
+      const c = (i - (hi - f)) % period;
+      if (c >= f) { out[i] = pass[lo + c]; continue; }
+      const w = ((c + 0.5) / f) * (Math.PI / 2);
+      out[i] = pass[hi - f + c] * Math.cos(w) + pass[lo + c] * Math.sin(w);
+    }
+    return out;
+  }
+  // The way in and one time round, and where the time round starts: what a player repeats. `semis`
+  // from the root.
+  const loops = new WeakMap(); // the painting -> pitch, rate and tempo -> its loop
+  function loopBuffer(p, sr, bpm, semis = 0) {
+    let kept = loops.get(p);
+    if (!kept) loops.set(p, (kept = new Map()));
+    const key = `${semis}|${sr}|${p.sync ? bpm : 0}`;
+    if (!kept.has(key)) { if (kept.size > 40) kept.clear(); kept.set(key, makeLoop(p, sr, bpm, semis)); }
+    return kept.get(key);
+  }
+  function makeLoop(p, sr, bpm, semis) {
+    const pass = render(oncePass(p), semis, 0, sr, bpm), n = pass.length, at = loopBounds(p);
+    const lo = Math.round(at.lo * n), hi = Math.round(at.hi * n), span = hi - lo, ping = p.direction === 'ping-pong';
+    const f = ping ? 0 : Math.min(span >> 1, Math.max(64, Math.round(at.fade * n))), intro = ping ? hi : hi - f, period = ping ? 2 * span : span - f;
+    return { data: loopSound(pass, p, intro + period), intro, period };
+  }
+  function render(p, semis, held, sr, bpm) {
+    if (!bounded(p)) return finish(raw(p, semis, held, sr, bpm), p, semis, held, sr, bpm);
+    const release = Math.max(64, Math.round((p.release / 1000) * sr));
+    const out = loopSound(render(oncePass(p), semis, 0, sr, bpm), p, held + release);
+    for (let i = 0; i < out.length; i++) out[i] *= Math.min(1, i / 96, (out.length - i) / 96) * (i < held ? 1 : Math.max(0, 1 - (i - held) / release));
+    return out;
+  }
 
-  const api = { COLS, ROWS, TOOLS, SHAPES, BRUSH, BLENDS, KINDS, FILTERS, layer, fresh, composite, weight, dab, stroke, shape, shift, filter, fromSound, raw, finish, render, length,
+  const api = { upgrade, bounded, loopBounds, loopHead, loopBuffer, COLS, ROWS, TOOLS, SHAPES, BRUSH, BLENDS, KINDS, FILTERS, layer, fresh, composite, weight, dab, stroke, shape, shift, filter, fromSound, raw, finish, render, length,
     WAVE_MODES, WAVE_SHAPES, waveLayer, spansAt, write, rub, content, mixWave, brushWave, overlay, resample, reverse, gain, volume, fadeWave, smoothWave, sharpenWave, pitchWave, stretchWave,
     inRegion, lasso, grab, clearRegion, putPiece, pieceReverse, pieceVolume, pieceGain, pieceFade, pieceSmooth, pieceSharpen, piecePitch, pieceStretch, hzOfRow, rowOfHz, PER_OCTAVE };
   if (typeof module !== 'undefined') module.exports = api;

@@ -77,7 +77,7 @@ const PatchUI = (() => {
     const view = panel.querySelector('#patchScroll');
     const empty = (e) => e.target === view || e.target === world || e.target === cables;
     view.addEventListener('pointerdown', (e) => {
-      const hit = e.target.closest('.patchModule')?.querySelector('[data-port]')?.dataset.port.split(':')[0];
+      const hit = e.target.closest('.patchModule')?.dataset.id;
       if (e.target.closest('.copies')) return;
       if (hit ? hit !== active : empty(e) && active) { active = hit || null; marked(); }
     }, true);
@@ -267,7 +267,7 @@ const PatchUI = (() => {
 
   // ---- the module last pressed, and copying it
   let active = null;
-  const elementOf = (id) => world.querySelector(`[data-port^="${id}:"]`)?.closest('.patchModule');
+  const elementOf = (id) => world.querySelector(`.patchModule[data-id="${id}"]`);
   // The input a signal goes through a module by, or -1 for one that only makes signals.
   const mainInput = (type) => ['in', 'left', 'a'].map((k) => MODULES[type].inputs.findIndex((i) => i[0] === k)).find((i) => i >= 0) ?? -1;
 
@@ -307,11 +307,13 @@ const PatchUI = (() => {
 
   // The buttons over the module last pressed.
   function marked() {
+    macroBar();
     for (const el of world.querySelectorAll('.patchModule.active')) el.classList.remove('active');
     for (const el of world.querySelectorAll('.copies')) el.remove();
     const m = active && open.patch().modules.find((x) => x.id === active), el = m && elementOf(active);
     if (!el || m.type === 'out' || m.type === 'midi') return;
     el.classList.add('active');
+    if (MACROS.includes(m.type)) return; // nothing goes through it, so there is nothing to copy it beside
     const series = mainInput(m.type) >= 0 && MODULES[m.type].outputs.length > 0;
     const button = (text, how, title, can) => make('button', { textContent: text, title: can ? title : 'This module takes no signal in, so a copy can only go beside it', disabled: !can, onclick: (e) => { e.stopPropagation(); duplicate(m.id, how); } });
     el.append(make('div', { className: 'copies', onpointerdown: (e) => e.stopPropagation() },
@@ -337,6 +339,7 @@ const PatchUI = (() => {
         if (copying) {
           dragged = box.cloneNode(true);
           dragged.querySelector('.copies')?.remove();
+          delete dragged.dataset.id;
           for (const el of dragged.querySelectorAll('[data-port], [data-knob]')) { delete el.dataset.port; delete el.dataset.knob; }
           dragged.style.opacity = 0.7;
           dragged.style.pointerEvents = 'none';
@@ -651,8 +654,36 @@ const PatchUI = (() => {
       units = make('span', { className: 'choice' }, 'Send as ', ...[[undefined, 'Pitch'], ['hz', 'Hz'], ['ms', 'ms']].map(([as, label]) =>
         make('button', { textContent: label, className: c.as === as ? 'on' : '', onclick: () => sendAs(c, as) })));
     }
-    const extra = make('span', { className: 'choice' }, make('button', { textContent: c.mute ? 'Muted' : 'Mute', className: c.mute ? 'on' : '', title: 'Switch this cable off or back on (M, or double-click the cable)', onclick: muteChosen }), ...(units ? [units] : []));
-    PatchScope.sync(panel, open, c, `${MODULES[a.type].name} · ${MODULES[a.type].outputs[c.from[1]]} → ${MODULES[b.type].name} · ${into || c.to[1]}`, closed, extra);
+    const extra = make('span', { className: 'choice' }, make('button', { textContent: c.mute ? 'Muted' : 'Mute', className: c.mute ? 'on' : '', title: 'Switch this cable off or back on (M, or double-click the cable)', onclick: muteChosen }), ...(units ? [units] : []), ...feedback(c, b));
+    PatchScope.sync(panel, open, c, `${MODULES[a.type].name} · ${MODULES[a.type].outputs[c.from[1]]} → ${MODULES[b.type].name} · ${into || c.to[1]}${c.fb ? ' · after the last time round' : ''}`, closed, extra);
+  }
+
+  // Feedback on a cable: what the module it goes into makes comes back to the same input.
+  function feedback(c, into) {
+    if (typeof c.to[1] !== 'number' || into.type === 'loop' || !MODULES[into.type].outputs.length) return [];
+    // (Set without redrawing, so a slider being dragged stays under the pointer.)
+    const set = (fb) => {
+      const p = open.patch(), at = p.cables.find((x) => cableKey(x) === cableKey(c));
+      if (!at) return false;
+      const both = [at, twinOf(p, at)].filter(Boolean);
+      open.set({ ...p, cables: p.cables.map((x) => { if (!both.includes(x)) return x; const next = { ...x }; if (fb) next.fb = { ...fb }; else delete next.fb; return next; }) });
+      open.changed();
+      return true;
+    };
+    const toggle = make('button', { textContent: 'Feedback', className: c.fb ? 'on' : '', title: 'Feed what this goes into back to the same input', onclick: () => { if (set(c.fb ? null : { times: 1, mix: 0.5, delay: 0 })) wires(); } });
+    if (!c.fb) return [toggle];
+    const fb = { ...c.fb };
+    const times = make('select', { title: 'How many times it is fed back' });
+    for (const n of [1, 2, 3, 4, 5, 6, 8, 12, 16, 0]) times.add(new Option(n ? `×${n}` : '∞', n));
+    times.value = fb.times;
+    times.onchange = () => { fb.times = Number(times.value); set(fb); };
+    const slider = (label, key, max, step, text) => {
+      const shown = make('output', { textContent: text(fb[key]) }), input = make('input', { type: 'range', min: 0, max, step, value: fb[key] });
+      input.oninput = () => { fb[key] = Number(input.value); shown.textContent = text(fb[key]); set(fb); };
+      const all = make('label', { onpointerdown: (e) => e.stopPropagation() }, `${label} `, input, shown);
+      return all;
+    };
+    return [toggle, times, slider('Mix', 'mix', 1, 0.01, (v) => `${Math.round(v * 100)}%`), slider('Delay', 'delay', 2000, 1, (v) => `${Math.round(v)} ms`)];
   }
 
   function sendAs(cable, as) {
@@ -688,6 +719,7 @@ const PatchUI = (() => {
       if (cableKey(c) === chosenCable) path.classList.add('chosen');
       if (twin) path.classList.add('stereo');
       if (c.mute) path.classList.add('muted');
+      if (c.fb) path.classList.add('fed');
       grip.onpointerenter = () => path.classList.add('over');
       grip.onpointerleave = () => path.classList.remove('over');
       grip.onpointerdown = (e) => dragCable(e, c, path, centre(a), centre(b));
@@ -731,9 +763,17 @@ const PatchUI = (() => {
     dotting = 0;
     if (panel.hidden) return;
     const cells = [...world.querySelectorAll('.knobCell.wired')];
-    if (!cells.length) return;
+    // (A sample player's Position shows where it is playing.)
+    const heads = [...world.querySelectorAll('.patchModule [data-knob$=":position"]')].filter((cell) => open.patch().modules.find((x) => x.id === cell.dataset.knob.split(':')[0])?.type === 'sampler');
+    if (!cells.length && !heads.length) return;
     let values = null;
-    try { values = PatchScope.now(open, cells.map((cell) => cell.dataset.knob.split(':'))); } catch (e) { console.error(e); return; }
+    try { values = PatchScope.now(open, [...cells.map((cell) => cell.dataset.knob.split(':')), ...heads.map((cell) => [cell.dataset.knob.split(':')[0], 'playhead'])]); } catch (e) { console.error(e); return; }
+    heads.forEach((cell, n) => {
+      const at = values?.[cells.length + n], input = cell.querySelector('input[type=range]');
+      if (!Number.isFinite(at) || !input || cell.matches(':active')) return;
+      input.value = at;
+      cell.querySelector('output').textContent = at.toFixed(2);
+    });
     cells.forEach((cell, i) => {
       const [id, key] = cell.dataset.knob.split(':'), m = open.patch().modules.find((x) => x.id === id);
       const input = cell.querySelector('input[type=range]'), dial = input?.previousElementSibling;
@@ -868,14 +908,119 @@ const PatchUI = (() => {
     paint();
   }
 
+  // ------------------------------------------------------------ macro knobs and XY pads
+  const MACROS = ['macroknob', 'xypad'];
+  const macroName = (id) => {
+    const m = open.patch().modules.find((x) => x.id === id);
+    return m ? `${MODULES[m.type].name} ${open.patch().modules.filter((x) => x.type === m.type).indexOf(m) + 1}` : '';
+  };
+  // The knobs on a macro, as it now has them.
+  function heldKnobs(from) {
+    const patch = open.patch();
+    for (const a of patch.assign || []) {
+      if (a.from !== from) continue;
+      const m = patch.modules.find((x) => x.id === a.to[0]), c = m && Modular.knobOf(m.type, a.to[1]);
+      const cell = world.querySelector(`[data-knob="${a.to[0]}:${a.to[1]}"]`), v = Modular.assigned(patch, a);
+      if (!cell || !c || v === undefined) continue;
+      const input = cell.querySelector('input'), output = cell.querySelector('output');
+      input.value = c.log ? Math.log(v / c.min) / Math.log(c.max / c.min) : v;
+      output.textContent = c.text(v);
+    }
+  }
+  function assign(from, axis, id, key) {
+    const m = open.patch().modules.find((x) => x.id === id), c = Modular.knobOf(m.type, key);
+    // From where the knob is now, up; or, near the top, down: so nothing jumps with the macro at zero.
+    const at = Modular.travelOf(c, m.params[key] ?? c.start), down = at > 0.6;
+    edit((p) => { p.assign = [...(p.assign || []).filter((a) => a.to[0] !== id || a.to[1] !== key), { from, axis, to: [id, key], lo: down ? 0 : at, hi: down ? at : 1, inv: down }]; }, true);
+  }
+  function newMacro(type, id, key) {
+    // Under the modules at the left, where it covers nothing.
+    const all = open.patch().modules, x = Math.min(...all.map((q) => q.x));
+    const y = Math.max(0, ...all.filter((q) => q.x < x + 190).map((q) => q.y + (elementOf(q.id)?.offsetHeight || 200))) + 20;
+    const made = { id: `m${Date.now().toString(36)}${all.length}`, type, x, y, params: defaults(type) };
+    edit((p) => { p.modules = [...p.modules, made]; });
+    assign(made.id, type === 'xypad' ? 'x' : 'value', id, key);
+  }
+  // Right-click on a knob: put it on a macro knob or pad.
+  function assignMenu(e, id, key) {
+    e.preventDefault();
+    e.stopPropagation();
+    document.querySelectorAll('.modMenu').forEach((el) => el.remove());
+    const menu = make('div', { className: 'modMenu' });
+    const item = (text, run) => menu.append(make('button', { textContent: text, onclick: () => { menu.remove(); run(); } }));
+    const on = (open.patch().assign || []).find((a) => a.to[0] === id && a.to[1] === key);
+    if (on) item(`Take off ${macroName(on.from)}`, () => edit((p) => { p.assign = p.assign.filter((a) => a.to[0] !== id || a.to[1] !== key); }, true));
+    for (const m of open.patch().modules) {
+      if (m.type === 'macroknob') item(`Assign to ${macroName(m.id)}`, () => assign(m.id, 'value', id, key));
+      if (m.type === 'xypad') for (const axis of ['x', 'y']) item(`Assign to ${macroName(m.id)} · ${axis.toUpperCase()}`, () => assign(m.id, axis, id, key));
+    }
+    item('Assign to a new macro knob', () => newMacro('macroknob', id, key));
+    item('Assign to a new XY pad', () => newMacro('xypad', id, key));
+    Object.assign(menu.style, { left: `${Math.min(e.clientX, innerWidth - 240)}px`, top: `${Math.max(0, Math.min(e.clientY, innerHeight - 30 * menu.childElementCount - 40))}px` });
+    document.body.append(menu);
+    const away = (ev) => { if (!menu.contains(ev.target)) { menu.remove(); window.removeEventListener('pointerdown', away, true); } };
+    window.addEventListener('pointerdown', away, true);
+  }
+  function xyPad(m) {
+    const dot = make('i'), pad = make('div', { className: 'macroPad', title: 'Drag: across is X, up is Y' }, dot);
+    const at = () => open.patch().modules.find((x) => x.id === m.id)?.params || {};
+    const paint = () => { dot.style.left = `${(at().x || 0) * 100}%`; dot.style.top = `${(1 - (at().y || 0)) * 100}%`; };
+    pad.onpointerdown = (down) => {
+      down.preventDefault();
+      pad.setPointerCapture(down.pointerId);
+      const move = (e) => {
+        const box = pad.getBoundingClientRect(), x = Math.max(0, Math.min(1, (e.clientX - box.left) / box.width)), y = Math.max(0, Math.min(1, 1 - (e.clientY - box.top) / box.height));
+        edit((p) => Object.assign(p.modules.find((q) => q.id === m.id).params, { x, y }));
+        paint();
+        heldKnobs(m.id);
+        const under = pad.closest('.patchModule'), outs = under.querySelectorAll('.params output');
+        under.querySelectorAll('.params input[type=range]').forEach((input, i) => {
+          input.value = [x, y][i];
+          if (outs[i]) outs[i].textContent = [x, y][i].toFixed(2);
+        });
+      };
+      move(down);
+      pad.onpointermove = move;
+      pad.onpointerup = pad.onpointercancel = () => { pad.onpointermove = pad.onpointerup = pad.onpointercancel = null; };
+    };
+    paint();
+    return pad;
+  }
+  // What is on the selected macro knob or pad: each knob's range and way round.
+  function macroBar() {
+    let bar = panel.querySelector('#patchMacro');
+    if (!bar) panel.querySelector('#patchScroll').before((bar = make('div', { id: 'patchMacro' })));
+    const patch = open.patch(), m = active && patch.modules.find((x) => x.id === active);
+    bar.hidden = !m || !MACROS.includes(m.type);
+    if (bar.hidden) return;
+    const change = (a, more) => { edit((p) => { p.assign = p.assign.map((q) => (q.to[0] === a.to[0] && q.to[1] === a.to[1] ? { ...q, ...more } : q)); }); heldKnobs(a.from); macroBar(); };
+    const rows = (patch.assign || []).filter((a) => a.from === m.id).map((a) => {
+      const to = patch.modules.find((x) => x.id === a.to[0]), c = to && Modular.knobOf(to.type, a.to[1]);
+      if (!c) return '';
+      const end = (key) => {
+        const box = make('input', { type: 'text', inputMode: 'decimal', className: 'inputEnd', value: Number(Modular.valueAt(c, a[key]).toPrecision(4)), title: `From ${c.text(c.min)} to ${c.text(c.max)}` });
+        box.onchange = () => { const v = Number(box.value); if (Number.isFinite(v)) change(a, { [key]: Math.max(0, Math.min(1, Modular.travelOf(c, v))) }); else macroBar(); };
+        return box;
+      };
+      return make('div', { className: 'macroRow' }, make('b', { textContent: `${a.axis === 'value' ? '' : `${a.axis.toUpperCase()}: `}${MODULES[to.type].name} · ${c.label}` }),
+        'from', end('lo'), 'to', end('hi'), make('small', { textContent: `${c.text(Modular.valueAt(c, a.lo))} to ${c.text(Modular.valueAt(c, a.hi))}${a.inv ? ' (inverted)' : ''}` }),
+        make('button', { textContent: 'Invert', className: a.inv ? 'on' : '', title: 'Turn the movement round', onclick: () => change(a, { inv: !a.inv }) }),
+        make('button', { textContent: '✕', title: 'Take this knob off', onclick: () => { edit((p) => { p.assign = p.assign.filter((q) => q.to[0] !== a.to[0] || q.to[1] !== a.to[1]); }, true); } }));
+    });
+    bar.replaceChildren(make('strong', { textContent: macroName(m.id) }), ...(rows.length ? rows : [make('small', { textContent: 'Nothing on it yet: right-click a knob to assign it.' })]));
+  }
+
   function control(m, c) {
     // A speed is set either in Hz or as a note value, not both.
-    if ((c.key === 'rate' || c.key === 'beats') && Modular.MODULES[m.type].params.some((p) => p.key === 'sync') && (c.key === 'beats') !== !!m.params.sync) return '';
+    // (A sequencer's speed is only shown while it has its own clock.)
+    const has = (key) => Modular.MODULES[m.type].params.find((p) => p.key === key), of = (key) => m.params[key] ?? has(key)?.start;
+    if (['sync', 'beats', 'rate'].includes(c.key) && has('own') && !of('own')) return '';
+    if ((c.key === 'rate' || c.key === 'beats') && has('sync') && (c.key === 'beats') !== !!of('sync')) return '';
     const value = m.params[c.key] === undefined ? c.start : m.params[c.key];
     const set = (v) => edit((p) => { p.modules.find((x) => x.id === m.id).params[c.key] = v; });
     // A short list is a row of buttons; a long one stays a menu.
     if (c.names && !c.tracks && !c.targets && c.names.length <= 12) {
-      const redraws = c.key === 'sync';
+      const redraws = c.key === 'sync' || c.key === 'own';
       const row = make('div', { className: 'choices' }, ...c.names.map((name, n) => make('button', { textContent: name, className: n === Number(value) ? 'on' : '', onclick: () => {
         for (const [i, b] of [...row.children].entries()) b.className = i === n ? 'on' : '';
         set(n);
@@ -920,12 +1065,26 @@ const PatchUI = (() => {
     let cell = null;
     const knob = make('label', {}, c.label, input, output);
     if (!Modular.knobOf(m.type, c.key) || m.type === 'loop') return knob;
+    const macro = MACROS.includes(m.type);
+    if (!macro) knob.oncontextmenu = (e) => assignMenu(e, m.id, c.key);
     // Right-click: an automation curve under the track.
     const spec = { key: `knob:${m.id}:${c.key}`, label: `${MODULES[m.type].name} ${c.label}`, min: c.min, max: c.max, step: 0, log: !!c.log };
     if (open.kind === 'effect') autoTarget(knob, open.fx(), spec);
     else { knob.classList.add('autoable'); knob.autoSpec = { fx: null, track: open.track(), spec }; }
+    if (macro) {
+      input.addEventListener('input', () => heldKnobs(m.id));
+      return knob;
+    }
     cell = make('div', { className: 'knobCell' }, knob);
     cell.dataset.knob = `${m.id}:${c.key}`;
+    // On a macro knob or XY pad: it shows where that has it, and is turned from there.
+    const on = (open.patch().assign || []).find((a) => a.to[0] === m.id && a.to[1] === c.key);
+    if (on) {
+      cell.classList.add('assigned');
+      const v = Modular.assigned(open.patch(), on);
+      if (v !== undefined) { input.value = c.log ? Math.log(v / c.min) / Math.log(c.max / c.min) : v; output.textContent = c.text(v); }
+      cell.title = `On ${macroName(on.from)}${on.axis === 'value' ? '' : ` ${on.axis.toUpperCase()}`}: select that to change the range`;
+    }
     // A cable on this knob shows as a socket on it and a blue line round it. Pressing the knob brings
     // up its range.
     if (open.patch().cables.some((x) => x.to[0] === m.id && x.to[1] === c.key)) {
@@ -979,6 +1138,10 @@ const PatchUI = (() => {
           let lo = 0, hi = 0;
           for (let i = Math.floor(x * each); i < Math.floor((x + 1) * each); i++) { lo = Math.min(lo, data[i]); hi = Math.max(hi, data[i]); }
           g.fillRect(x, h / 2 - hi * (h / 2 - 2), 1, Math.max(1, (hi - lo) * (h / 2 - 2)));
+        }
+        if (now.params.slice) {
+          g.fillStyle = '#7ee0ff';
+          for (const at of Modular.slicesOf(data, Modular.sampleOf(patch).sr)) g.fillRect(Math.round((at / data.length) * w), 0, 1, h);
         }
         g.fillStyle = '#ffe600';
         g.fillRect(Math.round((now.params.start || 0) * w), 0, 2, h);
@@ -1365,6 +1528,7 @@ const PatchUI = (() => {
       const remove = make('button', { textContent: '✕', title: 'Remove this module', hidden: m.type === 'midi' && open.kind === 'synth' && patch.modules.filter((x) => x.type === 'midi').length === 1, onclick: () => edit((p) => {
         p.modules = p.modules.filter((x) => x.id !== m.id);
         p.cables = p.cables.filter((c) => c.from[0] !== m.id && c.to[0] !== m.id);
+        if (p.assign) p.assign = p.assign.filter((a) => a.from !== m.id && a.to[0] !== m.id);
       }, true) });
       const name = make('div', { className: 'name' }, def.name, remove);
       const box = make('div', { className: 'patchModule' }, name,
@@ -1372,6 +1536,7 @@ const PatchUI = (() => {
           make('div', {}, ...(sidesIn(m.type) ? [port(m.id, false, 'lr', 'stereo')] : []), ...def.inputs.map(([, label], i) => port(m.id, false, i, label))),
           make('div', {}, ...(sidesOut(m.type) ? [port(m.id, true, 'lr', 'stereo')] : []), ...def.outputs.map((label, i) => port(m.id, true, i, label)))),
         make('div', { className: 'params' }, ...def.params.filter((c) => !(STEPPED.includes(m.type) && /^s\d+$/.test(c.key))).map((c) => control(m, c))));
+      box.dataset.id = m.id;
       if (PICTURED.includes(m.type)) {
         const seen = picture(m);
         box.querySelector('.params').before(seen);
@@ -1405,6 +1570,7 @@ const PatchUI = (() => {
           edit((p) => { const q = p.modules.find((x) => x.id === m.id).params; q.smooth = q.smooth === 0 ? 1 : 0; }, true);
         };
       }
+      if (m.type === 'xypad') box.querySelector('.params').before(xyPad(m));
       if (m.type === 'life') box.append(lifeGrid(m));
       if (m.type === 'loop') {
         const note = make('small', { title: 'Wire send through any modules back to return' });

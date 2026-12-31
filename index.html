@@ -259,6 +259,16 @@
   .patchScope.floating .view:not([hidden]):only-of-type { flex: 1; }
   #patchScopes:not(:has(.patchScope:not(.floating))) { padding: 0; border: 0; }
   #patchCables path.muted { stroke-dasharray: 3 6; opacity: .35; }
+  #patchCables path.fed { stroke-width: 4; stroke-dasharray: 14 3 3 3; }
+  .macroPad { position: relative; height: 140px; margin: 4px 6px; background: #111318; border: 1px solid var(--line); border-radius: 6px; cursor: crosshair; touch-action: none; }
+  .macroPad i { position: absolute; width: 12px; height: 12px; margin: -6px; border-radius: 50%; background: #ff9d2e; pointer-events: none; }
+  .knobCell.assigned { outline: 1px dashed #ff9d2e; border-radius: 6px; }
+  .knobCell.assigned input, .knobCell.assigned .knob { pointer-events: none; }
+  #patchMacro { display: flex; flex-direction: column; gap: 4px; max-height: 30vh; overflow: auto; padding: 6px 12px; background: #1d2026; border-bottom: 1px solid var(--line); font-size: 12px; }
+  #patchMacro[hidden] { display: none; }
+  .macroRow { display: flex; align-items: center; gap: 8px; }
+  .macroRow b { min-width: 220px; }
+  .macroRow .inputEnd { width: 70px; }
   #patchCables path.loose { pointer-events: none; stroke-dasharray: 5 4; }
   .patchModule { position: absolute; width: 184px; background: #2a2e36; border: 1px solid #0b0d10; border-top: 3px solid var(--hue); border-radius: 5px; font-size: 11px; z-index: 1; box-shadow: 0 3px 10px #0007; }
   .patchModule .name { display: flex; justify-content: space-between; padding: 2px 6px; font-weight: 600; color: var(--hue); cursor: move; user-select: none; touch-action: none; }
