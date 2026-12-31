@@ -5,6 +5,41 @@
 
 const PatchScope = (() => {
   const SPANS = [[0.005, '5 ms'], [0.02, '20 ms'], [0.1, '100 ms'], [0.5, '500 ms'], [2, '2 s'], [8, '8 s']];
+  // Which views a scope shows, and in what order, as last chosen.
+  const VIEWS = [['wave', 'Waveform'], ['spec', 'Spectrum'], ['gram', 'Spectrogram']];
+  const kept = () => { try { return JSON.parse(localStorage.getItem('tpt.scopeViews')) || {}; } catch { return {}; } };
+  const keepViews = (more) => localStorage.setItem('tpt.scopeViews', JSON.stringify({ ...kept(), ...more }));
+  // Follows a press until it is let go.
+  function held(move) {
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  }
+  // A scope dragged by its title comes loose as a window of its own, to be put anywhere and sized by
+  // its corner; a double click on the title puts it back under the patch.
+  function movable(box, bar) {
+    bar.title = 'Drag to move this scope anywhere; drag its corner to size it; double-click to dock it';
+    bar.onpointerdown = (e) => {
+      if (e.button || e.target.closest('button')) return;
+      e.preventDefault();
+      const rect = box.getBoundingClientRect(), x = e.clientX - rect.left, y = e.clientY - rect.top, began = [e.clientX, e.clientY];
+      held((ev) => {
+        if (!box.classList.contains('floating')) {
+          if (Math.hypot(ev.clientX - began[0], ev.clientY - began[1]) < 4) return;
+          box.classList.add('floating');
+          Object.assign(box.style, { width: `${Math.min(rect.width, 560)}px`, height: `${rect.height}px` });
+        }
+        box.style.left = `${Math.max(0, Math.min(innerWidth - 80, ev.clientX - x))}px`;
+        box.style.top = `${Math.max(0, Math.min(innerHeight - 30, ev.clientY - y))}px`;
+      });
+    };
+    bar.ondblclick = (e) => {
+      if (e.target.closest('button')) return;
+      box.classList.remove('floating');
+      box.removeAttribute('style');
+    };
+  }
+
   const el = (tag, props = {}, ...children) => {
     const e = Object.assign(document.createElement(tag), props);
     e.append(...children);
@@ -17,7 +52,38 @@ const PatchScope = (() => {
     const from = cable.as ? [...cable.from, cable.as] : cable.from.slice();
     const marks = () => [...box.querySelectorAll('.spans button')].forEach((b, i) => { b.className = SPANS[i][0] === span ? 'on' : ''; });
     const spans = el('span', { className: 'spans' }, ...SPANS.map(([s, label]) => el('button', { textContent: label, onclick: () => { span = s; run = data = null; marks(); } })));
-    const title = el('b', { textContent: name }), info = el('small'), canvas = el('canvas');
+    const title = el('b', { textContent: name }), info = el('small');
+    // The views: each with its own height, and dragged by its name to change their order.
+    const shown = { wave: true, spec: false, gram: false, ...kept().shown }, canvases = {}, panes = {};
+    const body = el('div', { className: 'views' });
+    for (const key of [...new Set([...(kept().order || []), ...VIEWS.map((v) => v[0])])].filter((k) => VIEWS.some((v) => v[0] === k))) {
+      const label = el('span', { className: 'viewName', textContent: VIEWS.find((v) => v[0] === key)[1], title: 'Drag onto another view to move this one there' });
+      canvases[key] = el('canvas');
+      const pane = (panes[key] = el('div', { className: 'view' }, canvases[key], label));
+      pane.dataset.view = key;
+      pane.hidden = !shown[key];
+      if (kept()[key]) pane.style.height = `${kept()[key]}px`;
+      pane.onpointerup = () => { if (pane.offsetHeight) keepViews({ [key]: pane.offsetHeight }); };
+      label.onpointerdown = (e) => {
+        e.preventDefault();
+        held((ev) => {
+          const over = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.view');
+          if (!over || over === pane || over.parentNode !== body) return;
+          const order = [...body.children];
+          body.insertBefore(pane, order.indexOf(over) > order.indexOf(pane) ? over.nextSibling : over);
+          keepViews({ order: [...body.children].map((v) => v.dataset.view) });
+        });
+      };
+      body.append(pane);
+    }
+    const toggles = el('span', { className: 'viewToggles' }, ...VIEWS.map(([key, text]) => el('button', { textContent: text, className: shown[key] ? 'on' : '', title: `Show or hide the ${text.toLowerCase()}`, onclick: (e) => {
+      shown[key] = !shown[key];
+      panes[key].hidden = !shown[key];
+      e.target.className = shown[key] ? 'on' : '';
+      keepViews({ shown });
+      if (data) draw();
+    } })));
+    const canvas = canvases.wave;
     const me = { open, from, pinned: false };
     const pin = el('button', { className: 'pin', textContent: 'Pin', title: 'Keep this scope; the next cable you click gets one of its own', onclick: () => {
       me.pinned = !me.pinned;
@@ -26,7 +92,10 @@ const PatchScope = (() => {
       if (!me.pinned) for (const other of scopes.filter((x) => x !== me && !x.pinned)) drop(other);
     } });
     const shut = el('button', { textContent: '✕', title: 'Close this scope', onclick: () => { drop(me); closed(from); } });
-    const box = el('div', { className: 'patchScope' }, el('div', { className: 'bar' }, title, spans, pin, shut), canvas, info);
+    const bar = el('div', { className: 'bar' }, title, toggles, spans, pin, shut);
+    const box = el('div', { className: 'patchScope' }, bar, body, info);
+    movable(box, bar);
+    new ResizeObserver(() => { if (data) draw(); }).observe(body);
     marks();
 
   // The patch worked from a note's start (or from `begin` seconds into the song).
@@ -95,9 +164,93 @@ const PatchScope = (() => {
     return { out, length, rate: run.rate, live, pitch };
   }
 
+  // How loud each frequency is in `size` samples from `from`, in dB (a full-scale sine at 0).
+  function levels(out, from, size) {
+    const re = new Float64Array(size), im = new Float64Array(size), db = new Float32Array(size / 2);
+    for (let i = 0; i < size; i++) re[i] = (out[from + i] || 0) * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / size));
+    DSP.fft(re, im);
+    for (let k = 0; k < db.length; k++) db[k] = 20 * Math.log10((Math.hypot(re[k], im[k]) * 4) / size + 1e-9);
+    return db;
+  }
+  // The loudest of the frequencies between two, from one set of levels.
+  function between(db, binHz, lo, hi) {
+    const a = lo / binHz, b = hi / binHz;
+    if (b - a < 1) { const p = Math.min(db.length - 2, (a + b) / 2), k = p | 0; return db[k] + (db[k + 1] - db[k]) * (p - k); }
+    let most = -200;
+    for (let k = Math.round(a); k < b && k < db.length; k++) most = Math.max(most, db[k]);
+    return most;
+  }
+  const power = (n, most) => 2 ** Math.floor(Math.log2(Math.max(64, Math.min(most, n))));
+
+  // The surface of one view, ready to draw on, or null while it is hidden.
+  function surface(c) {
+    const w = c.clientWidth, h = c.clientHeight, dpr = window.devicePixelRatio || 1;
+    if (!w || !h) return null;
+    c.width = w * dpr;
+    c.height = h * dpr;
+    const g = c.getContext('2d');
+    g.scale(dpr, dpr);
+    return { g, w, h };
+  }
+  function drawSpectrum() {
+    const s = surface(canvases.spec);
+    if (!s) return;
+    const { g, w, h } = s, { out, rate } = data, size = power(out.length, 16384), db = levels(out, Math.max(0, out.length - size), size);
+    const hz = (x) => 20 * 1000 ** (x / w), y = (v) => ((6 - Math.max(-96, Math.min(6, v))) / 102) * h;
+    g.fillStyle = '#8b93a3';
+    g.font = '10px sans-serif';
+    for (const f of [100, 1000, 10000]) { const x = (Math.log(f / 20) / Math.log(1000)) * w; g.fillText(f < 1000 ? '100 Hz' : `${f / 1000} kHz`, x + 3, h - 3); g.fillRect(x, 0, 0.5, h); }
+    g.beginPath();
+    for (let x = 0; x <= w; x++) { const v = y(between(db, rate / size, hz(x), hz(x + 1))); if (x) g.lineTo(x, v); else g.moveTo(x, v); }
+    g.strokeStyle = '#5ad1ff';
+    g.lineWidth = 1.5;
+    g.stroke();
+    g.lineTo(w, h);
+    g.lineTo(0, h);
+    g.fillStyle = '#5ad1ff30';
+    g.fill();
+  }
+  let painted = 0;
+  function drawGram() {
+    const s = surface(canvases.gram);
+    if (!s) return;
+    const { g, w } = s, c = canvases.gram, { out, rate } = data;
+    const columns = Math.min(240, Math.round(w)), rows = 96, size = power(out.length / 4, 4096);
+    const image = new ImageData(columns, rows);
+    for (let x = 0; x < columns; x++) {
+      const db = levels(out, Math.round((x / columns) * Math.max(0, out.length - size)), size);
+      for (let row = 0; row < rows; row++) {
+        const lo = 20 * 1000 ** ((rows - 1 - row) / rows), level = between(db, rate / size, lo, lo * 1000 ** (1 / rows));
+        const colour = gramColours[Math.max(0, Math.min(255, Math.round(((level + 90) / 90) * 255)))];
+        image.data.set([colour[0], colour[1], colour[2], 255], (row * columns + x) * 4);
+      }
+    }
+    const small = document.createElement('canvas');
+    small.width = columns;
+    small.height = rows;
+    small.getContext('2d').putImageData(image, 0, 0);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.drawImage(small, 0, 0, c.width, c.height);
+  }
+
   function draw() {
+    if (!data) return;
+    drawWave();
+    drawSpectrum();
+    // (The slowest of the three: a few times a second is enough.)
+    if (performance.now() - painted > 90) { painted = performance.now(); drawGram(); }
+    else if (!data.live) drawGram();
+    const { out } = data;
+    let lo = Infinity, hi = -Infinity;
+    for (const v of out) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    if (!out.length) lo = hi = 0;
+    const from_ = open.kind === 'effect' ? (data.live ? 'the track as it plays' : 'the track from the playback marker') : data.live ? 'the note now sounding' : 'from the start of a C4 note';
+    info.textContent = `${from_} · ${lo.toFixed(2)} to ${hi.toFixed(2)}`;
+  }
+
+  function drawWave() {
     const w = canvas.clientWidth, h = canvas.clientHeight, dpr = window.devicePixelRatio || 1;
-    if (!w || !data) return;
+    if (!w || !h) return;
     canvas.width = w * dpr;
     canvas.height = h * dpr;
     const g = canvas.getContext('2d'), { out, length } = data;
@@ -132,8 +285,6 @@ const PatchScope = (() => {
     g.font = '10px sans-serif';
     g.fillText(Number(top.toFixed(2)), 3, 11);
     g.fillText(Number(bottom.toFixed(2)), 3, h - 3);
-    const from_ = open.kind === 'effect' ? (data.live ? 'the track as it plays' : 'the track from the playback marker') : data.live ? 'the note now sounding' : 'from the start of a C4 note';
-    info.textContent = `${from_} · ${lo.toFixed(2)} to ${hi.toFixed(2)}`;
   }
 
   me.box = box;

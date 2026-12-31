@@ -113,6 +113,12 @@ const PatchUI = (() => {
       if (panel.hidden) return;
       // With a cable selected, Delete and Escape are about it, and nothing behind the panel gets them.
       const typing = e.target.matches?.('textarea, select, input:not([type=range]):not([type=checkbox])');
+      if (chosenCable && !typing && (e.key === 'm' || e.key === 'M') && !e.ctrlKey) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        muteChosen();
+        return;
+      }
       if (chosenCable && !typing && (e.key === 'Delete' || e.key === 'Backspace' || (e.key === 'Escape' && !menu))) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -166,7 +172,7 @@ const PatchUI = (() => {
     }
     parts.push(make('button', { textContent: source ? 'Stop' : 'Play', onclick: () => { if (source) stop(); else play(); strip(); } }),
       make('button', { textContent: 'Close', onclick: () => { panel.hidden = true; showChain(); } }),
-      make('small', { textContent: 'Drag from one port to another (or click both) to wire them; drop a cable on a knob to have it turn that knob. Right-click empty space or a cable to add a module there. Click a cable to see its signal on a scope; Delete then removes it. Several cables into one input add up.' }));
+      make('small', { textContent: 'Drag from one port to another (or click both) to wire them; drop a cable on a knob to have it turn that knob. Right-click empty space or a cable to add a module there. Click a cable to see its signal on a scope; Delete then removes it, M or a double-click mutes it. Several cables into one input add up.' }));
     bar.replaceChildren(...parts);
   }
 
@@ -549,6 +555,16 @@ const PatchUI = (() => {
     chosenCable = cable ? cableKey(cable) : null;
     wires();
   }
+  // Switches the selected cable (both of a stereo pair) off, or back on.
+  function muteChosen() {
+    edit((p) => {
+      const c = p.cables.find((x) => cableKey(x) === chosenCable);
+      if (!c) return;
+      const both = [c, twinOf(p, c)].filter(Boolean), on = !c.mute;
+      p.cables = p.cables.map((x) => { if (!both.includes(x)) return x; const next = { ...x }; if (on) next.mute = true; else delete next.mute; return next; });
+    });
+  }
+  let pressed = { key: null, at: 0 }; // the cable last clicked, for a double click
   function removeChosen() {
     const c = open.patch().cables.find((x) => cableKey(x) === chosenCable);
     chosenCable = null;
@@ -582,7 +598,13 @@ const PatchUI = (() => {
     const up = (ev) => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
-      if (!line) { select(c); return; }
+      if (!line) {
+        const key = cableKey(c), twice = pressed.key === key && performance.now() - pressed.at < 400;
+        pressed = { key: twice ? null : key, at: performance.now() };
+        select(c);
+        if (twice) muteChosen();
+        return;
+      }
       line.remove();
       path.style.opacity = '';
       const under = document.elementFromPoint(ev.clientX, ev.clientY), port_ = under?.closest('.port'), knob = under?.closest('[data-knob]');
@@ -629,7 +651,8 @@ const PatchUI = (() => {
       units = make('span', { className: 'choice' }, 'Send as ', ...[[undefined, 'Pitch'], ['hz', 'Hz'], ['ms', 'ms']].map(([as, label]) =>
         make('button', { textContent: label, className: c.as === as ? 'on' : '', onclick: () => sendAs(c, as) })));
     }
-    PatchScope.sync(panel, open, c, `${MODULES[a.type].name} · ${MODULES[a.type].outputs[c.from[1]]} → ${MODULES[b.type].name} · ${into || c.to[1]}`, closed, units);
+    const extra = make('span', { className: 'choice' }, make('button', { textContent: c.mute ? 'Muted' : 'Mute', className: c.mute ? 'on' : '', title: 'Switch this cable off or back on (M, or double-click the cable)', onclick: muteChosen }), ...(units ? [units] : []));
+    PatchScope.sync(panel, open, c, `${MODULES[a.type].name} · ${MODULES[a.type].outputs[c.from[1]]} → ${MODULES[b.type].name} · ${into || c.to[1]}`, closed, extra);
   }
 
   function sendAs(cable, as) {
@@ -664,6 +687,7 @@ const PatchUI = (() => {
       const path = svg('path', { d, stroke: hue(type) }), grip = svg('path', { d, class: 'grip', stroke: 'transparent' });
       if (cableKey(c) === chosenCable) path.classList.add('chosen');
       if (twin) path.classList.add('stereo');
+      if (c.mute) path.classList.add('muted');
       grip.onpointerenter = () => path.classList.add('over');
       grip.onpointerleave = () => path.classList.remove('over');
       grip.onpointerdown = (e) => dragCable(e, c, path, centre(a), centre(b));

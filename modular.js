@@ -1524,6 +1524,8 @@
   // (`probe`, [module id, output] or a list of them: the run has probe(n) giving what is on that
   // output, for a scope. With a knob's key for the output, it is where the knob is just then.)
   function compile(patch, env, states, probe) {
+    // (A muted cable is there to be seen and switched back on, and carries nothing.)
+    if (patch?.cables?.some((c) => c.mute)) patch = { ...patch, cables: patch.cables.filter((c) => !c.mute) };
     if (patch?.cables?.some((c) => UNITS[c.as])) patch = converted(patch);
     const nodes = expand((patch?.modules || []).filter((m) => MODULES[m.type]), patch?.cables || []);
     const base = [];
@@ -2083,7 +2085,7 @@
   function reach(patch, id, key) {
     const seen = new Set();
     const into = (to, i) => {
-      const found = patch.cables.filter((c) => c.to[0] === to && c.to[1] === i);
+      const found = patch.cables.filter((c) => c.to[0] === to && c.to[1] === i && !c.mute);
       let lo = 0, hi = 0;
       for (const c of found) {
         let r = from(c.from[0], c.from[1]);
