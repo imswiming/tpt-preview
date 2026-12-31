@@ -205,6 +205,18 @@
   #patchCables { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 2; }
   #patchCables path { fill: none; stroke-width: 2.5; opacity: 0.85; pointer-events: stroke; cursor: pointer; }
   #patchCables path:hover { stroke-width: 5; opacity: 1; }
+  #patchCables path.chosen { stroke-width: 5; opacity: 1; filter: drop-shadow(0 0 4px #fff); }
+  .patchModule.wavetable { width: 320px; }
+  .patchModule.wavetable .modPicture { height: 130px; }
+  .patchModule.wavetable .params { grid-template-columns: repeat(4, 1fr); }
+  .patchModule.wavetable .params .chooser, .patchModule.wavetable .params > label:has(select) { grid-column: span 2; }
+  #patchCables text.unit { fill: #fff; font-size: 11px; text-anchor: middle; }
+  #patchScopes { display: flex; flex-wrap: wrap; gap: 8px; max-height: 45vh; overflow: auto; padding: 6px 12px 8px; background: #1d2026; border-top: 1px solid var(--line); font-size: 12px; }
+  .patchScope { flex: 1 1 420px; min-width: 0; }
+  .patchScope .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .patchScope button { padding: 1px 6px; margin-right: 2px; }
+  .patchScope button.on { background: #ff9d2e; color: #14161a; }
+  .patchScope canvas { display: block; width: 100%; height: 130px; background: #111318; }
   #patchCables path.loose { pointer-events: none; stroke-dasharray: 5 4; }
   .patchModule { position: absolute; width: 184px; background: #2a2e36; border: 1px solid #0b0d10; border-top: 3px solid var(--hue); border-radius: 5px; font-size: 11px; z-index: 1; box-shadow: 0 3px 10px #0007; }
   .patchModule .name { display: flex; justify-content: space-between; padding: 2px 6px; font-weight: 600; color: var(--hue); cursor: move; user-select: none; touch-action: none; }
@@ -235,6 +247,11 @@
   .dualRange::before { content: ''; position: absolute; left: 0; right: 0; top: 6px; height: 4px; background: #454c58; border-radius: 2px; }
   .dualRange i { position: absolute; top: 6px; height: 4px; background: #4cc2ff; }
   .dualRange b { position: absolute; top: 1px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; border: 2px solid #4cc2ff; box-sizing: border-box; }
+  #patchRange { flex-wrap: wrap; }
+  #patchRange .inputSpan { display: flex; align-items: center; gap: 5px; }
+  #patchRange .inputEnd { width: 5em; }
+  .shiftRange { position: relative; width: 120px; height: 6px; background: #454c58; border-radius: 3px; cursor: ew-resize; touch-action: none; margin: 0 6px; }
+  .shiftRange b { position: absolute; left: 50%; top: -4px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; border: 2px solid #4cc2ff; box-sizing: border-box; }
   #patchRange output { min-width: 14em; }
   #patchRange button.on { background: #ff9d2e; color: #14161a; }
   #patchMenu { position: fixed; z-index: 80; width: 190px; max-height: 70vh; overflow-y: auto; background: #232730; border: 1px solid var(--line); border-radius: 8px; padding: 4px; display: flex; flex-direction: column; box-shadow: 0 8px 24px #0008; font-size: 12px; }
@@ -962,6 +979,7 @@
 <script src="scenefile.js"></script>
 <script src="persist.js"></script>
 <script src="undo.js"></script>
+<script src="patchscope.js"></script>
 <script src="bridge.js"></script>
 </body>
 </html>

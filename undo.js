@@ -91,6 +91,7 @@
       if (state.selected) select(state.selected); else showSelected();
       showChain();
       if (typeof showRoll === 'function') showRoll();
+      if (typeof PatchUI !== 'undefined') PatchUI.refresh();
       heard();
     } finally {
       current = take();

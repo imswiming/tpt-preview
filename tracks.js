@@ -1510,12 +1510,20 @@ function hitDown(track, pitch, beats) {
 }
 
 // How far into the note now sounding on a track, in seconds (a held key, else the song), or null.
-const heldSince = new WeakMap();
+const heldSince = new WeakMap(), heldPitch = new WeakMap();
 function noteTime(track) {
   if (heldSince.has(track)) return (performance.now() - heldSince.get(track)) / 1000;
   if (!source) return null;
   const beat = sampleToBeats(position()), note = track.notes?.find((n) => beat >= n.start && beat < n.start + n.length);
   return note ? ((beat - note.start) * 60) / grid().bpm : null;
+}
+
+// The pitch of that note.
+function notePitch(track) {
+  if (heldSince.has(track)) return heldPitch.get(track);
+  if (!source) return null;
+  const beat = sampleToBeats(position());
+  return track.notes?.find((n) => beat >= n.start && beat < n.start + n.length)?.pitch ?? null;
 }
 
 // One note, heard over whatever else is playing. A drum is hit; anything else sounds until the
@@ -1529,6 +1537,7 @@ function sound(track, pitch) {
   const written = noteDown(track, pitch);
   const let_go = playNote(track, pitch, HOLD * 2, HOLD + 0.5, true);
   heldSince.set(track, performance.now());
+  heldPitch.set(track, pitch);
   return () => {
     heldSince.delete(track);
     written?.();

@@ -37,41 +37,218 @@
   const SCALES = [['Semitones', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]], ['Major', [0, 2, 4, 5, 7, 9, 11]], ['Minor', [0, 2, 3, 5, 7, 8, 10]], ['Pentatonic', [0, 3, 5, 7, 10]], ['Octaves', [0]], ['Fifths', [0, 7]]];
 
   // ----------------------------------------------------------------- tables
-  // Wavetables are built from their harmonics, each frame several times over with fewer of them, so a
-  // high note can take one whose top stays under the ceiling.
-  const FRAMES = 8, SIZE = 2048, LIMITS = [256, 96, 32, 12, 4];
+  // A wavetable is up to 256 frames of one cycle, 2048 samples each. Each frame is kept several times
+  // over with fewer harmonics, so a high note can take one whose top stays under the ceiling.
+  const FRAMES = 8, SIZE = 2048, MOST = 256, LIMITS = [256, 96, 32, 12, 4], FINE_LIMITS = [1023, 512, 256, 96, 32, 12, 4];
+  // [name, how loud harmonic h is in frame f (0..1 through the table), frames]
+  const noise = (a, b) => { const v = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return v - Math.floor(v); };
   const TABLES = [
     ['Sine to saw', (f, h) => (h === 1 ? 1 : (f / (FRAMES - 1)) / h)],
     ['Square to thin', (f, h) => (Math.sin(Math.PI * h * (0.5 - (0.44 * f) / (FRAMES - 1))) * 1) / h],
     ['Vowels', (f, h) => { const at = [3, 4, 6, 8, 11, 14, 18, 24][f]; return (Math.exp(-(((h - at) / 1.6) ** 2)) + 0.5 * Math.exp(-(((h - at * 3) / 3) ** 2)) + (h === 1 ? 0.5 : 0)) * 0.8; }],
     ['Odd sweep', (f, h) => (h === 1 ? 1 : h % 2 && h <= 3 + f * 6 ? 1.4 / h : 0)],
+    ['Harmonic climb', (t, h) => (h === 1 ? 0.6 : Math.exp(-(((h - 2 - t * 46) / 2.5) ** 2))), 64],
+    ['Choir', (t, h) => (Math.exp(-(((h - 3 - 6 * t) / 2) ** 2)) + 0.7 * Math.exp(-(((h - 20 + 9 * t) / 3) ** 2)) + 0.3 * Math.exp(-(((h - 30) / 5) ** 2))) / Math.sqrt(h) * 2, 64],
+    ['Organ stops', (t, h) => ([1, 2, 3, 4, 6, 8, 10, 12, 16].indexOf(h) >= 0 ? noise(h, Math.floor(t * 7.99)) : 0), 8],
+    ['Metal', (t, h) => (noise(h, 3) < 0.12 + 0.3 * t ? noise(h, 9) / h ** 0.35 : 0), 64],
+    ['Comb sweep', (t, h) => Math.abs(Math.cos(Math.PI * h * (0.02 + 0.45 * t))) / h, 128],
+    ['Pulse stack', (t, h) => (Math.sin(Math.PI * h * (0.5 - 0.47 * t)) + Math.sin(Math.PI * h * 0.25 * t)) / h, 128],
+    ['Growl', (t, h) => (1 + Math.sin(h * 0.9 + t * 25)) * Math.exp(-h / (6 + 30 * Math.abs(Math.sin(t * 9)))) / Math.sqrt(h), 256],
+    ['Spectral drift', (t, h) => { const x = t * 12, i = Math.floor(x), m = x - i; return (noise(h, i) * (1 - m) + noise(h, i + 1) * m) ** 3 / h ** 0.6; }, 256],
   ];
-  const tables = [];
-  function table(n) {
-    if (tables[n]) return tables[n];
-    const sine = Float64Array.from({ length: SIZE }, (_, i) => Math.sin((TAU * i) / SIZE));
-    return (tables[n] = Array.from({ length: FRAMES }, (_, f) => {
-      let peak = 0;
-      return LIMITS.map((limit) => {
-        const out = new Float32Array(SIZE + 1);
-        for (let h = 1; h <= limit; h++) {
-          const a = TABLES[n][1](f, h);
-          if (a) for (let i = 0; i < SIZE; i++) out[i] += a * sine[(i * h) % SIZE];
+  // The entry after the made ones: the frames taken from a recording (params.wt).
+  const YOURS = TABLES.length, TABLE_NAMES = [...TABLES.map((t) => t[0]), 'From your sample'];
+
+  // In place, both ways, on lengths that are powers of two.
+  function fft(re, im, back) {
+    const n = re.length;
+    for (let i = 1, j = 0; i < n; i++) {
+      let bit = n >> 1;
+      for (; j & bit; bit >>= 1) j ^= bit;
+      j ^= bit;
+      if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+    }
+    for (let len = 2; len <= n; len <<= 1) {
+      const ang = ((back ? TAU : -TAU) / len), wr = Math.cos(ang), wi = Math.sin(ang);
+      for (let i = 0; i < n; i += len) {
+        let cr = 1, ci = 0;
+        for (let j = i, k = i + len / 2; j < i + len / 2; j++, k++) {
+          const vr = re[k] * cr - im[k] * ci, vi = re[k] * ci + im[k] * cr;
+          re[k] = re[j] - vr; im[k] = im[j] - vi;
+          re[j] += vr; im[j] += vi;
+          const next = cr * wr - ci * wi;
+          ci = cr * wi + ci * wr;
+          cr = next;
         }
-        if (!peak) for (const v of out) peak = Math.max(peak, Math.abs(v));
-        for (let i = 0; i < SIZE; i++) out[i] /= peak || 1;
-        out[SIZE] = out[0];
-        return out;
-      });
+      }
+    }
+  }
+  // One frame at each limit, from the sine and cosine strengths of its harmonics.
+  function levels(sines, cosines, limits) {
+    let peak = 0;
+    return limits.map((limit) => {
+      const re = new Float64Array(SIZE), im = new Float64Array(SIZE), top = Math.min(limit, SIZE / 2 - 1);
+      for (let h = 1; h <= top; h++) {
+        const c = cosines ? cosines[h] : 0, s = sines[h] || 0;
+        re[h] = re[SIZE - h] = c / 2;
+        im[h] = -s / 2;
+        im[SIZE - h] = s / 2;
+      }
+      fft(re, im, true);
+      const out = new Float32Array(SIZE + 1);
+      for (let i = 0; i < SIZE; i++) out[i] = re[i];
+      if (!peak) for (const v of out) peak = Math.max(peak, Math.abs(v));
+      for (let i = 0; i < SIZE; i++) out[i] /= peak || 1;
+      out[SIZE] = out[0];
+      return out;
+    });
+  }
+  const made = (count, limits, build) => { const kept = []; return { count, limits, frame: (f) => kept[f] || (kept[f] = build(f)) }; };
+  const tables = [], imported = new WeakMap();
+  function table(n, wt) {
+    if (n === YOURS) {
+      if (!wt || !wt.data || wt.data.length < SIZE) return table(0);
+      let t = imported.get(wt.data);
+      if (!t) {
+        t = made(Math.min(MOST, Math.floor(wt.data.length / SIZE)), FINE_LIMITS, (f) => {
+          const re = Float64Array.from(wt.data.subarray(f * SIZE, (f + 1) * SIZE)), im = new Float64Array(SIZE);
+          fft(re, im, false);
+          const sines = new Float64Array(SIZE / 2), cosines = new Float64Array(SIZE / 2);
+          for (let h = 1; h < SIZE / 2; h++) { cosines[h] = (2 * re[h]) / SIZE; sines[h] = (-2 * im[h]) / SIZE; }
+          return levels(sines, cosines, FINE_LIMITS);
+        });
+        imported.set(wt.data, t);
+      }
+      return t;
+    }
+    if (tables[n]) return tables[n];
+    const [, loud, count = FRAMES] = TABLES[n] || TABLES[0];
+    return (tables[n] = made(count, LIMITS, (f) => {
+      const sines = new Float64Array(LIMITS[0] + 1), at = count === FRAMES && n < 4 ? f : f / (count - 1);
+      for (let h = 1; h <= LIMITS[0]; h++) sines[h] = loud(at, h) || 0;
+      return levels(sines, null, LIMITS);
     }));
   }
-  function readTable(frames, pos, p, cycles) {
+  // `smooth` blends between neighbouring frames; without it the position takes the nearest one.
+  function readTable(t, pos, p, cycles, smooth = true) {
+    const { limits, count } = t;
     let level = 0;
-    while (level < LIMITS.length - 1 && LIMITS[level] * cycles > 22000) level++;
-    const x = clamp(pos, 0, 1) * (FRAMES - 1), f = Math.min(FRAMES - 2, x | 0), mix = x - f;
-    const at = p * SIZE, i = at | 0, t = at - i, a = frames[f][level], b = frames[f + 1][level];
-    const va = a[i] + (a[i + 1] - a[i]) * t, vb = b[i] + (b[i + 1] - b[i]) * t;
-    return va + (vb - va) * mix;
+    while (level < limits.length - 1 && limits[level] * cycles > 22000) level++;
+    let x = clamp(pos, 0, 1) * (count - 1);
+    if (!smooth) x = Math.round(x);
+    const f = Math.max(0, Math.min(count - 2, x | 0)), mix = count > 1 ? x - f : 0;
+    const at = p * SIZE, i = at | 0, r = at - i, a = t.frame(f)[level];
+    const va = a[i] + (a[i + 1] - a[i]) * r;
+    if (!mix) return va;
+    const b = t.frame(f + 1)[level];
+    return va + (b[i] + (b[i + 1] - b[i]) * r - va) * mix;
+  }
+
+  // A recording cut into frames: by its own cycles where it holds a pitch, so that each frame is one
+  // turn of the wave; else in plain pieces of 2048. Returns { data, frames, cycle } (cycle 0: pieces).
+  function wavetableFrom(sound, sr) {
+    let first = 0;
+    while (first < sound.length && Math.abs(sound[first]) < 1e-3) first++;
+    const x = sound.subarray(first), N = Math.min(4096, x.length >> 1);
+    // The period, by how well the sound matches itself a little later (the first good match).
+    let cycle = 0;
+    const lo = Math.floor(sr / 2000), hi = Math.min(Math.floor(sr / 30), x.length - N - 1);
+    const from = Math.max(0, Math.min(x.length - N - hi - 1, x.length >> 3));
+    if (N > 256 && hi > lo) {
+      const fit = new Float64Array(hi + 2);
+      for (let lag = lo; lag <= hi + 1; lag++) {
+        let ab = 0, aa = 0, bb = 0;
+        for (let i = from; i < from + N; i++) { const a = x[i], b = x[i + lag] || 0; ab += a * b; aa += a * a; bb += b * b; }
+        fit[lag] = ab / Math.sqrt(aa * bb || 1);
+      }
+      let best = 0;
+      for (let lag = lo + 1; lag <= hi; lag++) if (fit[lag] > fit[lag - 1] && fit[lag] >= fit[lag + 1] && fit[lag] > best) best = fit[lag];
+      if (best > 0.7) {
+        for (let lag = lo + 1; lag <= hi; lag++) if (fit[lag] > fit[lag - 1] && fit[lag] >= fit[lag + 1] && fit[lag] >= best * 0.93) {
+          const a = fit[lag - 1], b = fit[lag], c = fit[lag + 1];
+          cycle = lag + (0.5 * (a - c)) / (a - 2 * b + c || 1);
+          break;
+        }
+      }
+    }
+    const step = cycle || SIZE, whole = Math.max(1, Math.floor((x.length - 1) / step)), frames = Math.min(MOST, whole);
+    const data = new Float32Array(frames * SIZE);
+    for (let f = 0; f < frames; f++) {
+      const begin = Math.floor(frames > 1 ? (f * (whole - 1)) / (frames - 1) : 0) * step;
+      const out = data.subarray(f * SIZE, (f + 1) * SIZE);
+      for (let i = 0; i < SIZE; i++) {
+        const at = begin + (i / SIZE) * step, j = Math.floor(at), r = at - j;
+        out[i] = (x[j] || 0) * (1 - r) + (x[j + 1] || 0) * r;
+      }
+      // About the middle, the two ends meeting, and every frame as loud as the others.
+      let mean = 0;
+      for (let i = 0; i < SIZE; i++) mean += out[i];
+      const gap = out[SIZE - 1] - out[0];
+      for (let i = 0; i < SIZE; i++) out[i] -= mean / SIZE + gap * (i / SIZE - 0.5);
+      let peak = 0;
+      for (const v of out) peak = Math.max(peak, Math.abs(v));
+      if (peak > 1e-4) for (let i = 0; i < SIZE; i++) out[i] /= peak;
+    }
+    return { data, frames, cycle };
+  }
+
+  // ----------------------------------------------------------------- warps
+  // Two in a row. Some bend where in the cycle is read, some change what comes out; those marked
+  // "FM in" take the signal on the FM input.
+  const WARPS = ['Off', 'Sync', 'Window sync', 'Bend +', 'Bend −', 'Bend ±', 'Pulse width', 'Asym', 'Mirror', 'Quantize', 'PD (FM in)', 'FM (FM in)', 'Ring mod (FM in)', 'AM (FM in)', 'Fold', 'Clip', 'Low-pass', 'High-pass'];
+  const TAKES_INPUT = [10, 11, 12, 13];
+  function warpPhase(mode, a, p, mod) {
+    switch (mode) {
+      case 1: case 2: return frac(p * (1 + a * 7));
+      case 3: return p ** (1 + 3 * a);
+      case 4: return p ** (1 / (1 + 3 * a));
+      case 5: { const q = 2 * p - 1; return (Math.sign(q) * Math.abs(q) ** (1 + 3 * a) + 1) / 2; }
+      case 6: return Math.min(0.999999, p / (1 - 0.95 * a));
+      case 7: { const knee = 0.5 + 0.48 * a; return p < knee ? (0.5 * p) / knee : 0.5 + (0.5 * (p - knee)) / (1 - knee); }
+      case 8: return Math.min(0.999999, p + ((p < 0.5 ? 2 * p : 2 - 2 * p) - p) * a);
+      case 9: { if (a <= 0) return p; const n = Math.max(2, Math.round(2 ** (8 - 7 * a))); return Math.floor(p * n) / n; }
+      case 10: return frac(p + mod * a);
+      default: return p;
+    }
+  }
+  // `at`: where in the cycle the voice is, before warping.
+  function warpOut(mode, a, v, at, mod) {
+    switch (mode) {
+      case 2: return v * (1 - a + a * Math.sin(Math.PI * at));
+      case 12: return v * (1 - a + a * mod);
+      case 13: return v * (1 - a + a * (0.5 + 0.5 * mod));
+      case 14: return a > 0 ? v * (1 - Math.min(1, a * 8)) + Math.sin(v * (1 + a * 7) * Math.PI / 2) * Math.min(1, a * 8) : v;
+      case 15: return clamp(v * (1 + a * 15), -1, 1);
+      default: return v;
+    }
+  }
+  // How much higher the top of the wave is for a warp, for choosing how many harmonics to keep.
+  const warpReach = (mode, a) => (mode === 1 || mode === 2 ? 1 + a * 7 : mode >= 3 && mode <= 8 ? 1 + 3 * a : 1);
+
+  // How the voices of a stack are spread in pitch: where voice n of `many` sits, -1..1.
+  const SPREADS = ['Linear', 'Super', 'Exponential', 'Inverted', 'Random'];
+  function detuneAt(mode, n, many) {
+    if (many < 2) return 0;
+    const s = (n / (many - 1)) * 2 - 1, a = Math.abs(s), sign = Math.sign(s);
+    if (mode === 1) return sign * a ** 1.5 * (a === 1 ? 1 : 0.85 + 0.3 * noise(n, 5));
+    if (mode === 2) return (sign * (8 ** a - 1)) / 7;
+    if (mode === 3) return sign * (1 - (1 - a) ** 2.5);
+    if (mode === 4) return noise(n, 11) * 2 - 1;
+    return s;
+  }
+
+  // The position's frame and `count` frames along the table, for the module's picture; `cycle` is the
+  // one now playing, with its warps.
+  function wavetableView(params, count = 24, points = 120) {
+    const p = { ...defaults('wavetable'), ...params }, t = table(p.table, p.wt), shown = Math.min(count, t.count);
+    const read = (pos) => Array.from({ length: points }, (_, i) => readTable(t, pos, i / points, 50, !!p.smooth));
+    const cycle = Array.from({ length: points }, (_, i) => {
+      const at = i / points;
+      let q = warpPhase(p.warp1, p.w1, at, 0);
+      q = warpPhase(p.warp2, p.w2, q, 0);
+      return warpOut(p.warp2, p.w2, warpOut(p.warp1, p.w1, readTable(t, p.position, q, 50, !!p.smooth), at, 0), at, 0);
+    });
+    return { frames: Array.from({ length: shown }, (_, i) => read(shown > 1 ? i / (shown - 1) : 0)), cycle, position: clamp(p.position, 0, 1), count: t.count };
   }
 
   // What the sample player plays when nothing has been loaded: a short sung-like note.
@@ -402,27 +579,70 @@
         };
       } },
     wavetable: { name: 'Wavetable', group: 'Oscillators', inputs: [['pitch', 'pitch'], ['position', 'position'], ['phase', 'phase'], ['fm', 'FM']], outputs: ['left', 'right'],
-      params: [list('table', 'Table', TABLES.map((t) => t[0])), k('position', 'Position', 0, 1, 0.3), k('semi', 'Semitones', -48, 48, 0, show(' st')),
-        k('unison', 'Unison', 1, 7, 1, show('')), k('detune', 'Detune', 0, 1, 0.2), k('spread', 'Stereo', 0, 1, 0.7), k('depth', 'Pitch in ×', -48, 48, 12, show(' st')),
-        amount('Position in ×', 0.5), k('pm', 'Phase in ×', 0, 4, 0.5), k('lin', 'FM in ×', 0, 16, 1), list('track', 'Follows keys', ['No', 'Yes'], 1)],
+      params: [list('table', 'Table', TABLE_NAMES), list('smooth', 'Between frames', ['Stepped', 'Smooth'], 1),
+        k('oct', 'Octave', -4, 4, 0, show('')), k('semi', 'Semitones', -48, 48, 0, show(' st')), k('fine', 'Fine', -100, 100, 0, show(' ct', 0)), k('coarse', 'Coarse', -64, 64, 0, show(' st', 2)),
+        k('position', 'Position', 0, 1, 0.3), k('unison', 'Unison', 1, 16, 1, show('')), k('detune', 'Detune', 0, 1, 0.2), k('blend', 'Blend', 0, 1, 0.5),
+        list('spreadMode', 'Detune mode', SPREADS), k('range', 'Range', 0, 24, 0.5, show(' st', 2)), k('spread', 'Width', 0, 1, 0.7), k('startPhase', 'Phase', 0, 360, 0, show('°', 0)), k('rand', 'Random phase', 0, 100, 100, show(' %', 0)),
+        list('warp1', 'Warp 1', WARPS), k('w1', 'Warp 1 amount', 0, 1, 0), list('warp2', 'Warp 2', WARPS), k('w2', 'Warp 2 amount', 0, 1, 0),
+        k('pan', 'Pan', -1, 1, 0), k('level', 'Level', 0, 1.5, 1),
+        k('depth', 'Pitch in ×', -48, 48, 12, show(' st')), amount('Position in ×', 0.5), k('pm', 'Phase in ×', 0, 4, 0.5), k('lin', 'FM in ×', 0, 16, 1), list('track', 'Follows keys', ['No', 'Yes'], 1)],
       make(x, s) {
-        s.p = s.p || Array.from({ length: 7 }, (_, n) => frac(n * 0.618));
+        // Where each voice is in its cycle; what is added to that for its start is set by the knobs.
+        s.p = s.p && s.p.length === 16 ? s.p : new Array(16).fill(0);
+        s.lp = s.lp || [0, 0];
+        const gains = new Float64Array(16), pitches = new Float64Array(16);
+        let was = '';
         return (i, out) => {
-          const p = x.p, frames = table(p.table), many = Math.round(p.unison);
-          const semi = p.semi + i(0) * p.depth + (p.track ? x.pitch() - 60 : 0), pos = p.position + i(1) * p.amount;
-          const bend = x.wired(3) ? 1 + i(3) * p.lin : 1, shift = i(2) * p.pm;
+          const p = x.p, frames = table(p.table, p.wt), many = Math.max(1, Math.min(16, Math.round(p.unison)));
+          const semi = p.semi + p.oct * 12 + p.fine / 100 + p.coarse + i(0) * p.depth + (p.track ? x.pitch() - 60 : 0), pos = p.position + i(1) * p.amount;
+          const m1 = p.warp1, m2 = p.warp2, a1 = clamp(p.w1, 0, 1), a2 = clamp(p.w2, 0, 1);
+          const wired = x.wired(3), mod = wired ? i(3) : 0, taken = TAKES_INPUT.includes(m1) || TAKES_INPUT.includes(m2);
+          // (The FM input bends the frequency unless a warp has taken it.)
+          let bend = wired && !taken ? 1 + mod * p.lin : 1;
+          if (m1 === 11) bend *= 1 + mod * a1 * 8;
+          if (m2 === 11) bend *= 1 + mod * a2 * 8;
+          const shift = i(2) * p.pm + p.startPhase / 360, rand = p.rand / 100;
+          // The stack only needs working out again when one of its knobs has moved.
+          const now = `${many} ${p.spreadMode} ${p.blend} ${p.detune} ${p.range}`;
+          if (now !== was) {
+            was = now;
+            let sum = 0;
+            for (let n = 0; n < many; n++) {
+              const middle = many < 3 || Math.abs((n / (many - 1)) * 2 - 1) <= 1 / (many - 1) + 1e-9;
+              gains[n] = many < 3 ? 1 : Math.min(1, 2 * (middle ? 1 - p.blend : p.blend));
+              pitches[n] = detuneAt(p.spreadMode, n, many) * p.detune * p.range;
+              sum += gains[n] * gains[n];
+            }
+            const g = 0.8 / Math.sqrt(sum || 1);
+            for (let n = 0; n < many; n++) gains[n] *= g;
+          }
+          const reach = warpReach(m1, a1) * warpReach(m2, a2), base = C4 * 2 ** (semi / 12), smooth = !!p.smooth;
           let l = 0, r = 0;
           for (let n = 0; n < many; n++) {
             const side = many > 1 ? (n / (many - 1)) * 2 - 1 : 0;
-            const freq = C4 * 2 ** ((semi + side * p.detune * 0.5) / 12);
-            const v = readTable(frames, pos, shift ? frac(s.p[n] + shift) : s.p[n], freq * Math.max(1, Math.abs(bend)));
+            const freq = pitches[n] ? base * 2 ** (pitches[n] / 12) : base;
+            const offset = shift + rand * frac(n * 0.618), at = offset ? frac(s.p[n] + offset) : s.p[n];
+            let q = m1 ? warpPhase(m1, a1, at, mod) : at;
+            if (m2) q = warpPhase(m2, a2, q, mod);
+            let v = readTable(frames, pos, q, freq * Math.max(1, Math.abs(bend)) * reach, smooth);
+            if (m1) v = warpOut(m1, a1, v, at, mod);
+            if (m2) v = warpOut(m2, a2, v, at, mod);
             s.p[n] = frac(s.p[n] + clamp((freq / x.sr) * bend, -0.49, 0.49));
+            v *= gains[n];
             l += v * (1 - side * p.spread);
             r += v * (1 + side * p.spread);
           }
-          const g = 0.8 / Math.sqrt(many);
-          out[0] = l * g;
-          out[1] = r * g;
+          // The two filtering warps work on the whole stack.
+          for (const [mode, a] of [[m1, a1], [m2, a2]]) {
+            if ((mode !== 16 && mode !== 17) || !a) continue;
+            const hzAt = mode === 16 ? 20000 * (1 / 500) ** a : 20 * 500 ** a, c = 1 - Math.exp((-TAU * hzAt) / x.sr);
+            s.lp[0] += c * (l - s.lp[0]);
+            s.lp[1] += c * (r - s.lp[1]);
+            l = mode === 16 ? s.lp[0] : l - s.lp[0];
+            r = mode === 16 ? s.lp[1] : r - s.lp[1];
+          }
+          out[0] = l * p.level * Math.min(1, 1 - p.pan);
+          out[1] = r * p.level * Math.min(1, 1 + p.pan);
         };
       } },
     union: { name: 'Analog union', group: 'Oscillators', inputs: [['pitch', 'pitch']], outputs: ['out'],
@@ -1270,9 +1490,11 @@
 
   // Where a knob is with a signal of `v` on it: `depth` of its whole travel for a signal of 1, or
   // (a range set by hand) from one end of the range to the other as the signal runs its course.
+  // `depth.from`, [low, high], says what that course is for a signal of another size: 20 to 300, say.
   function turned(c, at, v, depth, one) {
     if (typeof depth === 'object') {
-      let u = Math.max(0, Math.min(1, one ? v : (v + 1) / 2));
+      const from = depth.from;
+      let u = Math.max(0, Math.min(1, from && from[1] !== from[0] ? (v - from[0]) / (from[1] - from[0]) : one ? v : (v + 1) / 2));
       if (depth.inv) u = 1 - u;
       return valueAt(c, depth.lo + u * (depth.hi - depth.lo));
     }
@@ -1281,7 +1503,28 @@
     return wholeKnob(c) ? Math.round(to) : to;
   }
   const wholeKnob = (c) => !c.log && Number.isInteger(c.min) && Number.isInteger(c.max) && c.max - c.min >= 4 && Number.isInteger(c.start);
-  function compile(patch, env, states) {
+  // A pitch signal counts octaves from middle C. A cable with `as` sends it on as a frequency ('hz')
+  // or as the time one cycle takes ('ms') instead.
+  const UNITS = { hz: (v) => C4 * 2 ** v, ms: (v) => 1000 / (C4 * 2 ** v) };
+  // The patch with a converter put in each such cable.
+  function converted(patch) {
+    const modules = patch.modules.slice(), cables = [], made = new Set();
+    for (const c of patch.cables) {
+      if (!UNITS[c.as]) { cables.push(c); continue; }
+      const id = `${c.from[0]}~${c.from[1]}~${c.as}`;
+      if (!made.has(id)) {
+        made.add(id);
+        modules.push({ id, type: 'pitchunit', params: { as: c.as } });
+        cables.push({ from: c.from, to: [id, 0] });
+      }
+      cables.push({ from: [id, 0], to: c.to });
+    }
+    return { ...patch, modules, cables };
+  }
+  // (`probe`, [module id, output] or a list of them: the run has probe(n) giving what is on that
+  // output, for a scope. With a knob's key for the output, it is where the knob is just then.)
+  function compile(patch, env, states, probe) {
+    if (patch?.cables?.some((c) => UNITS[c.as])) patch = converted(patch);
     const nodes = expand((patch?.modules || []).filter((m) => MODULES[m.type]), patch?.cables || []);
     const base = [];
     let size = 2; // value 0 is silence, 1 is the note's gate
@@ -1299,6 +1542,7 @@
     nodes.forEach((node, n) => visit(n));
     let left = 0, right = 0;
     const keyed = nodes.some((node) => node.type === 'midi');
+    const settings = []; // each module's knobs as they are now, for the probes
     const steps = order.map((n) => {
       const m = nodes[n], def = m.def, wires = into[n];
       const x = {
@@ -1310,6 +1554,7 @@
       };
       let state = states && states.get(m.key);
       if (!state || state.type !== m.type) { state = { type: m.type }; if (states) states.set(m.key, state); }
+      settings[n] = x.p;
       const tick = def.make(x, state);
       const sources = wires.map((w, i) => (w.length ? w : def.inputs[i][2] === 'gate' && !keyed ? [1] : [0]));
       const read = (i) => { const w = sources[i]; let v = values[w[0]]; for (let j = 1; j < w.length; j++) v += values[w[j]]; return v; };
@@ -1330,7 +1575,7 @@
       };
     });
     const sample = [0, 0];
-    return () => {
+    const run = () => {
       values[1] = env.gate();
       left = right = 0;
       for (let n = 0; n < steps.length; n++) steps[n]();
@@ -1339,6 +1584,17 @@
       sample[1] = right > 4 ? 4 : right < -4 ? -4 : right || 0;
       return sample;
     };
+    if (probe) {
+      const reads = (Array.isArray(probe[0]) ? probe : [probe]).map(([id, what, as]) => {
+        let n = nodes.findIndex((node) => node.key === id);
+        if (n < 0) n = nodes.findIndex((node) => String(node.key).startsWith(id));
+        if (typeof what === 'string') return n < 0 ? () => 0 : () => settings[n][what];
+        const at = n < 0 ? 0 : base[n] + what, unit = UNITS[as];
+        return unit ? () => unit(values[at]) : () => values[at];
+      });
+      run.probe = (i = 0) => reads[i]();
+    }
+    return run;
   }
 
   // Which step a sequencer is on, `seconds` into a note: known where a Clock module drives it.
@@ -1631,7 +1887,7 @@
   // Written as [type, column, row, params] and [from, output, to, input] by place in the list.
   // (Modules in a column are stacked in row order, by about how tall each is drawn.)
   // (Those with a picture of what they make are that much taller.)
-  const DRAWN = { shape: 190, fx_graph: 180, ...Object.fromEntries(['osc', 'swarm', 'union', 'wavetable', 'reader', 'bend', 'shaper', 'lfo', 'adsr', 'ad'].map((t) => [t, 54])), multi: 84, sampler: 80, seq: 130, pitchseq: 130, triggers: 80 }, WIDTH = { shape: 340, fx_graph: 340, seq: 340, pitchseq: 340, triggers: 340 };
+  const DRAWN = { shape: 190, fx_graph: 180, ...Object.fromEntries(['osc', 'swarm', 'union', 'reader', 'bend', 'shaper', 'lfo', 'adsr', 'ad'].map((t) => [t, 54])), wavetable: 150, multi: 84, sampler: 80, seq: 130, pitchseq: 130, triggers: 80 }, WIDTH = { wavetable: 320, shape: 340, fx_graph: 340, seq: 340, pitchseq: 340, triggers: 340 };
   const STEP = /^s\d+$/; // (a sequencer's steps are bars, not knobs)
   const tall = (type) => {
     const { inputs, outputs } = MODULES[type];
@@ -1723,6 +1979,8 @@
         ['ad', 2, 2, { d: 110 }], ['ladder', 5, 0, { cutoff: 180, res: 0.6, amount: 4, drive: 2 }], ['out', 6, 0], ['vca', 5, 2]],
       [[0, 0, 1, 0], [1, 0, 2, 0], [2, 0, 3, 0], [3, 0, 4, 0], [1, 1, 5, 0], [4, 0, 6, 0], [5, 0, 6, 1], [6, 0, 8, 0], [5, 0, 8, 1], [8, 0, 7, 0]]),
       'Struck string': () => build([['noise', 0, 0], ['ad', 1, 0, { a: 0.2, d: 8 }], ['comb', 2, 0, { fb: 0.985, damp: 0.35 }], ['out', 3, 0, { gain: 0.6 }]], [[0, 0, 1, 1], [1, 1, 2, 0], [2, 0, 3, 0]]),
+      'Warped wavetable lead': () => build([['wavetable', 0, 0, { table: 10, position: 0.2, unison: 7, spreadMode: 1, detune: 0.35, warp1: 1, w1: 0.25, warp2: 14, w2: 0.15 }], ['lfo', 1, 2, { rate: 0.2 }], ['adsr', 1, 0, { a: 8, d: 500, s: 0.7, r: 350 }], ['out', 2, 0]],
+        [[0, 0, 2, 0], [0, 1, 2, 1], [1, 0, 0, 1], [2, 1, 3, 0]]),
       'Unison wavetable lead': () => build([['wavetable', 0, 0, { table: 0, position: 0.55, unison: 7, detune: 0.3, amount: 0.4 }], ['lfo', 0, 4, { rate: 0.3 }], ['adsr', 1, 0, { a: 10, d: 400, s: 0.7, r: 400 }], ['adsr', 1, 2, { a: 10, d: 400, s: 0.7, r: 400 }], ['out', 2, 1]],
         [[1, 0, 0, 1], [0, 0, 2, 1], [0, 1, 3, 1], [2, 1, 4, 0], [3, 1, 4, 1]]),
       'Analog bass': () => build([['union', 0, 0, { semi: -12, drift: 0.35 }], ['ad', 0, 3, { d: 220 }], ['ladder', 1, 0, { cutoff: 220, res: 0.35, amount: 3.5, drive: 2 }], ['adsr', 2, 0, { a: 1, d: 300, s: 0.6, r: 120 }], ['out', 3, 0]],
@@ -1814,7 +2072,30 @@
     };
   }
 
-  const api = { rangeOf, travelOf, valueAt, filterStream, filterResponse, BARE, keyed, wireKeys, stepAt, preview, sampleOf, withMidi, DEPTH, turned, knobOf, EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, TIMES, loopNotes, ringing, defaults, compile, voice, stream, stereo, tail };
+  // The lowest and highest the signal on a knob goes in the first `seconds` of a note of C4, or null
+  // if nothing comes: what "Auto" sets the input range to.
+  function inputSpan(patch, id, key, seconds = 8) {
+    const sources = patch.cables.filter((c) => c.to[0] === id && c.to[1] === key).map((c) => (c.as ? [...c.from, c.as] : c.from));
+    if (!sources.length) return null;
+    const sr = 48000;
+    let n = 0, lo = Infinity, hi = -Infinity;
+    const env = { sr, over: 1, bpm: 120, seed: 1, pitch: () => 60, gate: () => 1, velocity: () => 1, left: () => 0, right: () => 0, macro: (w) => (patch.macros || [])[w] || 0, time: () => n / sr };
+    const run = compile(patch, env, new Map(), sources);
+    for (; n < seconds * sr; n++) {
+      run();
+      let v = 0;
+      for (let i = 0; i < sources.length; i++) v += run.probe(i);
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    return Number.isFinite(lo) && Number.isFinite(hi) ? [lo, hi] : null;
+  }
+
+  // (Not in any menu: it is what a converted cable is made of.)
+  MODULES.pitchunit = { name: 'Pitch unit', group: 'Data', hidden: true, inputs: [['in', 'pitch']], outputs: ['out'], params: [],
+    make: (x) => (i, out) => { out[0] = UNITS[x.p.as](i(0)); } };
+
+  const api = { inputSpan, upward, wavetableFrom, wavetableView, WARPS, SPREADS, TABLE_NAMES, rangeOf, travelOf, valueAt, filterStream, filterResponse, BARE, keyed, wireKeys, stepAt, preview, sampleOf, withMidi, DEPTH, turned, knobOf, EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, TIMES, loopNotes, ringing, defaults, compile, voice, stream, stereo, tail };
   api.source = String(modularModule); // for the audio thread and the workers
   if (typeof module !== 'undefined') module.exports = api;
   else root.Modular = api;
