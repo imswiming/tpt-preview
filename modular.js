@@ -478,7 +478,7 @@
         };
       } },
     triggers: { name: 'Triggers', group: 'Triggers and chance', inputs: [['clock', 'clock'], ['reset', 'reset']], outputs: ['trig'],
-      params: [k('steps', 'Steps', 1, 8, 8, show('')), ...[1, 0, 0, 1, 0, 0, 1, 0].map((v, n) => list(`s${n + 1}`, `${n + 1}`, ['–', '●'], v))],
+      params: [k('steps', 'Steps', 1, 16, 8, show('')), ...[1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0].map((v, n) => list(`s${n + 1}`, `${n + 1}`, ['–', '●'], v))],
       make(x, s) {
         s.n = s.n === undefined ? -1 : s.n;
         return (i, out) => {
@@ -631,7 +631,7 @@
         };
       } },
     seq: { name: 'Step sequencer', group: 'Data', inputs: [['clock', 'clock'], ['reset', 'reset']], outputs: ['value', 'gate'],
-      params: [k('steps', 'Steps', 1, 8, 8, show('')), ...[0, 0.58, 0.25, 0.83, 0, 1, 0.42, 0.58].map((v, n) => k(`s${n + 1}`, `${n + 1}`, 0, 1, v))],
+      params: [k('steps', 'Steps', 1, 16, 8, show('')), ...[0, 0.58, 0.25, 0.83, 0, 1, 0.42, 0.58, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5].map((v, n) => k(`s${n + 1}`, `${n + 1}`, 0, 1, v))],
       make(x, s) {
         s.n = s.n === undefined ? -1 : s.n;
         return (i, out) => {
@@ -641,6 +641,20 @@
           if (clock > 0.5 && !(s.was > 0.5)) s.n = (s.n + 1) % Math.round(x.p.steps);
           s.was = clock;
           out[0] = x.p[`s${Math.max(0, s.n) + 1}`];
+          out[1] = clock > 0.5 ? 1 : 0;
+        };
+      } },
+    pitchseq: { name: 'Pitch sequencer', group: 'Data', inputs: [['clock', 'clock'], ['reset', 'reset']], outputs: ['pitch', 'gate'],
+      params: [k('steps', 'Steps', 1, 16, 16, show('')), ...[0, 0, 12, 0, 7, 0, 3, 5, 0, 0, 12, 0, 10, 7, 3, -2].map((v, n) => k(`s${n + 1}`, `${n + 1}`, -12, 12, v, show(' st')))],
+      make(x, s) {
+        s.n = s.n === undefined ? -1 : s.n;
+        return (i, out) => {
+          const clock = i(0), reset = i(1);
+          if (reset > 0.5 && !(s.r > 0.5)) s.n = -1;
+          s.r = reset;
+          if (clock > 0.5 && !(s.was > 0.5)) s.n = (s.n + 1) % Math.round(x.p.steps);
+          s.was = clock;
+          out[0] = Math.round(x.p[`s${Math.max(0, s.n) + 1}`]) / 12;
           out[1] = clock > 0.5 ? 1 : 0;
         };
       } },
@@ -831,17 +845,32 @@
       if (++s.at === BLOCK) { s.at = 0; work(i, s.in, s.out); }
     };
   }
+  // While something moves one of its knobs an effect is worked a sample at a time, so that every
+  // sample has its own settings: a fast or random signal is followed exactly, not sampled once a block.
+  function fine(x, s, moving, work) {
+    const slow = blocked(x, s, work);
+    const from = [new Float32Array(1), new Float32Array(1)], to = [new Float32Array(1), new Float32Array(1)];
+    return (i, out) => {
+      if (!moving()) return slow(i, out);
+      from[0][0] = i(0);
+      from[1][0] = x.wired(1) ? i(1) : from[0][0];
+      work(i, from, to);
+      out[0] = to[0][0];
+      out[1] = to[1][0];
+    };
+  }
   const appEffect = (type) => (x, s) => {
     let made = null;
-    return blocked(x, s, (i, from, to) => {
-      const p = { ...x.p };
+    const p = {};
+    return fine(x, s, () => x.moving || x.wired(2) || x.wired(3), (i, from, to) => {
+      Object.assign(p, x.p);
       for (const [n, side] of [[2, 'A'], [3, 'B']]) {
         const key = p[`key${side}`];
         if (key && x.wired(n)) p[key] = clamp((p[key] ?? 0) + i(n) * p[`by${side}`] * (p[`hi${side}`] - p[`lo${side}`]), p[`lo${side}`], p[`hi${side}`]);
       }
       if (type === 'clipper') {
         const ceiling = 10 ** ((p.thresholdDb ?? -6) / 20), gain = (p.makeup ? 1 / ceiling : 1) * 10 ** ((p.outDb || 0) / 20);
-        for (let c = 0; c < 2; c++) for (let n = 0; n < BLOCK; n++) to[c][n] = dsp().clipOne(from[c][n], ceiling, p.softness || 0) * gain;
+        for (let c = 0; c < 2; c++) for (let n = 0; n < from[c].length; n++) to[c][n] = dsp().clipOne(from[c][n], ceiling, p.softness || 0) * gain;
         return;
       }
       made = made || (s.effect = s.effect || dsp()[APP[type]](x.sr));
@@ -855,7 +884,7 @@
   function graphEq(x, s) {
     let bands = null, sweep = null, sections = [];
     s.z = s.z || [[], []];
-    return blocked(x, s, (i, from, to) => {
+    return fine(x, s, () => x.moving || x.wired(2), (i, from, to) => {
       const now = x.p.bands || EQ_START, moved = x.wired(2) ? Math.round(i(2) * x.p.sweep * 96) / 96 : 0;
       if (now !== bands || moved !== sweep) {
         bands = now;
@@ -866,7 +895,7 @@
         to[c].set(from[c]);
         sections.forEach(([b0, b1, b2, a1, a2], n) => {
           const z = s.z[c][n] || (s.z[c][n] = [0, 0]), data = to[c];
-          for (let k = 0; k < BLOCK; k++) {
+          for (let k = 0; k < data.length; k++) {
             const v = data[k], y = b0 * v + z[0];
             z[0] = b1 * v - a1 * y + z[1];
             z[1] = b2 * v - a2 * y;
@@ -893,6 +922,56 @@
       for (const side of ['A', 'B']) params.push({ ...list(`to${side}`, `Mod ${side} moves`, ['nothing', ...targets.map((t) => t.label)]), targets, side }, k(`by${side}`, `Mod ${side} ×`, -1, 1, 0.5));
     }
     MODULES[`fx_${type}`] = { name: def ? def.name : type, group: 'App effects', inputs: [['left', 'left'], ['right', 'right'], ['modA', 'mod A'], ['modB', 'mod B']], outputs: ['left', 'right'], params, make: appEffect(type) };
+  }
+
+  // One block of Spectral Blocks, by itself. It works on frames of the sound, so its spectral settings
+  // take hold once a frame (a quarter or an eighth of the block); Mix acts on every sample.
+  const blocks = () => root.BlockFx || require('./blockfx.js');
+  const BF = root.BlockFx || (typeof require !== 'undefined' && typeof module !== 'undefined' ? require('./blockfx.js') : null);
+  if (BF) {
+    const types = Object.keys(BF.TYPES), sizes = BF.BLOCKS.slice(0, 6);
+    MODULES.fx_block = { name: 'Spectral block', group: 'App effects', inputs: [['left', 'left'], ['right', 'right']], outputs: ['left', 'right'],
+      params: [list('type', 'Effect', types.map((t) => BF.TYPES[t].name), types.indexOf('contrast')), k('value', 'Amount', 0, 1, 0.75), k('lo', 'From', 20, 20000, 20, hz, true), k('hi', 'To', 20, 20000, 20000, hz, true),
+        k('amp', 'Level', -36, 24, 0, show(' dB', 1)), k('mix', 'Mix', 0, 1, 1), list('mask', 'Mask', BF.MASKS), k('maskDb', 'Mask level', -60, 0, -24, show(' dB', 0)), k('f0', 'Note', 20, 2000, 110, hz, true),
+        list('size', 'Block', sizes.map(String), 2), list('overlap', 'Overlap', BF.OVERLAPS.map(String), 1)],
+      make(x, s) {
+        const p = blocks().fresh(), one = [new Float32Array(1), new Float32Array(1)], out2 = [new Float32Array(1), new Float32Array(1)];
+        const slot = p.slots[0];
+        return (i, out) => {
+          const q = x.p, type = types[q.type];
+          slot.type = type;
+          slot.value = q.value; slot.lo = q.lo; slot.hi = q.hi; slot.amp = q.amp; slot.mask = BF.MASKS[q.mask]; slot.maskDb = q.maskDb; slot.f0 = q.f0;
+          p.mix = q.mix; p.block = q.size; p.overlap = BF.OVERLAPS[q.overlap]; p.bpm = x.bpm;
+          one[0][0] = i(0);
+          one[1][0] = x.wired(1) ? i(1) : one[0][0];
+          s.stream = s.stream || blocks().stream(x.sr);
+          s.stream.process(p, one[0], one[1], out2);
+          out[0] = out2[0][0];
+          out[1] = out2[1][0];
+        };
+      } };
+  }
+  // Level, and the two dynamics units, with their knobs open to cables like the rest.
+  MODULES.fx_gain = { name: 'Gain', group: 'App effects', inputs: [['left', 'left'], ['right', 'right']], outputs: ['left', 'right'], params: [k('db', 'Level', -36, 24, 0, show(' dB', 1))],
+    make: (x) => (i, out) => { const g = 10 ** (x.p.db / 20), l = i(0); out[0] = l * g; out[1] = (x.wired(1) ? i(1) : l) * g; } };
+  for (const [type, name, file, global, controls] of [
+    ['vise', 'Vise (compressor with styles)', './vise.js', 'Vise', [k('thresholdDb', 'Threshold', -60, 0, -18, show(' dB', 1)), k('mix', 'Mix', 0, 2, 1)]],
+    ['ridgeline', 'Ridgeline (loudness limiter)', './ridgeline.js', 'Ridgeline', [k('gain', 'Gain', 0, 30, 0, show(' dB', 1)), k('ceiling', 'Ceiling', -30, 0, -0.3, show(' dB', 1))]],
+  ]) {
+    MODULES[`fx_${type}`] = { name, group: 'App effects', inputs: [['left', 'left'], ['right', 'right']], outputs: ['left', 'right'], params: controls,
+      make(x, s) {
+        const lib = () => root[global] || require(file);
+        const p = lib().fresh(), one = [new Float32Array(1), new Float32Array(1)], made = [new Float32Array(1), new Float32Array(1)];
+        return (i, out) => {
+          Object.assign(p, x.p);
+          one[0][0] = i(0);
+          one[1][0] = x.wired(1) ? i(1) : one[0][0];
+          s.stream = s.stream || lib().stream(x.sr, 0);
+          const res = s.stream.process(p, one[0], one[1], made) || made;
+          out[0] = res[0][0];
+          out[1] = res[1][0];
+        };
+      } };
   }
 
   // ------------------------------------------------------------ listening
@@ -1168,8 +1247,35 @@
   // left(), right(), macro(n), seed. `states` (by module id) lasts across changes to the patch.
   // A knob a cable can turn (lists and track choosers aren't knobs).
   const knobOf = (type, key) => MODULES[type]?.params.find((c) => c.key === key && !c.names);
-  // Where a knob is with a signal of `v` on it: `depth` of its whole travel for a signal of 1.
-  function turned(c, at, v, depth) {
+  // A place along a knob's travel, 0 to 1, and the knob's value there.
+  const travelOf = (c, v) => Math.max(0, Math.min(1, c.log ? Math.log(v / c.min) / Math.log(c.max / c.min) : (v - c.min) / (c.max - c.min)));
+  const valueAt = (c, t) => {
+    const v = c.log ? c.min * (c.max / c.min) ** t : c.min + t * (c.max - c.min);
+    return wholeKnob(c) ? Math.round(v) : v;
+  };
+  // Signals that run from 0 up; the rest swing both ways about 0.
+  const UPWARD = ['adsr', 'ad', 'follower', 'clock', 'triggers', 'euclid', 'seq', 'macro', 'transient'];
+  const upward = (patch, id, key) => patch.cables.filter((c) => c.to[0] === id && c.to[1] === key).every((c) => {
+    const from = patch.modules.find((m) => m.id === c.from[0]);
+    return from && (UPWARD.includes(from.type) || ((from.type === 'midi' || from.type === 'note') && c.from[1] > 0) || (from.type === 'shape' && c.from[1] === 0));
+  });
+  // The stretch of the knob a cable moves it over: as set by hand, else what its depth amounts to.
+  function rangeOf(patch, id, key) {
+    const m = patch.modules.find((x) => x.id === id), c = knobOf(m.type, key), set = m.params[`~${key}`];
+    if (set && typeof set === 'object') return { ...set };
+    const depth = set ?? DEPTH, d = Math.abs(depth), at = travelOf(c, m.params[key] ?? c.start), inv = depth < 0;
+    const one = upward(patch, id, key), clip = (t) => Math.max(0, Math.min(1, t));
+    return { lo: clip(one && !inv ? at : at - d), hi: clip(one && inv ? at : at + d), inv };
+  }
+
+  // Where a knob is with a signal of `v` on it: `depth` of its whole travel for a signal of 1, or
+  // (a range set by hand) from one end of the range to the other as the signal runs its course.
+  function turned(c, at, v, depth, one) {
+    if (typeof depth === 'object') {
+      let u = Math.max(0, Math.min(1, one ? v : (v + 1) / 2));
+      if (depth.inv) u = 1 - u;
+      return valueAt(c, depth.lo + u * (depth.hi - depth.lo));
+    }
     if (c.log) return Math.max(c.min, Math.min(c.max, at * (c.max / c.min) ** (v * depth)));
     const to = Math.max(c.min, Math.min(c.max, at + v * depth * (c.max - c.min)));
     return wholeKnob(c) ? Math.round(to) : to;
@@ -1210,14 +1316,15 @@
       const out = values.subarray(base[n], base[n] + def.outputs.length);
       const mods = Object.entries(m.mods || {}).map(([key, w]) => ({
         key, c: knobOf(m.type, key), at: x.p[key] ?? knobOf(m.type, key).start,
-        depth: m.params?.[`~${key}`] ?? DEPTH, from: w.map(([node, output]) => base[node] + output),
+        depth: m.params?.[`~${key}`] ?? DEPTH, one: upward(patch, m.id, key), from: w.map(([node, output]) => base[node] + output),
       }));
+      x.moving = mods.length > 0;
       if (!mods.length) return () => tick(read, out);
       return () => {
         for (const d of mods) {
           let v = 0;
           for (let j = 0; j < d.from.length; j++) v += values[d.from[j]];
-          x.p[d.key] = turned(d.c, d.at, v, d.depth);
+          x.p[d.key] = turned(d.c, d.at, v, d.depth, d.one);
         }
         tick(read, out);
       };
@@ -1234,6 +1341,16 @@
     };
   }
 
+  // Which step a sequencer is on, `seconds` into a note: known where a Clock module drives it.
+  const CLOCKS = [4, 2, 1, 0.5, 1 / 3, 0.25, 0.125]; // beats in one of the Clock's steps
+  function stepAt(patch, id, seconds, bpm) {
+    const m = patch.modules.find((x) => x.id === id), cable = patch.cables.find((c) => c.to[0] === id && c.to[1] === 0);
+    const clock = cable && patch.modules.find((x) => x.id === cable.from[0]);
+    if (!m || !clock || clock.type !== 'clock' || seconds === null || !(seconds >= 0)) return -1;
+    const per = CLOCKS[clock.params.per ?? 5];
+    return Math.floor((seconds * bpm) / 60 / per) % Math.round(m.params.steps ?? defaults(m.type).steps);
+  }
+
   // What a module makes, for its picture: `n` samples of its own working, run by itself. Returns
   // { data, off } (`off`: where an envelope's key is let go), or null if it has no picture.
   function preview(patch, id, n = 360) {
@@ -1245,7 +1362,7 @@
     let modules = [mine, out], cables = [{ from: [id, 0], to: ['~out', 0] }], sr = 48000, off = n;
     const C4 = 261.6256;
     if (['osc', 'swarm', 'union', 'wavetable'].includes(m.type)) sr = C4 * 2 ** (((p.semi || 0) + (p.fine || 0) / 100) / 12) * (n / 2); // two cycles
-    else if (m.type === 'lfo') sr = p.rate * n; // one cycle
+    else if (m.type === 'lfo') sr = (p.sync ? 2 / BEATS[p.beats][1] : p.rate) * n; // one cycle
     else if (m.type === 'reader' || m.type === 'bend') {
       modules = [phasor, mine, out];
       cables.push({ from: ['~ph', 0], to: [id, 0] });
@@ -1269,38 +1386,81 @@
     return { data, off };
   }
 
+  // The multi filter on its own, as an effect in a track's chain: a patch of one filter a side.
+  function filterPatch(p) {
+    const params = { type: p.type, cutoff: p.cutoff, res: p.res, drive: p.drive, vary: p.vary, mix: 1 };
+    return {
+      modules: [{ id: 'in', type: 'audioin', params: {} }, { id: 'l', type: 'multi', params }, { id: 'r', type: 'multi', params }, { id: 'z', type: 'out', params: { gain: 1 } }],
+      cables: [{ from: ['in', 0], to: ['l', 0] }, { from: ['in', 1], to: ['r', 0] }, { from: ['l', 0], to: ['z', 0] }, { from: ['r', 0], to: ['z', 1] }],
+      quality: 1,
+    };
+  }
+  function filterStream(sr) {
+    const inner = stream(sr);
+    let key = null, patch = null;
+    return {
+      process(p, left, right, out) {
+        const now = [p.type, p.cutoff, p.res, p.drive, p.vary].join();
+        if (now !== key) { key = now; patch = filterPatch(p); }
+        return inner.process({ patch, mix: p.mix === undefined ? 1 : p.mix }, left, right, out);
+      },
+    };
+  }
+  // How loud each of `freqs` comes out of the filter, in dB, found by sending a click through it.
+  function filterResponse(p, sr, freqs) {
+    const n = 8192, hit = new Float32Array(n);
+    hit[0] = 0.1; // small, so the drive doesn't flatten it
+    const [out] = filterStream(sr).process(p, hit, hit);
+    return freqs.map((f) => {
+      const w = (2 * Math.PI * f) / sr;
+      let re = 0, im = 0;
+      for (let i = 0; i < n; i++) { re += out[i] * Math.cos(w * i); im += out[i] * Math.sin(w * i); }
+      return 20 * Math.log10(Math.max(1e-6, Math.hypot(re, im) / 0.1));
+    });
+  }
+
   // The recording a patch's sample player plays.
   const sampleOf = (patch) => (patch.sample && patch.sample.data && patch.sample.data.length > 1 ? patch.sample : defaultSample());
+
+  // Wires module number `n` to what comes from the keys (the MIDI input `keys`), wherever it would
+  // have taken them by itself. `cables` and `modules` are added to.
+  function wireKeys(modules, cables, keys, n) {
+    const m = modules[n], def = MODULES[m.type];
+    if (!def || m.type === 'midi') return;
+    def.inputs.forEach(([key, , kind], i) => {
+      const wired = cables.some((c) => c.to[0] === m.id && c.to[1] === i);
+      if (kind === 'gate') { if (!wired) cables.push({ from: [keys, 1], to: [m.id, i] }); return; }
+      if (key === 'root') { if (!wired) cables.push({ from: [keys, 0], to: [m.id, i] }); return; }
+      if (key !== 'pitch' || !(m.params.track ?? def.params.find((c) => c.key === 'track')?.start ?? 1)) return;
+      // A signal of 1 is an octave of keys where the input moves by 12 semitones for 1.
+      const has = def.params.some((c) => c.key === 'depth'), depth = has ? m.params.depth ?? 12 : 12;
+      if (!wired || depth === 12) {
+        cables.push({ from: [keys, 0], to: [m.id, i] });
+        if (has && !wired) modules[n] = { ...m, params: { ...m.params, depth: 12 } };
+      } else if (depth) {
+        // Something else already moves this pitch by another amount: the keys are scaled to suit.
+        const by = { id: `${keys}-${m.id}`, type: 'scale', x: Math.max(0, (m.x || 0) - 60), y: (m.y || 0) + 190, params: { mul: 12 / depth, add: 0 } };
+        modules.push(by);
+        cables.push({ from: [keys, 0], to: [by.id, 0] }, { from: [by.id, 0], to: [m.id, i] });
+      }
+    });
+  }
 
   // `patch` with a MIDI input module added. The first one is wired to everything that was taking the
   // keys by itself, so it sounds as it did and the cables show where the keys go.
   function withMidi(patch, module) {
     const first = !patch.modules.some((m) => m.type === 'midi');
     const modules = [...patch.modules, module], cables = patch.cables.slice();
-    if (first) {
-      for (let n = 0; n < patch.modules.length; n++) {
-        const m = patch.modules[n], def = MODULES[m.type];
-        if (!def || m.type === 'midi') continue;
-        def.inputs.forEach(([key, , kind], i) => {
-          const wired = patch.cables.some((c) => c.to[0] === m.id && c.to[1] === i);
-          if (kind === 'gate') { if (!wired) cables.push({ from: [module.id, 1], to: [m.id, i] }); return; }
-          if (key === 'root') { if (!wired) cables.push({ from: [module.id, 0], to: [m.id, i] }); return; }
-          if (key !== 'pitch' || !(m.params.track ?? def.params.find((c) => c.key === 'track')?.start ?? 1)) return;
-          // A signal of 1 is an octave of keys where the input moves by 12 semitones for 1.
-          const has = def.params.some((c) => c.key === 'depth'), depth = has ? m.params.depth ?? 12 : 12;
-          if (!wired || depth === 12) {
-            cables.push({ from: [module.id, 0], to: [m.id, i] });
-            if (has && !wired) modules[n] = { ...m, params: { ...m.params, depth: 12 } };
-          } else if (depth) {
-            // Something else already moves this pitch by another amount: the keys are scaled to suit.
-            const by = { id: `${module.id}-${m.id}`, type: 'scale', x: Math.max(0, (m.x || 0) - 60), y: (m.y || 0) + 190, params: { mul: 12 / depth, add: 0 } };
-            modules.push(by);
-            cables.push({ from: [module.id, 0], to: [by.id, 0] }, { from: [by.id, 0], to: [m.id, i] });
-          }
-        });
-      }
-    }
+    if (first) for (let n = 0; n < patch.modules.length; n++) wireKeys(modules, cables, module.id, n);
     return { ...patch, modules, cables };
+  }
+
+  // A synth patch as every one is shown: with its MIDI input at the far left.
+  function keyed(patch) {
+    if (patch.modules.some((m) => m.type === 'midi')) return patch;
+    const move = patch.modules.some((m) => m.x < 224) ? 224 : 0;
+    const moved = { ...patch, modules: patch.modules.map((m) => ({ ...m, x: m.x + move })) };
+    return withMidi(moved, { id: 'midi', type: 'midi', x: 20, y: 20, params: {} });
   }
 
   const uses = (patch, type) => (patch?.modules || []).filter((m) => m.type === type);
@@ -1471,9 +1631,11 @@
   // Written as [type, column, row, params] and [from, output, to, input] by place in the list.
   // (Modules in a column are stacked in row order, by about how tall each is drawn.)
   // (Those with a picture of what they make are that much taller.)
-  const DRAWN = { shape: 190, fx_graph: 180, ...Object.fromEntries(['osc', 'swarm', 'union', 'wavetable', 'reader', 'bend', 'shaper', 'lfo', 'adsr', 'ad', 'sampler'].map((t) => [t, 54])) }, WIDTH = { shape: 340, fx_graph: 340 };
+  const DRAWN = { shape: 190, fx_graph: 180, ...Object.fromEntries(['osc', 'swarm', 'union', 'wavetable', 'reader', 'bend', 'shaper', 'lfo', 'adsr', 'ad'].map((t) => [t, 54])), multi: 84, sampler: 80, seq: 130, pitchseq: 130, triggers: 80 }, WIDTH = { shape: 340, fx_graph: 340, seq: 340, pitchseq: 340, triggers: 340 };
+  const STEP = /^s\d+$/; // (a sequencer's steps are bars, not knobs)
   const tall = (type) => {
-    const { inputs, outputs, params } = MODULES[type];
+    const { inputs, outputs } = MODULES[type];
+    const params = DRAWN[type] ? MODULES[type].params.filter((c) => !STEP.test(c.key)) : MODULES[type].params;
     const lists = params.filter((c) => c.names && !c.tracks && !c.targets && c.names.length <= 12); // rows of buttons
     return 40 + 19 * Math.max(inputs.length, outputs.length) + 56 * Math.ceil((params.length - lists.length) / 2) + lists.reduce((all, c) => all + 16 + 18 * Math.ceil(c.names.length / 2.4), 0) + (DRAWN[type] || 0);
   };
@@ -1634,7 +1796,25 @@
     },
   };
 
-  const api = { preview, sampleOf, withMidi, DEPTH, turned, knobOf, EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, TIMES, loopNotes, ringing, defaults, compile, voice, stream, stereo, tail };
+  // (The examples as they were drawn are kept for the tests.)
+  const BARE = { ...PRESETS.synth };
+  for (const [name, make] of Object.entries(BARE)) PRESETS.synth[name] = () => keyed(make());
+
+  // Every knob that sets a speed can instead keep time: a note value at the song's tempo.
+  for (const type of ['lfo', 'chorus', 'life']) {
+    const def = MODULES[type], make = def.make, at = def.params.findIndex((c) => c.key === 'rate');
+    def.params = def.params.slice();
+    def.params.splice(at, 0, list('sync', 'Speed in', ['Hz', 'BPM']), list('beats', 'Every', BEATS.map((b) => b[0]), 7));
+    def.make = (x, state) => {
+      const p = x.p;
+      let own = p.rate;
+      // (Read as it is used, so that the tempo can change under a held note.)
+      Object.defineProperty(p, 'rate', { configurable: true, enumerable: true, get: () => (p.sync ? x.bpm / 60 / BEATS[p.beats][1] : own), set: (v) => { own = v; } });
+      return make(x, state);
+    };
+  }
+
+  const api = { rangeOf, travelOf, valueAt, filterStream, filterResponse, BARE, keyed, wireKeys, stepAt, preview, sampleOf, withMidi, DEPTH, turned, knobOf, EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, TIMES, loopNotes, ringing, defaults, compile, voice, stream, stereo, tail };
   api.source = String(modularModule); // for the audio thread and the workers
   if (typeof module !== 'undefined') module.exports = api;
   else root.Modular = api;

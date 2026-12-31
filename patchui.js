@@ -22,6 +22,13 @@ const PatchUI = (() => {
     if (redraw) show(); else wires();
   }
 
+  const pan = { x: 0, y: 0 };
+  function panTo(x, y) {
+    Object.assign(pan, { x, y });
+    world.style.transform = `translate(${x}px, ${y}px)`;
+    world.parentNode.style.backgroundPosition = `${x}px ${y}px`;
+  }
+
   function build() {
     if (panel) return;
     panel = make('div', { id: 'patchPanel', hidden: true });
@@ -29,9 +36,31 @@ const PatchUI = (() => {
     cables = svg('svg', { id: 'patchCables' });
     panel.append(make('div', { className: 'strip' }), make('div', { id: 'patchScroll' }, world));
     document.body.append(panel);
-    world.addEventListener('pointerdown', (e) => { if (e.target === world) { picked = null; marks(); } });
-    // (The layer of cables covers the world, so a click on empty space may land on it.)
-    world.addEventListener('contextmenu', (e) => { if (e.target === world || e.target === cables) offer(e); });
+    // The canvas has no edges: it is moved under the window, by dragging empty space, by two fingers
+    // on a touchpad or by the wheel.
+    const view = panel.querySelector('#patchScroll');
+    const empty = (e) => e.target === view || e.target === world || e.target === cables;
+    view.addEventListener('pointerdown', (e) => {
+      if (!empty(e) || e.button > 1) return;
+      e.preventDefault();
+      picked = null;
+      marks();
+      const x = pan.x - e.clientX, y = pan.y - e.clientY;
+      const move = (ev) => panTo(ev.clientX + x, ev.clientY + y);
+      const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
+    });
+    view.addEventListener('wheel', (e) => {
+      // (A module with a list of its own to scroll keeps the wheel.)
+      if (e.ctrlKey || e.target.closest('select')) return;
+      e.preventDefault();
+      const by = e.deltaMode === 1 ? 32 : 1;
+      panTo(pan.x - (e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX) * by, pan.y - (e.shiftKey && !e.deltaX ? 0 : e.deltaY) * by);
+    }, { passive: false });
+    // (A browser may still scroll the window to bring something into view.)
+    view.addEventListener('scroll', () => view.scrollTo(0, 0));
+    view.addEventListener('contextmenu', (e) => { if (empty(e)) offer(e); });
     window.addEventListener('pointerdown', (e) => { if (menu && !menu.contains(e.target)) shut(); }, true);
     window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !panel.hidden) { if (menu) return shut(); panel.hidden = true; showChain(); } });
   }
@@ -58,8 +87,8 @@ const PatchUI = (() => {
     }
     add.onchange = () => {
       if (!add.value) return;
-      const at = panel.querySelector('#patchScroll'), step = (open.patch().modules.length % 5) * 24;
-      insert(add.value, at.scrollLeft + 40 + step, at.scrollTop + 40 + step);
+      const step = (open.patch().modules.length % 5) * 24;
+      insert(add.value, 40 + step - pan.x, 40 + step - pan.y);
     };
     const quality = make('select', { title: 'How many times faster than the track the patch runs. Higher keeps fast modulation clean; lower uses less CPU.' });
     for (const n of [1, 2, 4]) quality.add(new Option(`${n}× quality`, n));
@@ -75,16 +104,7 @@ const PatchUI = (() => {
       });
     }
     if (patch.modules.some((m) => m.type === 'sampler')) {
-      const file = make('input', { type: 'file', accept: 'audio/*', hidden: true });
-      file.onchange = async () => {
-        if (!file.files[0]) return;
-        try {
-          const read = await decode(file.files[0]);
-          const data = Synth.trim(DSP.mono(read.track), read.sr).slice(0, read.sr * 30);
-          edit((p) => { p.sample = { data, sr: read.sr, name: file.files[0].name }; }, true);
-        } catch (e) { console.error(e); status(`Couldn't read ${file.files[0].name}.`); }
-      };
-      parts.push(make('button', { textContent: patch.sample ? `Sample: ${patch.sample.name}` : 'Load a sample', onclick: () => file.click() }), file);
+      parts.push(sampleButton(patch.sample ? `Sample: ${patch.sample.name}` : 'Load a sample'));
     }
     parts.push(make('button', { textContent: source ? 'Stop' : 'Play', onclick: () => { if (source) stop(); else play(); strip(); } }),
       make('button', { textContent: 'Close', onclick: () => { panel.hidden = true; showChain(); } }),
@@ -92,19 +112,47 @@ const PatchUI = (() => {
     bar.replaceChildren(...parts);
   }
 
+  // The recording the patch's sample players play, from a file.
+  async function useSample(file) {
+    if (!file) return;
+    try {
+      const read = await decode(file);
+      const data = Synth.trim(DSP.mono(read.track), read.sr).slice(0, read.sr * 30);
+      edit((p) => { p.sample = { data, sr: read.sr, name: file.name }; }, true);
+      status(`${file.name} is in the sample player.`);
+    } catch (e) { console.error(e); status(`Couldn't read ${file.name}.`); }
+  }
+  function sampleButton(text) {
+    const file = make('input', { type: 'file', accept: 'audio/*,.wav', hidden: true, onchange: () => useSample(file.files[0]) });
+    return make('span', { className: 'sampleLoad' }, make('button', { textContent: text, title: 'Choose an audio file (or drop one on the Sample player)', onclick: () => file.click() }), file);
+  }
+
+  // A sound dropped on the canvas: into the patch's Sample player, one being put there if it has none.
+  function dropSample(file, event) {
+    if (!open.patch().modules.some((m) => m.type === 'sampler')) {
+      const box = world.getBoundingClientRect();
+      insert('sampler', event.clientX - box.left, event.clientY - box.top);
+    }
+    useSample(file);
+  }
+
   // Puts a new module at x, y; with `cable` (its number), in the middle of that cable.
   function insert(type, x, y, cable) {
-    const module = { id: `m${Date.now().toString(36)}${open.patch().modules.length}`, type, x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)), params: defaults(type) };
+    const module = { id: `m${Date.now().toString(36)}${open.patch().modules.length}`, type, x: Math.round(x), y: Math.round(y), params: defaults(type) };
     edit((p) => {
       if (type === 'midi' && open.kind === 'synth') Object.assign(p, Modular.withMidi(p, module));
       else p.modules.push(module);
       const c = cable === undefined ? null : p.cables[cable];
-      if (!c) return;
+      // A new module takes the keys as the others do: by a cable from the MIDI input, there to be removed.
+      const keys = open.kind === 'synth' && type !== 'midi' && p.modules.find((m) => m.type === 'midi');
+      const follow = () => { if (keys) Modular.wireKeys(p.modules, p.cables, keys.id, p.modules.findIndex((m) => m.id === module.id)); };
+      if (!c) return follow();
       // In by the input that answers to the one the cable went to, else the main one.
       const names = MODULES[type].inputs.map((i) => i[0]), end = p.modules.find((m) => m.id === c.to[0]);
       const wanted = typeof c.to[1] === 'string' ? null : MODULES[end.type].inputs[c.to[1]][0];
       const into = [wanted, 'in', 'left', 'phase'].map((k) => names.indexOf(k)).find((i) => i >= 0) ?? 0;
       p.cables.splice(cable, 1, { from: c.from, to: [module.id, into] }, { from: [module.id, 0], to: c.to });
+      follow();
     }, true);
   }
 
@@ -165,6 +213,7 @@ const PatchUI = (() => {
         const onKnob = out && under?.closest('[data-knob]');
         if (!over && onKnob) {
           const [oid, key] = onKnob.dataset.knob.split(':');
+          chosen = { id: oid, key };
           join(me, { id: oid, out: false, i: key });
           picked = null;
           marks();
@@ -207,14 +256,79 @@ const PatchUI = (() => {
     for (const el of world.querySelectorAll('[data-loop]')) el.textContent = notes.get(el.dataset.loop) || '';
   }
 
+  // The knob whose range is being set: { id, key }.
+  let chosen = null;
+  const ring = (cell) => {
+    const [id, key] = cell.dataset.knob.split(':'), m = open.patch().modules.find((x) => x.id === id);
+    const input = cell.querySelector('input[type=range]'), dial = input?.previousElementSibling;
+    if (!m || !dial?.classList.contains('knob') || !input.knobAngle) return;
+    const c = Modular.MODULES[m.type].params.find((p) => p.key === key), range = Modular.rangeOf(open.patch(), id, key);
+    let line = dial.querySelector('.modRange');
+    if (!line) { line = svg('path', { class: 'modRange' }); dial.querySelector('svg').append(line); }
+    // The blue line round the knob, as on an effect's.
+    const deg = (t) => input.knobAngle(c.log ? t : c.min + t * (c.max - c.min));
+    const point = (d) => [14 + 14 * Math.sin((d * Math.PI) / 180), 14 - 14 * Math.cos((d * Math.PI) / 180)];
+    const a = deg(Math.min(range.lo, range.hi)), b = deg(Math.max(range.lo, range.hi)), [p, q] = [point(a), point(b)];
+    line.setAttribute('d', b - a < 0.5 ? '' : `M ${p[0]} ${p[1]} A 14 14 0 ${b - a > 180 ? 1 : 0} 1 ${q[0]} ${q[1]}`);
+  };
+  const rings = () => world.querySelectorAll('.knobCell.wired').forEach(ring);
+
+  // Over the canvas: the range of the chosen knob, from its lowest to its highest, as one slider with
+  // two circles, and a button to turn the movement round.
+  function rangeBar() {
+    let bar = panel.querySelector('#patchRange');
+    if (!bar) panel.querySelector('#patchScroll').before((bar = make('div', { id: 'patchRange' })));
+    const patch = open.patch(), m = chosen && patch.modules.find((x) => x.id === chosen.id);
+    bar.hidden = !m || !patch.cables.some((x) => x.to[0] === m.id && x.to[1] === chosen.key);
+    if (bar.hidden) return;
+    const def = Modular.MODULES[m.type], c = def.params.find((p) => p.key === chosen.key);
+    let range = Modular.rangeOf(patch, m.id, c.key);
+    const line = make('div', { className: 'dualRange' }), filled = make('i'), low = make('b'), high = make('b'), shown = make('output');
+    line.append(filled, low, high);
+    const paint = () => {
+      low.style.left = `${range.lo * 100}%`;
+      high.style.left = `${range.hi * 100}%`;
+      filled.style.left = `${range.lo * 100}%`;
+      filled.style.width = `${(range.hi - range.lo) * 100}%`;
+      shown.textContent = `${c.text(Modular.valueAt(c, range.lo))} to ${c.text(Modular.valueAt(c, range.hi))}${range.inv ? ' (inverted)' : ''}`;
+    };
+    const keep = () => {
+      edit((p) => { p.modules.find((x) => x.id === m.id).params[`~${c.key}`] = { ...range }; });
+      paint();
+      rings();
+    };
+    line.onpointerdown = (e) => {
+      e.preventDefault();
+      const box = line.getBoundingClientRect(), where = (ev) => Math.max(0, Math.min(1, (ev.clientX - box.left) / box.width));
+      const t = where(e), end = Math.abs(t - range.lo) < Math.abs(t - range.hi) || (range.lo === range.hi && t < range.lo) ? 'lo' : 'hi';
+      const move = (ev) => {
+        const v = where(ev);
+        range[end] = end === 'lo' ? Math.min(v, range.hi) : Math.max(v, range.lo);
+        keep();
+      };
+      const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
+      move(e);
+    };
+    const invert = make('button', { textContent: 'Invert', title: 'The signal moves the knob the other way', className: range.inv ? 'on' : '', onclick: () => { range.inv = !range.inv; invert.className = range.inv ? 'on' : ''; keep(); } });
+    bar.replaceChildren(make('strong', { textContent: `${def.name} · ${c.label}` }), make('small', { textContent: c.text(c.min) }), line, make('small', { textContent: c.text(c.max) }),
+      shown, invert, make('button', { textContent: '✕', title: 'Close', onclick: () => { chosen = null; rangeBar(); } }));
+    paint();
+  }
+
   function control(m, c) {
+    // A speed is set either in Hz or as a note value, not both.
+    if ((c.key === 'rate' || c.key === 'beats') && Modular.MODULES[m.type].params.some((p) => p.key === 'sync') && (c.key === 'beats') !== !!m.params.sync) return '';
     const value = m.params[c.key] === undefined ? c.start : m.params[c.key];
     const set = (v) => edit((p) => { p.modules.find((x) => x.id === m.id).params[c.key] = v; });
     // A short list is a row of buttons; a long one stays a menu.
     if (c.names && !c.tracks && !c.targets && c.names.length <= 12) {
+      const redraws = c.key === 'sync';
       const row = make('div', { className: 'choices' }, ...c.names.map((name, n) => make('button', { textContent: name, className: n === Number(value) ? 'on' : '', onclick: () => {
         for (const [i, b] of [...row.children].entries()) b.className = i === n ? 'on' : '';
         set(n);
+        if (redraws) return show();
         row.dispatchEvent(new Event('change', { bubbles: true })); // the pictures follow
       } })));
       return make('div', { className: 'chooser' }, make('span', { textContent: c.label }), row);
@@ -243,25 +357,26 @@ const PatchUI = (() => {
     input.oninput = () => {
       const v = c.log ? c.min * (c.max / c.min) ** Number(input.value) : Number(input.value);
       output.textContent = c.text(v);
+      // A range set by hand goes along with the knob.
+      const now = open.patch().modules.find((x) => x.id === m.id), range = now.params[`~${c.key}`];
+      if (range && typeof range === 'object') {
+        const by = Modular.travelOf(c, v) - Modular.travelOf(c, now.params[c.key] ?? c.start), by2 = Math.max(-range.lo, Math.min(1 - range.hi, by));
+        now.params[`~${c.key}`] = { ...range, lo: range.lo + by2, hi: range.hi + by2 };
+      }
       set(v);
+      if (now.params[`~${c.key}`] !== undefined || cell?.classList.contains('wired')) { ring(cell); if (chosen?.id === m.id && chosen.key === c.key) rangeBar(); }
     };
+    let cell = null;
     const knob = make('label', {}, c.label, input, output);
     if (!Modular.knobOf(m.type, c.key) || m.type === 'loop') return knob;
-    const cell = make('div', { className: 'knobCell' }, knob);
+    cell = make('div', { className: 'knobCell' }, knob);
     cell.dataset.knob = `${m.id}:${c.key}`;
-    // A cable on this knob shows as a socket on it, with how far the cable turns it (less than 0: the other way).
+    // A cable on this knob shows as a socket on it and a blue line round it. Pressing the knob brings
+    // up its range.
     if (open.patch().cables.some((x) => x.to[0] === m.id && x.to[1] === c.key)) {
-      const depth = m.params[`~${c.key}`] ?? Modular.DEPTH;
-      const slider = make('input', { type: 'range', min: -1, max: 1, step: 0.005, value: depth });
-      const shown = make('output', { textContent: `${Math.round(depth * 100)}%` });
-      slider.oninput = () => {
-        const v = Number(slider.value);
-        shown.textContent = `${Math.round(v * 100)}%`;
-        edit((p) => { p.modules.find((x) => x.id === m.id).params[`~${c.key}`] = v; });
-      };
       cell.classList.add('wired');
       cell.prepend(port(m.id, false, c.key, ''));
-      cell.append(make('label', { className: 'depth', title: 'How far the cable turns this knob' }, 'Depth', slider, shown));
+      cell.addEventListener('pointerdown', () => { chosen = { id: m.id, key: c.key }; rangeBar(); }, true);
     }
     return cell;
   }
@@ -305,6 +420,130 @@ const PatchUI = (() => {
       g.stroke();
     };
     canvas.paint();
+    return canvas;
+  }
+
+  // The multi filter's response: how loud each pitch comes out, 20 Hz to 20 kHz. Dragging on it sets
+  // the cutoff (across) and the resonance (up).
+  function filterCurve(params, set, done) {
+    const canvas = make('canvas', { width: 320, height: 130, className: 'filterCurve', title: 'Drag: cutoff left and right, resonance up and down' });
+    const FREQS = Array.from({ length: 160 }, (_, i) => 20 * 1000 ** (i / 159)), TOP = 24, BOTTOM = -48;
+    canvas.paint = () => {
+      const p = { drive: 1, vary: 0.3, mix: 1, ...params() };
+      const g = canvas.getContext('2d'), w = canvas.width, h = canvas.height;
+      const x = (f) => (Math.log(f / 20) / Math.log(1000)) * w, y = (db) => ((TOP - Math.max(BOTTOM, Math.min(TOP, db))) / (TOP - BOTTOM)) * h;
+      g.clearRect(0, 0, w, h);
+      g.font = '9px sans-serif';
+      for (const f of [100, 1000, 10000]) { g.fillStyle = '#fff1'; g.fillRect(x(f), 0, 1, h); g.fillStyle = '#fff6'; g.fillText(f < 1000 ? '100' : `${f / 1000}k`, x(f) + 2, h - 3); }
+      for (const db of [12, 0, -12, -24, -36]) { g.fillStyle = db ? '#fff1' : '#fff3'; g.fillRect(0, y(db), w, 1); g.fillStyle = '#fff6'; g.fillText(`${db} dB`, 2, y(db) - 2); }
+      const db = Modular.filterResponse(p, state.sr || 48000, FREQS);
+      g.beginPath();
+      db.forEach((v, i) => (i ? g.lineTo(x(FREQS[i]), y(v)) : g.moveTo(x(FREQS[i]), y(v))));
+      g.strokeStyle = '#ff9d2e';
+      g.lineWidth = 2;
+      g.stroke();
+      g.lineTo(w, h);
+      g.lineTo(0, h);
+      g.fillStyle = '#ff9d2e33';
+      g.fill();
+      // Where the cutoff is, and the resonance.
+      g.beginPath();
+      g.arc(x(p.cutoff), h - 6 - p.res * (h - 12), 5, 0, 7);
+      g.fillStyle = '#ffe600';
+      g.fill();
+    };
+    const drag = (e) => {
+      const box = canvas.getBoundingClientRect();
+      const across = Math.max(0, Math.min(1, (e.clientX - box.left) / box.width)), up = Math.max(0, Math.min(1, 1 - (e.clientY - box.top) / box.height));
+      set({ cutoff: Math.round(20 * 1000 ** across), res: Math.round(up * 100) / 100 });
+      canvas.paint();
+    };
+    canvas.onpointerdown = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      drag(e);
+      const up = () => { window.removeEventListener('pointermove', drag); window.removeEventListener('pointerup', up); done?.(); };
+      window.addEventListener('pointermove', drag);
+      window.addEventListener('pointerup', up);
+    };
+    canvas.paint();
+    return canvas;
+  }
+
+  // A step sequencer's steps as bars (on and off for Triggers): drag across them to draw. While a
+  // note plays, the step it is on is lit.
+  const STEPPED = ['seq', 'pitchseq', 'triggers'];
+  function stepEditor(m) {
+    const def = MODULES[m.type], gates = m.type === 'triggers';
+    const canvas = make('canvas', { width: 320, height: gates ? 70 : 120, className: 'stepBars', title: gates ? 'Click or drag to turn steps on and off' : 'Drag across the steps to draw them' });
+    let playing = -1;
+    const now = () => open.patch().modules.find((x) => x.id === m.id);
+    const many = () => Math.round(now()?.params.steps ?? def.params[0].start);
+    const param = (n) => def.params.find((c) => c.key === `s${n + 1}`);
+    const value = (n) => now()?.params[`s${n + 1}`] ?? param(n).start;
+    canvas.paint = () => {
+      if (!now()) return;
+      const g = canvas.getContext('2d'), w = canvas.width, h = canvas.height, n = many(), each = w / n;
+      g.clearRect(0, 0, w, h);
+      for (let i = 0; i < n; i++) {
+        const c = param(i), v = gates ? value(i) : (value(i) - c.min) / (c.max - c.min);
+        const top = gates ? (v ? 4 : h - 6) : h - Math.max(2, v * h);
+        g.fillStyle = hue(m.type);
+        g.globalAlpha = i === playing ? 0.95 : 0.5;
+        g.fillRect(i * each + 0.5, top, each - 1, h - top);
+        g.globalAlpha = 1;
+        g.fillRect(i * each + 0.5, top, each - 1, 2);
+        if (i === playing) {
+          g.fillStyle = '#ffe600';
+          g.fillRect(i * each, 0, 2, h);
+        }
+        g.fillStyle = '#fff2';
+        g.fillRect(i * each, 0, 1, h);
+      }
+      // The middle of a pitch sequencer is the note played.
+      g.fillStyle = '#fff4';
+      if (m.type === 'pitchseq') g.fillRect(0, h / 2, w, 1);
+    };
+    let last = null, on = 1;
+    const draw = (e) => {
+      const box = canvas.getBoundingClientRect(), n = many();
+      const at = Math.max(0, Math.min(n - 1, Math.floor(((e.clientX - box.left) / box.width) * n)));
+      const up = Math.max(0, Math.min(1, 1 - (e.clientY - box.top) / box.height));
+      const c = param(at);
+      let v = gates ? on : c.min + up * (c.max - c.min);
+      if (m.type === 'pitchseq') v = Math.round(v); // whole semitones
+      // A quick drag jumps over steps: those between are filled in along the way.
+      const from = last || [at, v], span = at - from[0];
+      const set = {};
+      for (let i = Math.min(at, from[0]); i <= Math.max(at, from[0]); i++) {
+        let between = span ? from[1] + ((v - from[1]) * (i - from[0])) / span : v;
+        if (gates || m.type === 'pitchseq') between = Math.round(between);
+        set[`s${i + 1}`] = between;
+      }
+      last = [at, v];
+      edit((p) => Object.assign(p.modules.find((x) => x.id === m.id).params, set));
+      canvas.title = gates ? canvas.title : `Step ${at + 1}: ${c.text(v)}`;
+      canvas.paint();
+    };
+    canvas.onpointerdown = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const box = canvas.getBoundingClientRect(), n = many();
+      on = value(Math.max(0, Math.min(n - 1, Math.floor(((e.clientX - box.left) / box.width) * n)))) ? 0 : 1;
+      last = null;
+      draw(e);
+      const up = () => { window.removeEventListener('pointermove', draw); window.removeEventListener('pointerup', up); };
+      window.addEventListener('pointermove', draw);
+      window.addEventListener('pointerup', up);
+    };
+    const follow = () => {
+      if (!canvas.isConnected) return;
+      const at = !panel.hidden && open.track ? Modular.stepAt(open.patch(), m.id, noteTime(open.track()), grid().bpm) : -1;
+      if (at !== playing) { playing = at; canvas.paint(); }
+      requestAnimationFrame(follow);
+    };
+    canvas.paint();
+    requestAnimationFrame(follow);
     return canvas;
   }
 
@@ -542,7 +781,7 @@ const PatchUI = (() => {
     strip();
     const boxes = patch.modules.filter((m) => MODULES[m.type]).map((m) => {
       const def = MODULES[m.type];
-      const remove = make('button', { textContent: '✕', title: 'Remove this module', onclick: () => edit((p) => {
+      const remove = make('button', { textContent: '✕', title: 'Remove this module', hidden: m.type === 'midi' && open.kind === 'synth' && patch.modules.filter((x) => x.type === 'midi').length === 1, onclick: () => edit((p) => {
         p.modules = p.modules.filter((x) => x.id !== m.id);
         p.cables = p.cables.filter((c) => c.from[0] !== m.id && c.to[0] !== m.id);
       }, true) });
@@ -551,11 +790,22 @@ const PatchUI = (() => {
         make('div', { className: 'ports' },
           make('div', {}, ...def.inputs.map(([, label], i) => port(m.id, false, i, label))),
           make('div', {}, ...def.outputs.map((label, i) => port(m.id, true, i, label)))),
-        make('div', { className: 'params' }, ...def.params.map((c) => control(m, c))));
+        make('div', { className: 'params' }, ...def.params.filter((c) => !(STEPPED.includes(m.type) && /^s\d+$/.test(c.key))).map((c) => control(m, c))));
       if (PICTURED.includes(m.type)) {
         const seen = picture(m);
         box.querySelector('.params').before(seen);
         for (const type of ['input', 'change']) box.addEventListener(type, () => seen.paint());
+      }
+      if (m.type === 'multi') {
+        const curve = filterCurve(() => ({ ...defaults('multi'), ...open.patch().modules.find((x) => x.id === m.id)?.params }),
+          (values) => edit((p) => Object.assign(p.modules.find((x) => x.id === m.id).params, values)), show);
+        box.querySelector('.params').before(curve);
+        for (const type of ['input', 'change']) box.addEventListener(type, () => curve.paint());
+      }
+      if (m.type === 'sampler') {
+        box.querySelector('.params').before(sampleButton('Load a sample…'));
+        box.ondragover = (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); };
+        box.ondrop = (e) => { e.preventDefault(); e.stopPropagation(); useSample(e.dataTransfer.files[0]); };
       }
       if (m.type === 'life') box.append(lifeGrid(m));
       if (m.type === 'loop') {
@@ -564,7 +814,7 @@ const PatchUI = (() => {
         box.append(note);
         box.addEventListener('change', wires);
       }
-      const editor = m.type === 'shape' ? shapeEditor(m) : m.type === 'fx_graph' ? eqEditor(m) : null;
+      const editor = STEPPED.includes(m.type) ? stepEditor(m) : m.type === 'shape' ? shapeEditor(m) : m.type === 'fx_graph' ? eqEditor(m) : null;
       if (editor) {
         box.classList.add(m.type);
         box.append(editor);
@@ -579,8 +829,8 @@ const PatchUI = (() => {
         e.preventDefault();
         const x = box.offsetLeft - e.clientX, y = box.offsetTop - e.clientY;
         const move = (ev) => {
-          box.style.left = `${Math.max(0, ev.clientX + x)}px`;
-          box.style.top = `${Math.max(0, ev.clientY + y)}px`;
+          box.style.left = `${ev.clientX + x}px`;
+          box.style.top = `${ev.clientY + y}px`;
           wires();
         };
         const up = () => {
@@ -596,14 +846,15 @@ const PatchUI = (() => {
       return box;
     });
     world.replaceChildren(cables, ...boxes);
-    world.style.width = `${Math.max(1600, ...patch.modules.map((m) => m.x + 420))}px`;
-    world.style.height = `${Math.max(900, ...patch.modules.map((m) => m.y + 420))}px`;
     wires();
-    requestAnimationFrame(wires); // again once the knobs are in, which moves the sockets
+    requestAnimationFrame(() => { wires(); rings(); }); // again once the knobs are in, which moves the sockets
+    rangeBar();
   }
   function openPatch(what) {
     build();
     open = what;
+    if (open.kind === 'synth') open.set(Modular.keyed(open.patch()));
+    panTo(0, 0);
     picked = null;
     panel.hidden = false;
     show();
@@ -612,6 +863,7 @@ const PatchUI = (() => {
   let settle = null;
   const forTrack = (track) => ({
     kind: 'synth',
+    track: () => track,
     patch: () => track.patch,
     set: (patch) => { track.patch = patch; },
     changed() {
@@ -654,5 +906,5 @@ const PatchUI = (() => {
     openPatch(forTrack(track));
   };
 
-  return { device, effectControls, open: openPatch, forTrack };
+  return { dropSample, filterCurve, device, effectControls, open: openPatch, forTrack };
 })();

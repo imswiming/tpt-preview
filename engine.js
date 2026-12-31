@@ -158,7 +158,12 @@
     },
     blockfx: {
       name: 'Spectral Blocks', controls: [['mix', 'Mix', 0, 1, 0.01, 1, '']],
-      params: () => (root.BlockFx || require('./blockfx.js')).fresh(),
+      // A newly added one starts with Contrast on its first block.
+      params: () => {
+        const lib = root.BlockFx || require('./blockfx.js'), p = lib.fresh();
+        p.slots[0] = { ...p.slots[0], type: 'contrast', value: lib.TYPES.contrast.start };
+        return p;
+      },
       live: (p) => ({ type: 'blockfx', ...p }),
       apply: (DSP, t, sr, p) => (root.BlockFx || require('./blockfx.js')).apply(t, sr, p),
     },
@@ -270,6 +275,19 @@
       live: (p) => ({ type: 'compressor', ...p }),
       apply: (DSP, t, sr, p) => {
         const out = DSP.compressorStream(sr).process(p, t[0], t[1] || t[0]);
+        return t.length > 1 ? out : [out[0]];
+      },
+    },
+    multifilter: {
+      name: 'Multi filter',
+      controls: [['type', 'Type', 0, 33, 1, 3, ''], ['cutoff', 'Cutoff', 20, 20000, 1, 1000, ' Hz', 'log'], ['res', 'Resonance', 0, 1, 0.01, 0.3, ''],
+        ['drive', 'Drive', 0.2, 10, 0.1, 1, ''], ['vary', 'Var', 0, 1, 0.01, 0.3, ''], ['mix', 'Mix', 0, 1, 0.01, 1, '']],
+      params: () => ({ type: 3, cutoff: 1000, res: 0.3, drive: 1, vary: 0.3, mix: 1 }),
+      get choices() { return { type: (root.Modular || require('./modular.js')).MODULES.multi.params[0].names }; },
+      stream: (DSP, sr) => (root.Modular || require('./modular.js')).filterStream(sr),
+      live: (p) => ({ type: 'multifilter', ...p }),
+      apply: (DSP, t, sr, p) => {
+        const out = (root.Modular || require('./modular.js')).filterStream(sr).process(p, t[0], t[1] || t[0]);
         return t.length > 1 ? out : [out[0]];
       },
     },
@@ -872,7 +890,7 @@
     let n = 0, worker = null, local = null;
     const inPage = () => (local = local || createEngine(DSP));
     try {
-      const code = `(${DSP.source})(self);\n${root.Modular ? `(${root.Modular.source})(self);\n` : ''}${root.VST ? `(${root.VST.source})(self);\n` : ''}${root.Shatter ? `(${root.Shatter.source})(self);\n` : ''}${root.BlockFx ? `(${root.BlockFx.source})(self);\n` : ''}${root.Unmix ? `(${root.Unmix.source})(self);\n` : ''}${root.Vise ? `(${root.Vise.source})(self);\n` : ''}${root.Ridgeline ? `(${root.Ridgeline.source})(self);\n` : ''}(${engineModule})(self);`;
+      const code = `(${DSP.source})(self);\n${root.BlockFx ? `(${root.BlockFx.source})(self);\n` : ''}${root.Modular ? `(${root.Modular.source})(self);\n` : ''}${root.VST ? `(${root.VST.source})(self);\n` : ''}${root.Shatter ? `(${root.Shatter.source})(self);\n` : ''}${root.Unmix ? `(${root.Unmix.source})(self);\n` : ''}${root.Vise ? `(${root.Vise.source})(self);\n` : ''}${root.Ridgeline ? `(${root.Ridgeline.source})(self);\n` : ''}(${engineModule})(self);`;
       worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
       const got = new Map();
       worker.onmessage = ({ data }) => {

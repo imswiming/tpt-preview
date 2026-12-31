@@ -884,6 +884,7 @@
       formant: (pull) => streamed(DSP.formantStream(sr), [])(pull),
       sublevel: (pull) => streamed(DSP.subLevelStream(sr), ['freqHz'])(pull),
       patch: (pull) => streamed(root.Modular.stream(sr), ['mix'])(pull),
+      multifilter: (pull) => streamed(root.Modular.filterStream(sr), ['mix'])(pull),
       compressor: (pull) => streamed(DSP.compressorStream(sr), ['thresholdDb', 'ratio', 'kneeDb', 'makeupDb', 'mix'])(pull),
       clipper(pull) {
         let was = null;
@@ -1682,7 +1683,7 @@
   async function load(context, DSP) {
     try {
       // The instruments go with it: each module's own source, the ones it leans on first.
-      const modules = [DSP, root.Modular, root.Synth, root.Shatter, root.BlockFx, root.Vise, root.Ridgeline, root.Unmix, root.Cloud, root.Spectral, root.BeatSynth, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source);
+      const modules = [DSP, root.BlockFx, root.Modular, root.Synth, root.Shatter, root.Vise, root.Ridgeline, root.Unmix, root.Cloud, root.Spectral, root.BeatSynth, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source);
       const code = `${modules.map((m) => `(${m.source})(globalThis);`).join('\n')}\n(${liveModule})(globalThis);`;
       // A blob address is refused to a page opened from a file; a data address isn't.
       for (const address of [() => URL.createObjectURL(new Blob([code], { type: 'text/javascript' })),
@@ -1702,7 +1703,7 @@
   }
 
   // Everything a worker needs to play tracks as the audio thread does.
-  const workerSource = () => [root.DSP, root.Modular, root.Synth, root.Shatter, root.BlockFx, root.Vise, root.Ridgeline, root.Unmix, root.Cloud, root.Spectral, root.BeatSynth, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source)
+  const workerSource = () => [root.DSP, root.BlockFx, root.Modular, root.Synth, root.Shatter, root.Vise, root.Ridgeline, root.Unmix, root.Cloud, root.Spectral, root.BeatSynth, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source)
     .map((m) => `(${m.source})(globalThis);`).join('\n') + `\n(${liveModule})(globalThis);`;
 
   // A worker that records tracks in the background (see Tape.renderer). It needs no shared memory,

@@ -239,6 +239,44 @@ function multibandMoves(view, into) {
   return view.moves;
 }
 
+// The multi filter's shape, +24 dB at the top to -48 at the bottom, with a dot at cutoff and resonance.
+const SHAPE_FREQS = Array.from({ length: 160 }, (_, i) => 20 * 1000 ** (i / 159));
+function filterShape(g, w, h, ratio, fx) {
+  const p = fx.params, key = [p.type, p.cutoff, p.res, p.drive, p.vary, p.mix].join();
+  if (fx.shape?.key !== key) Object.defineProperty(fx, 'shape', { configurable: true, writable: true, enumerable: false, value: { key, db: Modular.filterResponse(p, state.sr || 48000, SHAPE_FREQS) } });
+  const y = (db) => ((24 - Math.max(-48, Math.min(24, db))) / 72) * h;
+  g.fillStyle = 'rgba(255, 255, 255, .15)';
+  g.fillRect(0, y(0), w, ratio); // unchanged
+  g.beginPath();
+  fx.shape.db.forEach((db, i) => (i ? g.lineTo((i / 159) * w, y(db)) : g.moveTo(0, y(db))));
+  g.strokeStyle = '#ff9d2e';
+  g.lineWidth = 2 * ratio;
+  g.stroke();
+  g.beginPath();
+  g.arc((Math.log(p.cutoff / 20) / Math.log(1000)) * w, h - (4 + p.res * 0.9 * (h / ratio - 8)) * ratio, 5 * ratio, 0, 7);
+  g.fillStyle = '#ffe600';
+  g.fill();
+}
+function filterHandle(canvas, fx) {
+  canvas.title = 'Orange: the filter. Drag: cutoff left and right, resonance up and down.';
+  canvas.style.cursor = 'crosshair';
+  canvas.style.touchAction = 'none';
+  canvas.onpointerdown = (down) => {
+    down.preventDefault();
+    const move = (e) => {
+      const box = canvas.getBoundingClientRect();
+      const across = Math.max(0, Math.min(1, (e.clientX - box.left) / box.width)), up = Math.max(0, Math.min(1, 1 - (e.clientY - box.top) / box.height));
+      Object.assign(fx.params, { cutoff: Math.round(20 * 1000 ** across), res: Math.round(up * 100) / 100 });
+      audioChanged();
+      drawFxViews();
+    };
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); showChain(); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    move(down);
+  };
+}
+
 function makeFxView(track, fx) {
   const canvas = document.createElement('canvas');
   canvas.className = 'fxView';
@@ -247,6 +285,7 @@ function makeFxView(track, fx) {
   if (fx.type === 'bandsplit') bandSplitHandles(canvas, track, fx);
   if (fx.type === 'multiband') multibandHandles(canvas, fx);
   if (fx.type === 'compressor') compressorHandle(canvas, fx);
+  if (fx.type === 'multifilter') filterHandle(canvas, fx);
   if (fx.type === 'fshift') { canvas.classList.add('tones'); toneHandles(canvas, fx); }
   drawFxViews();
   return canvas;
@@ -331,7 +370,7 @@ function fxViewNow(canvas, view) {
   const seen = duck ? null : fxWindow(view);
   const { g, w, h, ratio } = fit(canvas);
   g.font = `${10 * ratio}px system-ui`;
-  const length = state.sr, tall = duck ? h : h * 0.4, middle = h - tall / 2;
+  const length = state.sr, tall = duck ? h : view.fx.type === 'multifilter' ? 0 : h * 0.4, middle = h - tall / 2;
   const trace = (data, colour) => {
     g.fillStyle = colour;
     for (let x = 0; x < w; x++) {
@@ -368,7 +407,7 @@ function fxViewNow(canvas, view) {
     return;
   }
 
-  if (!seen) return;
+  if (!seen) { if (view.fx.type === 'multifilter') filterShape(g, w, h, ratio, view.fx); return; }
   if (view.fx.type === 'compressor') { compressorView(g, w, h, ratio, view, seen); return; }
   const spec = h - tall, yOf = (db) => Math.min(spec, ((6 - db) / 90) * spec);
   g.fillStyle = '#30353e';
@@ -398,8 +437,12 @@ function fxViewNow(canvas, view) {
     if (fill) { g.lineTo(w, spec); g.fillStyle = fill; g.fill(); }
     else { g.strokeStyle = line; g.lineWidth = 1.5 * ratio; g.stroke(); }
   }
-  trace(seen.into[0], 'rgba(152, 160, 171, .55)');
-  trace(seen.out[0], 'rgba(76, 194, 255, .75)');
+  // (The multi filter shows its spectrum and its shape, no waveform.)
+  if (view.fx.type === 'multifilter') filterShape(g, w, spec, ratio, view.fx);
+  else {
+    trace(seen.into[0], 'rgba(152, 160, 171, .55)');
+    trace(seen.out[0], 'rgba(76, 194, 255, .75)');
+  }
   const moved = view.fx.on && seen.moved;
   if (moved) {
     const levels = columnsOf(Frame.analyse(moved, state.sr, at, 4096), w);

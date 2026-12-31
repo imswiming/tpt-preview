@@ -790,6 +790,13 @@
     if (instrument === 'Paint') return sample ? paintVoice(c, at, held, n, sample) : null;
     if (instrument === 'Resynth' || (instrument === 'Sampler' && sample && sample.natural && !n.parts)) return sample ? resynthVoice(c, at, held, n, sample) : null;
     if (instrument === 'Sampler' && n.parts) return partsVoice(c, at, n, (sample && sample.gainDb) || 0);
+    if (instrument === 'Note slices') {
+      // A note not yet dressed (a key being played) takes the chosen slice, at its own speed.
+      const made = n.parts ? n : (root.NoteSlices || require('./noteslices.js')).dressed(sample, n, c.bpm);
+      if (!made) return null;
+      const whole = n.parts ? made : { ...made, length: made.spec.beats };
+      return partsVoice(c, at, sample && sample.leftover === false ? { ...whole, spec: { ...whole.spec, residual: null } } : whole, (sample && sample.gainDb) || 0);
+    }
     if (instrument === 'Sampler') return sample ? samplerVoice(c, at, held, n.pitch, settings(sample, [['attack', 0.002], ['release', 0.05]]), bend(glideOf(c.notes, n))) : null;
     if (instrument === 'Slice sequencer') return sample ? sequenceVoice(c, at, held, n.pitch, sample) : null;
     if (instrument === 'Patch synth') return Modular().voice(sample, c, at, held, n);

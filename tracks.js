@@ -72,6 +72,7 @@ function instrumentDevice(track) {
   };
   const sampler = track.instrument === 'Sampler', spectral = track.instrument === 'Spectral';
   if (track.instrument === 'Note edit') return noteEditDevice(track);
+  if (track.instrument === 'Note slices') return NoteSlices.device(track);
   if (track.instrument === 'Drum synth') return DrumUI.device(track, pick);
   if (track.instrument === 'Slice sequencer') return SliceUI.device(track, pick);
   if (track.instrument === 'Patch synth') return PatchUI.device(track, pick);
@@ -443,7 +444,7 @@ function effectDevice(track, fx, index) {
   // What of this effect modulators can move.
   fx.id = fx.id || newId();
   const targets = track.owner ? [] : ModRack.ofEffect(fx), device = `fx ${fx.id}`;
-  for (const [key, label, min, max, step, start, unit] of def.controls) {
+  for (const [key, label, min, max, step, start, unit, scale] of def.controls) {
     const names = def.choices && def.choices[key];
     if (names) { // a list of names, the value being the place in it
       if (fx.params[key] === undefined) fx.params[key] = start;
@@ -454,13 +455,14 @@ function effectDevice(track, fx, index) {
       body.append(make('label', {}, label, list));
       continue;
     }
-    const input = make('input', { type: 'range', min, max, step });
+    // (A control spanning a wide range, such as a frequency, moves by ratio.)
+    const log = scale === 'log', input = make('input', log ? { type: 'range', min: 0, max: 1, step: 0.001 } : { type: 'range', min, max, step });
     // An effect made before a control existed takes its starting value.
     if (fx.params[key] === undefined) fx.params[key] = start;
-    input.value = fx.params[key];
+    input.value = log ? Math.log(fx.params[key] / min) / Math.log(max / min) : fx.params[key];
     const output = make('output', { textContent: `${fx.params[key]}${unit}` });
     input.oninput = () => {
-      fx.params[key] = Number(input.value);
+      fx.params[key] = log ? Math.round(min * (max / min) ** Number(input.value)) : Number(input.value);
       output.textContent = `${fx.params[key]}${unit}`;
       if (typeof recordAuto === 'function' && !track.owner) recordAuto(track, fx, key, fx.params[key]); // when recording
       audioChanged();
@@ -1175,6 +1177,7 @@ function instrumentMoved(track, taste) {
 }
 
 function notesChanged(track) {
+  if (track.instrument === 'Note slices' && track.sample) NoteSlices.dress(track, grid().bpm);
   Instruments.moved(track); // (keys being held take a change of sound too)
   renderMidi(track);
   heard();
@@ -1228,6 +1231,7 @@ const rollTrack = () => (state.selected && state.selected.midi ? state.selected 
 // Rows with names (drums, slices) rather than keys.
 const named = (track) => track.instrument === 'Drum kit' || track.instrument === 'Eight drum' || (sliced(track) && !BlueNotes.has(track));
 function rollPitches(track) {
+  if (track.instrument === 'Note slices') return Array.from({ length: 72 }, (_, i) => 96 - i);
   // With blue notes the rows are keys, far enough to hold them and the slices.
   if (BlueNotes.has(track)) {
     const used = [...track.notes.map((n) => n.pitch), ...BlueNotes.all(track).map((s) => s.pitch)];
@@ -1289,7 +1293,7 @@ function showRoll() {
   $('rollCanvas').className = `roll-${named(track) ? 'named' : 'keys'}`;
   $('rollTitle').textContent = `${track.name}: ${track.instrument}`;
   $('rollSpectral').hidden = track.instrument !== 'Sampler';
-  $('rollPlain').hidden = !BlueNotes.has(track);
+  $('rollPlain').hidden = !BlueNotes.has(track) || track.instrument !== 'Sampler';
   drawRoll();
 }
 
@@ -1505,6 +1509,15 @@ function hitDown(track, pitch, beats) {
   if (written) setTimeout(() => written(beats), 200);
 }
 
+// How far into the note now sounding on a track, in seconds (a held key, else the song), or null.
+const heldSince = new WeakMap();
+function noteTime(track) {
+  if (heldSince.has(track)) return (performance.now() - heldSince.get(track)) / 1000;
+  if (!source) return null;
+  const beat = sampleToBeats(position()), note = track.notes?.find((n) => beat >= n.start && beat < n.start + n.length);
+  return note ? ((beat - note.start) * 60) / grid().bpm : null;
+}
+
 // One note, heard over whatever else is playing. A drum is hit; anything else sounds until the
 // function returned is called.
 function sound(track, pitch) {
@@ -1515,7 +1528,9 @@ function sound(track, pitch) {
   }
   const written = noteDown(track, pitch);
   const let_go = playNote(track, pitch, HOLD * 2, HOLD + 0.5, true);
+  heldSince.set(track, performance.now());
   return () => {
+    heldSince.delete(track);
     written?.();
     const release = soundOf(track)?.release ?? 0.1;
     let_go(track.instrument === 'Paint' ? release / 1000 : release); // (the paint synth's is in milliseconds)
@@ -1688,7 +1703,9 @@ $('rollCanvas').ondblclick = (event) => {
   if (blue) return BlueNotes.remove(track, new Set([blue.part]));
   if (p.hit >= 0) { removeNotes(track, new Set([track.notes[p.hit]])); return; }
   const step = rollStep();
-  const note = { pitch: p.pitch, start: Math.max(0, step ? Math.floor(p.beats / step) * step : p.beats), length: step || 0.25 };
+  // (In the note synth a new note is as long as its slice was.)
+  const long = track.instrument === 'Note slices' && NoteSlices.beats(track.sample, grid().bpm);
+  const note = { pitch: p.pitch, start: Math.max(0, step ? Math.floor(p.beats / step) * step : p.beats), length: long || step || 0.25 };
   track.notes.push(note);
   rollPicked.clear();
   rollPicked.add(note);
@@ -1747,16 +1764,99 @@ $('rollClear').onclick = () => {
 $('addMidi').onclick = addMidiTrack;
 $('addTrack').onclick = addAudioTrack;
 $('addSampler').onclick = addSampler;
-// A sound dropped on the sampler loads into it.
-$('chain').addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); });
-$('chain').addEventListener('drop', (e) => {
-  const file = e.dataTransfer.files[0], track = rollTrack();
-  if (!file) return;
+// ---------------------------------------------------------------- files dragged in
+// A sound dropped on anything that loads one goes into it (as if chosen with its button). Dropped on
+// the arrangement it lands on the track where it was let go, or on a track of its own.
+const AUDIO_PICK = 'input[type=file][accept*="audio"]';
+const isAudio = (file) => /^audio\//.test(file.type) || /\.(wav|mp3|ogg|flac|aif|aiff|m4a|aac|opus|webm)$/i.test(file.name);
+
+function give(input, files) {
+  const carried = new DataTransfer();
+  for (const file of input.multiple ? files : files.slice(0, 1)) carried.items.add(file);
+  input.files = carried.files;
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+// The picker of the thing under the pointer: looked for outwards, as far as the device or panel.
+function pickerAt(target) {
+  for (let el = target; el && el !== document.body && !['chain', 'lanes', 'editor'].includes(el.id); el = el.parentElement) {
+    const found = [...el.querySelectorAll(AUDIO_PICK)].filter((i) => i.parentElement.getClientRects().length); // (not ones out of sight)
+    if (found.length) return found.find((i) => i.multiple) || found[0];
+    if (el.classList.contains('device')) break;
+  }
+  return null;
+}
+// Into a MIDI track's instrument, if it is one that plays a recording.
+function intoInstrument(track, files) {
+  if (!track || !track.midi) return false;
+  select(track);
+  // Instruments with a screen of their own load there, so it is opened.
+  if (track.instrument === 'Granular') { CloudUI.open(track); CloudUI.load(track, files[0]); return true; }
+  if (track.instrument === 'Patch synth') {
+    PatchUI.open(PatchUI.forTrack(track));
+    PatchUI.dropSample(files[0], { clientX: window.innerWidth / 2, clientY: window.innerHeight / 2 });
+    return true;
+  }
+  const screen = { Resynth: [ResynthUI, 'resynthPanel'], Paint: [PaintUI, 'paintPanel'] }[track.instrument];
+  if (screen) {
+    screen[0].open(track);
+    const input = $(screen[1]).querySelector(AUDIO_PICK);
+    if (input) give(input, files);
+    return !!input;
+  }
+  const found = [...$('chain').querySelectorAll(AUDIO_PICK)];
+  const input = found.find((i) => i.multiple) || found[0];
+  if (input) give(input, files);
+  return !!input;
+}
+// Onto an audio track at `at`, where there is room; what would cover something goes on a new track.
+async function ontoTrack(track, at, files) {
+  const over = [];
+  for (const file of files) {
+    status(`Reading ${file.name}…`);
+    try {
+      const read = await decode(file), src = read.track.slice(0, 2), len = src[0].length;
+      const clips = clipsOf(track);
+      if (read.sr !== state.sr || clips.some((c) => at < c.at + c.len && at + len > c.at)) { over.push(file); continue; }
+      remember();
+      track.clips = [...clips, { src, from: 0, len, at, name: file.name }];
+      commit([track]);
+      at += len;
+      status(`${file.name} is on ${track.name}.`);
+    } catch (e) { console.error(e); status(`Couldn't read ${file.name}.`); }
+  }
+  if (over.length) await addFiles(over);
+}
+
+const carriesFiles = (e) => !!e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+// (Without this the browser would leave the page to show the file.)
+window.addEventListener('dragover', (e) => {
+  if (!carriesFiles(e)) return;
   e.preventDefault();
-  if (track && track.instrument === 'Sampler') loadSample(track, file);
-  if (track && track.instrument === 'Spectral') loadSpectral(track, file);
-  if (track && track.instrument === 'Granular') CloudUI.load(track, file);
-  if (track && track.instrument === 'Slice sequencer') SliceUI.load(track, file);
+  e.dataTransfer.dropEffect = 'copy';
+});
+window.addEventListener('drop', (e) => {
+  if (!carriesFiles(e)) return;
+  const taken = e.defaultPrevented; // by a pad, a module or a panel of its own
+  e.preventDefault();
+  if (taken) return;
+  const files = [...e.dataTransfer.files].filter(isAudio);
+  if (!files.length) { status('That is not a sound file.'); return; }
+  const target = e.target.nodeType === 1 ? e.target : e.target.parentElement;
+  if (target.closest('#patchScroll')) { PatchUI.dropSample(files[0], e); return; }
+  const input = pickerAt(target);
+  if (input) { give(input, files); return; }
+  // The piano roll and the chain belong to the selected track's instrument.
+  if (target.closest('#rollPanel, #chain')) {
+    if (intoInstrument(rollTrack(), files)) return;
+  } else if (target.closest('.lane')) {
+    const canvas = target.closest('.lane').querySelector('canvas[data-index]'), track = canvas && state.tracks[Number(canvas.dataset.index)];
+    if (intoInstrument(track, files)) return;
+    if (track && !track.midi) {
+      if (target === canvas && track.audio && track.audio[0].length > 1) { ontoTrack(track, Math.max(0, snapAt(canvas, e)), files); return; }
+      select(track); // (an empty one takes the sound)
+    }
+  }
+  addFiles(files);
 });
 $('chainMaster').onclick = () => showMaster(false);
 $('chainDevices').onclick = () => showMaster(true);

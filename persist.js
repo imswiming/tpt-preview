@@ -242,6 +242,18 @@
     return true;
   }
 
+  // The snapshot with the recordings and their pieces in it, as a file holds them.
+  function wholeSnapshot() {
+    const snap = snapshot();
+    snap.tracks.forEach((saved, i) => {
+      const t = state.tracks[i];
+      if (t.midi) return;
+      saved.audio_ = t.audio;
+      if (t.clips) saved.clipList = plain(t.clips);
+    });
+    return snap;
+  }
+
   // -------------------------------------------------------- a file on the drive
   async function saveFile() {
     if (!state.tracks.length) { status('There is nothing to save yet.'); return; }
@@ -252,13 +264,7 @@
       const target = window.showSaveFilePicker
         ? await window.showSaveFilePicker({ suggestedName: name, types: [{ description: 'Scene', accept: { 'application/octet-stream': ['.tptscene'] } }] }) : null;
       status('Saving the scene…');
-      const snap = snapshot();
-      snap.tracks.forEach((saved, i) => {
-        const t = state.tracks[i];
-        if (t.midi) return;
-        saved.audio_ = t.audio;
-        if (t.clips) saved.clipList = plain(t.clips);
-      });
+      const snap = wholeSnapshot();
       const blob = new Blob(SceneFile.pack(snap), { type: 'application/octet-stream' });
       if (target) {
         const out = await target.createWritable();
@@ -302,7 +308,7 @@
   $('saveScene').onclick = saveFile;
   $('importScene').onclick = () => $('sceneFile').click();
   $('sceneFile').onchange = () => { const file = $('sceneFile').files[0]; $('sceneFile').value = ''; if (file) importFile(file); };
-  window.Scene = { saveFile, importFile };
+  window.Scene = { saveFile, importFile, snapshot: wholeSnapshot };
 
   // ------------------------------------------------------------------- go
   $('forget').onclick = async () => {
@@ -314,5 +320,6 @@
   document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
   addEventListener('pagehide', save);
 
-  restore().catch((e) => console.warn('Could not restore the project:', e)).finally(() => { ready = true; });
+  // (bridge.js waits for this before it compares the session with its file.)
+  window.Scene.ready = restore().catch((e) => console.warn('Could not restore the project:', e)).finally(() => { ready = true; });
 })();

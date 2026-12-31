@@ -8,7 +8,7 @@
 
 const BlueNotes = (() => {
   const picked = new Set(); // the parts selected in the grid
-  const has = (track) => !!track && track.instrument === 'Sampler' && track.notes.some((n) => n.parts);
+  const has = (track) => !!track && (track.instrument === 'Sampler' || track.instrument === 'Note slices') && track.notes.some((n) => n.parts);
 
   // Where each of a note's parts is now: moved and stretched with it.
   const shown = (note) => {
@@ -61,6 +61,15 @@ const BlueNotes = (() => {
       g.fillStyle = '#16618a';
       g.fillRect(x + wide - 3 * ratio, row * rh + rh * 0.45, 3 * ratio, rh * 0.55 - 1);
     }
+    // In the note synth, which slice each orange note plays.
+    if (track.instrument !== 'Note slices') return;
+    g.fillStyle = '#fff';
+    g.font = `${10 * ratio}px sans-serif`;
+    g.textBaseline = 'top';
+    for (const n of track.notes) {
+      const row = pitches.indexOf(n.pitch);
+      if (row >= 0 && n.event !== undefined) g.fillText(String(n.event + 1), xOf(beatsToSample(n.start), w) + 2 * ratio, row * rh + 1);
+    }
   }
 
   function under(track, p) {
@@ -76,6 +85,20 @@ const BlueNotes = (() => {
     if (down.shiftKey) { picked[picked.has(hit.part) ? 'delete' : 'add'](hit.part); drawRoll(); return; }
     if (!picked.has(hit.part)) { picked.clear(); picked.add(hit.part); }
     rollPicked.clear();
+    // Ctrl (or Cmd) and drag: the selected blue notes are copied, and the copies are what moves.
+    let copies = null;
+    if (down.ctrlKey || down.metaKey) {
+      const made = new Map();
+      for (const note of track.notes) {
+        if (!note.parts) continue;
+        const more = note.parts.filter((p) => picked.has(p)).map((p) => made.set(p, { ...p }).get(p));
+        if (more.length) note.parts = [...note.parts, ...more];
+      }
+      copies = new Set(made.values());
+      picked.clear();
+      for (const p of copies) picked.add(p);
+      hit = { ...hit, part: made.get(hit.part) };
+    }
     const step = rollStep(), snap = (v) => (step ? Math.round(v / step) * step : v);
     const perBeat = (beatSamples() * canvas.getBoundingClientRect().width) / state.view.length;
     const resize = (hit.start + hit.length - p.beats) * perBeat < 7;
@@ -95,6 +118,8 @@ const BlueNotes = (() => {
     };
     canvas.onpointerup = canvas.onpointercancel = () => {
       canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
+      // Copies that were not moved anywhere would only sit on top of the originals.
+      if (copies && !changed) { remove(track, copies); return; }
       if (changed) notesChanged(track);
     };
   }

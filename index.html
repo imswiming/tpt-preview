@@ -199,9 +199,10 @@
   #patchPanel[hidden] { display: none; }
   #patchPanel > .strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; background: #1f232a; border-bottom: 1px solid #0b0d10; }
   #patchPanel > .strip select { width: auto; }
-  #patchScroll { flex: 1; overflow: auto; position: relative; }
-  #patchWorld { position: relative; width: 2400px; height: 1400px; background-image: linear-gradient(#1d2026 1px, transparent 1px), linear-gradient(90deg, #1d2026 1px, transparent 1px); background-size: 20px 20px; }
-  #patchCables { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
+  #patchScroll { flex: 1; overflow: hidden; position: relative; touch-action: none; cursor: grab; background-image: linear-gradient(#1d2026 1px, transparent 1px), linear-gradient(90deg, #1d2026 1px, transparent 1px); background-size: 20px 20px; }
+  #patchWorld { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+  #patchWorld > * { cursor: auto; }
+  #patchCables { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 2; }
   #patchCables path { fill: none; stroke-width: 2.5; opacity: 0.85; pointer-events: stroke; cursor: pointer; }
   #patchCables path:hover { stroke-width: 5; opacity: 1; }
   #patchCables path.loose { pointer-events: none; stroke-dasharray: 5 4; }
@@ -218,6 +219,24 @@
   .patchModule .params .chooser { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: center; gap: 2px; }
   .patchModule .choices { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; }
   .patchModule .choices button { font-size: 10px; padding: 1px 5px; }
+  .patchModule.seq, .patchModule.pitchseq, .patchModule.triggers { width: 340px; }
+  .patchModule .stepBars { display: block; width: calc(100% - 12px); margin: 4px 6px 6px; background: #171a20; border-radius: 4px; cursor: crosshair; touch-action: none; }
+  .noteSliceList { display: flex; flex-wrap: wrap; gap: 3px; max-width: 340px; max-height: 130px; overflow-y: auto; }
+  .noteSliceList button { font-size: 11px; padding: 2px 6px; }
+  .noteSliceList button.on { background: #ff9d2e; color: #14161a; }
+  .patchModule .sampleLoad { display: block; text-align: center; margin: 3px 5px 0; }
+  .patchModule .sampleLoad button { font-size: 11px; padding: 2px 8px; }
+  .filterCurve { display: block; width: 100%; max-width: 320px; margin: 3px auto; background: #171a20; border-radius: 4px; cursor: crosshair; touch-action: none; }
+  .patchModule .filterCurve { width: calc(100% - 10px); height: 76px; }
+  .patchModule .knob .modRange { stroke: #4cc2ff; stroke-width: 2.4; fill: none; }
+  #patchRange { display: flex; align-items: center; gap: 10px; padding: 5px 12px; background: #1d2026; border-bottom: 1px solid var(--line); font-size: 12px; }
+  #patchRange[hidden] { display: none; }
+  .dualRange { position: relative; width: 320px; height: 16px; cursor: pointer; touch-action: none; margin: 0 8px; }
+  .dualRange::before { content: ''; position: absolute; left: 0; right: 0; top: 6px; height: 4px; background: #454c58; border-radius: 2px; }
+  .dualRange i { position: absolute; top: 6px; height: 4px; background: #4cc2ff; }
+  .dualRange b { position: absolute; top: 1px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; border: 2px solid #4cc2ff; box-sizing: border-box; }
+  #patchRange output { min-width: 14em; }
+  #patchRange button.on { background: #ff9d2e; color: #14161a; }
   #patchMenu { position: fixed; z-index: 80; width: 190px; max-height: 70vh; overflow-y: auto; background: #232730; border: 1px solid var(--line); border-radius: 8px; padding: 4px; display: flex; flex-direction: column; box-shadow: 0 8px 24px #0008; font-size: 12px; }
   #patchMenu > * { flex: none; }
   #patchMenu b { padding: 3px 6px; }
@@ -510,6 +529,7 @@
   <button id="addSlices" title="An instrument that plays chosen slices of a recording one after another">Add slice sequencer</button>
   <button id="addBeat" title="A drum machine: eight synthesised drums, a pattern sequencer and presets">Add drum machine</button>
   <button id="addResynth" title="Takes a recording apart and rebuilds it as a synth you can change">Add sample to synth</button>
+  <button id="addNoteSynth" title="Cuts a recording into its notes, all tuned to the key that plays them, with what each is made of as blue notes you can change">Add note synth</button>
   <button id="addPaint" title="Paint a sound on a spectrogram, with layers and brushes">Add paint synth</button>
   <button id="addPatch" title="A modular synth: wire oscillators, envelopes, filters and more">Add patch synth</button>
   <button id="addGranular" title="An instrument that plays short overlapping pieces of a recording">Add granular</button>
@@ -520,6 +540,9 @@
   <button id="saveScene" title="Save the whole scene (tracks, notes, effects, settings and samples) to a file on this computer">Save to file</button>
   <button id="importScene" title="Load a scene saved with Save to file, in place of this one">Import</button>
   <input id="sceneFile" type="file" accept=".tptscene" hidden>
+  <button id="exportJson" title="Save the session as readable JSON, to be edited (by Claude, say) and imported again. See bridge/CLAUDE_SESSIONS.md">Export JSON</button>
+  <button id="importJson" title="Apply a session saved with Export JSON, without reloading the page">Import JSON</button>
+  <input id="jsonFile" type="file" accept=".json,application/json" hidden>
   <button id="exportMix">Export mix</button>
   <button id="exportTracks" class="only-multi">Export each track</button>
   <button id="forget" title="Forget the saved session and start empty">Start fresh</button>
@@ -924,6 +947,7 @@
 <script src="sliceui.js"></script>
 <script src="patchui.js"></script>
 <script src="bluenotes.js"></script>
+<script src="noteslices.js"></script>
 <script src="beatui.js"></script>
 <script src="resynthui.js"></script>
 <script src="paintwave.js"></script>
@@ -938,5 +962,6 @@
 <script src="scenefile.js"></script>
 <script src="persist.js"></script>
 <script src="undo.js"></script>
+<script src="bridge.js"></script>
 </body>
 </html>
