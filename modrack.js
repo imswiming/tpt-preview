@@ -355,6 +355,8 @@ const ModRack = (() => {
       const m = list(holder).find((x) => x.id === link.mod);
       if (m) items.push(item(`Remove ${nameOf(holder, m)}`, () => unassign(holder, link)));
     }
+    if (older && spec.fx && Engine.FX[spec.fx.type]?.stream) items.push(item('Resonator bank on this', () => addMod(spec.fx, effectInfo(spec.fx), key, 'resbank', chainChanged)));
+    if (older && spec.fx && Engine.FX[spec.fx.type]?.stream) items.push(item('Physics simulation on this', () => addMod(spec.fx, effectInfo(spec.fx), key, 'physics', chainChanged)));
     if (older && spec.fx && Engine.FX[spec.fx.type]?.stream) items.push(item('Step sequencer on this', () => addMod(spec.fx, effectInfo(spec.fx), key, 'seq', chainChanged)));
     if (older && spec.fx && Engine.FX[spec.fx.type]?.stream) items.push(item('Transient modulator on this (ducking style)', () => addMod(spec.fx, effectInfo(spec.fx), key, 'hits', chainChanged)));
     if (older && spec.fx && Engine.FX[spec.fx.type]?.stream) items.push(item('Pitch modulator on this (notes or heard pitch)', () => addMod(spec.fx, effectInfo(spec.fx), key, 'pitch', chainChanged)));

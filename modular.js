@@ -1159,6 +1159,48 @@
   }
   MODULES.fx_graph = { name: 'Equalizer (graph)', group: 'App effects', inputs: [['left', 'left'], ['right', 'right'], ['sweep', 'sweep']], outputs: ['left', 'right'],
     params: [k('sweep', 'Sweep in × oct', -5, 5, 2)], make: graphEq };
+
+  // A bank of resonators drawn as an equaliser: each node listens at its own frequency and width, and
+  // sends how loud it is ringing as a signal of its own, to turn knobs with.
+  const BANK_MOST = 12;
+  const BANK_START = [150, 500, 1600, 5000].map((freq) => ({ type: 'bell', freq, gain: 0, q: 8, slope: 12 }));
+  const bankSections = (b, sr) => dsp().bankSections(b, sr);
+  MODULES.resbank = { name: 'Resonator bank', group: 'Filters', inputs: [['in', 'in'], ['sweep', 'sweep']],
+    outputs: ['out', ...Array.from({ length: BANK_MOST }, (_, n) => `node ${n + 1}`)],
+    params: [k('sweep', 'Sweep in × oct', -5, 5, 2), k('a', 'Attack', 0.1, 500, 3, ms, true), k('r', 'Release', 1, 4000, 120, ms, true), k('amount', 'Amount', 0.1, 32, 4, show('×', 1), true), k('level', 'Out level', 0, 2, 1)],
+    make(x, s) {
+      s.nodes = s.nodes || [];
+      let bands = null, moved = null, sr = 0, sets = [];
+      return (i, out) => {
+        const p = x.p, now = p.bands || BANK_START, sweep = x.wired(1) ? Math.round(i(1) * p.sweep * 96) / 96 : 0;
+        if (now !== bands || sweep !== moved || x.sr !== sr) {
+          bands = now; moved = sweep; sr = x.sr;
+          sets = bands.slice(0, BANK_MOST).map((b) => ({ gain: 10 ** ((b.gain || 0) / 20), sections: bankSections({ ...b, freq: b.freq * 2 ** moved }, sr) }));
+        }
+        const input = i(0), up = 1 - Math.exp(-1 / ((p.a / 1000) * x.sr)), down = 1 - Math.exp(-1 / ((p.r / 1000) * x.sr));
+        let sum = 0;
+        for (let n = 0; n < BANK_MOST; n++) {
+          const set = now[n]?.on === false ? null : sets[n];
+          if (!set) { out[n + 1] = 0; continue; }
+          const node = s.nodes[n] || (s.nodes[n] = { z: [], level: 0 });
+          let v = input;
+          for (let j = 0; j < set.sections.length; j++) {
+            const c = set.sections[j], z = node.z[j] || (node.z[j] = [0, 0]);
+            const y = c[0] * v + z[0];
+            z[0] = c[1] * v - c[3] * y + z[1];
+            z[1] = c[2] * v - c[4] * y;
+            v = y;
+          }
+          if (!Number.isFinite(v)) { v = 0; node.z = []; }
+          v *= set.gain;
+          const loud = Math.abs(v);
+          node.level += (loud - node.level) * (loud > node.level ? up : down);
+          out[n + 1] = Math.min(1, node.level * p.amount);
+          sum += v;
+        }
+        out[0] = sum * p.level;
+      };
+    } };
   // Their controls are the ones the effects have on a track (only the page needs them).
   const trackFx = root.Engine ? root.Engine.FX : typeof require !== 'undefined' && typeof module !== 'undefined' ? require('./engine.js').FX : null;
   for (const type of Object.keys(APP)) {
@@ -1590,7 +1632,7 @@
   const UPWARD = ['adsr', 'ad', 'follower', 'clock', 'triggers', 'euclid', 'seq', 'macro', 'transient'];
   const upward = (patch, id, key) => patch.cables.filter((c) => c.to[0] === id && c.to[1] === key).every((c) => {
     const from = patch.modules.find((m) => m.id === c.from[0]);
-    return from && (UPWARD.includes(from.type) || ((from.type === 'midi' || from.type === 'note') && c.from[1] > 0) || (from.type === 'shape' && c.from[1] === 0));
+    return from && (UPWARD.includes(from.type) || (from.type === 'resbank' && c.from[1] > 0) || ((from.type === 'midi' || from.type === 'note') && c.from[1] > 0) || (from.type === 'shape' && c.from[1] === 0));
   });
   // Where a knob stands for a macro at `v`.
   function placed(c, a, v) {
@@ -1713,7 +1755,7 @@
       }));
       const dots = riding.filter((a) => a.to[0] === String(m.key).split('~')[0]).map((a) => {
         const pad = nodes.findIndex((node) => node.key === a.from), c = knobOf(m.type, a.to[1]);
-        return pad < 0 || !c ? null : { a, c, key: a.to[1], at: base[pad] + MODULES.xypad.outputs.indexOf(a.axis), was: NaN };
+        return pad < 0 || !c ? null : { a, c, key: a.to[1], at: base[pad] + nodes[pad].def.outputs.indexOf(a.axis), was: NaN };
       }).filter((d) => d && d.at >= 0);
       const ride = () => {
         for (const d of dots) {
@@ -2103,7 +2145,7 @@
   // Written as [type, column, row, params] and [from, output, to, input] by place in the list.
   // (Modules in a column are stacked in row order, by about how tall each is drawn.)
   // (Those with a picture of what they make are that much taller.)
-  const DRAWN = { shape: 190, fx_graph: 180, ...Object.fromEntries(['osc', 'swarm', 'union', 'reader', 'bend', 'shaper', 'lfo', 'adsr', 'ad'].map((t) => [t, 54])), wavetable: 150, multi: 84, sampler: 80, seq: 130, pitchseq: 130, triggers: 80 }, WIDTH = { wavetable: 320, shape: 340, fx_graph: 340, seq: 340, pitchseq: 340, triggers: 340 };
+  const DRAWN = { shape: 190, fx_graph: 180, resbank: 180, ...Object.fromEntries(['osc', 'swarm', 'union', 'reader', 'bend', 'shaper', 'lfo', 'adsr', 'ad'].map((t) => [t, 54])), wavetable: 150, multi: 84, sampler: 80, seq: 130, pitchseq: 130, triggers: 80 }, WIDTH = { wavetable: 320, shape: 340, fx_graph: 340, resbank: 340, seq: 340, pitchseq: 340, triggers: 340 };
   const STEP = /^s\d+$/; // (a sequencer's steps are bars, not knobs)
   const tall = (type) => {
     const { inputs, outputs } = MODULES[type];
@@ -2342,7 +2384,11 @@
     while (balls.length < count) {
       const i = balls.length, r = radius(p, i), a = random() * 2 * Math.PI;
       const x = i ? 0.15 + 0.7 * random() : r + p.x * (1 - 2 * r), y = i ? 0.15 + 0.7 * random() : r + p.y * (1 - 2 * r);
-      balls.push({ x, y, vx: Math.cos(a) * p.speed, vy: Math.sin(a) * p.speed, home: [x, y], turn: random() * 2 * Math.PI });
+      const ball = { x, y, vx: Math.cos(a) * p.speed, vy: Math.sin(a) * p.speed, home: [x, y], turn: random() * 2 * Math.PI };
+      // (In a cube there is a third way to go: p.deep.)
+      if (p.deep) Object.assign(ball, { z: i ? 0.15 + 0.7 * random() : r + p.z * (1 - 2 * r), vz: (random() * 2 - 1) * p.speed });
+      if (p.deep) ball.home.push(ball.z);
+      balls.push(ball);
     }
     balls.length = count;
     // (Turning the X or Y knob puts the first dot there.)
@@ -2351,8 +2397,13 @@
       Object.assign(balls[0], { x: r + p.x * (1 - 2 * r), y: r + p.y * (1 - 2 * r) });
       balls[0].home = [balls[0].x, balls[0].y];
     }
+    if (p.deep && world.z !== undefined && world.z !== p.z) {
+      const r = radius(p, 0);
+      balls[0].z = balls[0].home[2] = r + p.z * (1 - 2 * r);
+    }
     world.x = p.x;
     world.y = p.y;
+    world.z = p.z;
     // The kick input: how loud it is pushes the dots up, and each rise in it throws them.
     const was = world.level;
     world.level = Math.max(Math.min(4, kick), was * Math.exp(-dt / 0.08));
@@ -2369,6 +2420,11 @@
       if (fast > 12) { b.vx *= 12 / fast; b.vy *= 12 / fast; }
       b.x += b.vx * dt;
       b.y += b.vy * dt;
+      if (p.deep) {
+        b.vz = (b.vz + p.pull * (b.home[2] - b.z) * dt) * drag;
+        b.vz = Math.max(-12, Math.min(12, b.vz));
+        b.z += b.vz * dt;
+      }
       if (p.hold && p.hold[0] === i) { // held by the pointer, and thrown when let go
         b.vx = Math.max(-6, Math.min(6, (p.hold[1] - b.x) * 20));
         b.vy = Math.max(-6, Math.min(6, (p.hold[2] - b.y) * 20));
@@ -2381,21 +2437,26 @@
       if (b.x > 1 - r) { b.x = 1 - r; b.vx = -Math.abs(b.vx) * p.bounce; }
       if (b.y < r) { b.y = r; b.vy = Math.abs(b.vy) * p.bounce; }
       if (b.y > 1 - r) { b.y = 1 - r; b.vy = -Math.abs(b.vy) * p.bounce; }
+      if (!p.deep) return;
+      if (b.z < r) { b.z = r; b.vz = Math.abs(b.vz) * p.bounce; }
+      if (b.z > 1 - r) { b.z = 1 - r; b.vz = -Math.abs(b.vz) * p.bounce; }
     };
     for (let i = 0; i < count; i++) {
       for (let j = i + 1; j < count && p.collide !== 0; j++) {
         const a = balls[i], b = balls[j], ra = radius(p, i), rb = radius(p, j);
-        let dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy);
+        let dx = b.x - a.x, dy = b.y - a.y, dz = p.deep ? b.z - a.z : 0, d = Math.hypot(dx, dy, dz);
         if (d >= ra + rb) continue;
-        if (d < 1e-9) { dx = 1; dy = 0; d = 1e-9; }
-        const nx = dx / (dx || dy ? Math.hypot(dx, dy) : 1), ny = dy / (dx || dy ? Math.hypot(dx, dy) : 1);
-        const ma = ra * ra, mb = rb * rb, over = ra + rb - d, closing = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+        if (d < 1e-9) { dx = 1; dy = 0; dz = 0; d = 1e-9; }
+        const long = Math.hypot(dx, dy, dz), nx = dx / long, ny = dy / long, nz = dz / long;
+        const ma = ra * ra, mb = rb * rb, over = ra + rb - d, closing = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny + (p.deep ? (b.vz - a.vz) * nz : 0);
         a.x -= (nx * over * mb) / (ma + mb); a.y -= (ny * over * mb) / (ma + mb);
         b.x += (nx * over * ma) / (ma + mb); b.y += (ny * over * ma) / (ma + mb);
+        if (p.deep) { a.z -= (nz * over * mb) / (ma + mb); b.z += (nz * over * ma) / (ma + mb); }
         if (closing >= 0) continue;
         const hit = (-(1 + p.bounce) * closing) / (1 / ma + 1 / mb);
         a.vx -= (hit / ma) * nx; a.vy -= (hit / ma) * ny;
         b.vx += (hit / mb) * nx; b.vy += (hit / mb) * ny;
+        if (p.deep) { a.vz -= (hit / ma) * nz; b.vz += (hit / mb) * nz; }
       }
     }
     balls.forEach((b, i) => walls(b, radius(p, i)));
@@ -2407,13 +2468,15 @@
     params: [k('x', 'X', 0, 1, 0), k('y', 'Y', 0, 1, 0), list('physics', 'Physics', ['Off', 'On']), k('dots', 'Dots', 1, PAD_DOTS, 3, (v) => `${Math.round(v)}`), k('size', 'Dot size', 0.02, 0.2, 0.07),
       k('gravity', 'Gravity', -5, 5, 1), k('tilt', 'Gravity angle', -180, 180, 0, (v) => `${Math.round(v)}°`), k('bounce', 'Elasticity', 0, 1, 0.9), k('damping', 'Damping', 0, 5, 0.2),
       k('pull', 'Spring home', 0, 40, 0), k('push', 'Input force', 0, 20, 4), k('speed', 'Start speed', 0, 4, 0.8), list('collide', 'Collisions', ['Off', 'On'], 1)],
-    make: (x, state) => {
-      const world = state.pad || (state.pad = padWorld(x.seed)), from = new Float64Array(8), to = new Float64Array(8);
+    make: (x, state) => padMake(x, state, 2) };
+  // The sound of a pad (two ways to move) or a cube (three): each dot's place, dot after dot.
+  function padMake(x, state, dim) {
+      const size = PAD_DOTS * dim, world = state.pad || (state.pad = padWorld(x.seed)), from = new Float64Array(size), to = new Float64Array(size);
       let n = 0, peak = 0;
-      const places = (p, into) => { for (let i = 0; i < PAD_DOTS; i++) { const b = world.balls[i] || world.balls[0], r = radius(p, world.balls[i] ? i : 0); into[2 * i] = reachOf(b.x, r); into[2 * i + 1] = reachOf(b.y, r); } };
+      const places = (p, into) => { for (let i = 0; i < PAD_DOTS; i++) { const b = world.balls[i] || world.balls[0], r = radius(p, world.balls[i] ? i : 0); into[dim * i] = reachOf(b.x, r); into[dim * i + 1] = reachOf(b.y, r); if (dim === 3) into[dim * i + 2] = reachOf(b.z, r); } };
       return (i, out) => {
-        const p = x.p;
-        if (!p.physics) { for (let d = 0; d < 8; d++) out[d] = d % 2 ? p.y : p.x; return; }
+        const p = dim === 3 ? { ...x.p, deep: true } : x.p;
+        if (!p.physics) { for (let d = 0; d < size; d++) out[d] = [p.x, p.y, p.z][d % dim]; return; }
         peak = Math.max(peak, Math.abs(i(0)));
         if (n === 0) {
           if (!world.balls.length) { padStep(world, p, 0); places(p, to); }
@@ -2423,11 +2486,75 @@
           peak = 0;
         }
         const t = (n + 1) / PAD_BLOCK;
-        for (let d = 0; d < 8; d++) out[d] = from[d] + (to[d] - from[d]) * t;
+        for (let d = 0; d < size; d++) out[d] = from[d] + (to[d] - from[d]) * t;
+        n = (n + 1) % PAD_BLOCK;
+      };
+  }
+  MODULES.cube = { ...MODULES.xypad, name: 'XYZ cube',
+    outputs: Array.from({ length: PAD_DOTS }, (_, i) => ['x', 'y', 'z'].map((a) => (i ? a + (i + 1) : a))).flat(),
+    params: [...MODULES.xypad.params.slice(0, 2), k('z', 'Z', 0, 1, 0), ...MODULES.xypad.params.slice(2)],
+    make: (x, state) => padMake(x, state, 3) };
+  // Physics simulations (see physsim.js): worked every PAD_BLOCK samples with straight lines
+  // between, except the string and skin, whose modes are exact and are worked every sample.
+  const phys = () => (typeof globalThis !== 'undefined' && globalThis.PhysSim) || require('./physsim.js');
+  MODULES.physics = { name: 'Physics', group: 'LFO and time', inputs: [['drive', 'push'], ['hit', 'strike']],
+    outputs: ['a', 'b', 'c', 'd'],
+    params: (() => {
+      const S = phys(), D = S.DEFAULTS;
+      return [list('sim', 'Simulation', S.SIMS.map((s) => s.name)), list('deep', 'Space', ['2D', '3D']), k('rate', 'Rate', 0.05, 200, D.rate, undefined, true),
+        k('force', 'Force', 0, 1, D.force), k('stiff', 'Stiffness', 0, 1, D.stiff), k('damp', 'Damping', 0, 2, D.damp), k('pos', 'Sensor', 0, 1, D.pos), k('strike', 'Strike', 0, 1, D.strike),
+        k('extra', 'Extra', 0, 1, D.extra), k('touch', 'Touch', 0, 1, D.touch), k('mute', 'Mute', 0, 1, D.mute), k('count', 'Count', 1, 8, D.count, (v) => `${Math.round(v)}`),
+        k('every', 'Strike every', 0, 8, D.every, (v) => (v ? `${v.toFixed(2)} s` : 'only when told')), k('drive', 'Push amount', 0, 4, D.drive)];
+    })(),
+    make: (x, state) => {
+      const sim = state.sim || (state.sim = phys().create(x.seed || 1)), from = new Float64Array(4), to = new Float64Array(4);
+      let n = 0, drive = 0, hit = 0;
+      return (i, out) => {
+        x.p.__sim = sim; // (for the picture of it on screen)
+        const p = x.p, kind = Math.round(p.sim);
+        const push = i(0), struck = i(1);
+        if (kind === 1 || kind === 2) {
+          sim.step(p, 1 / x.sr, push, struck);
+          for (let d = 0; d < 4; d++) out[d] = sim.out[d];
+          return;
+        }
+        drive = Math.max(drive, Math.abs(push));
+        hit = Math.max(hit, struck);
+        if (n === 0) {
+          from.set(to);
+          sim.step(p, PAD_BLOCK / x.sr, drive, hit);
+          to.set(sim.out);
+          drive = hit = 0;
+        }
+        const t = (n + 1) / PAD_BLOCK;
+        for (let d = 0; d < 4; d++) out[d] = from[d] + (to[d] - from[d]) * t;
         n = (n + 1) % PAD_BLOCK;
       };
     } };
-  const physical = (patch) => new Set((patch?.modules || []).filter((m) => m.type === 'xypad' && m.params.physics).map((m) => m.id));
+  // Saved settings placed round a pad; moving the dot turns the knobs between them. The knobs are
+  // really turned (by the screen), so the sound engine has nothing to do.
+  MODULES.snappad = { name: 'Snapshot pad', group: 'In / out', inputs: [], outputs: [], params: [k('x', 'X', 0, 1, 0.5), k('y', 'Y', 0, 1, 0.5)], make: () => () => {} };
+  // What each saved knob stands at with the dot at (x, y): the nearer a snapshot, the more of it.
+  // Only knobs that differ between snapshots are moved, so the rest stay free to turn.
+  function blend(patch, points, x, y) {
+    const weights = points.map((q) => 1 / (((q.x - x) ** 2 + (q.y - y) ** 2) ** 2 + 1e-9));
+    const nearest = weights.indexOf(Math.max(...weights)), out = {};
+    for (const name of Object.keys(points[nearest]?.values || {})) {
+      const [id, key] = name.split(':'), m = patch.modules.find((q) => q.id === id);
+      const c = m && MODULES[m.type]?.params.find((q) => q.key === key);
+      if (!c) continue;
+      const has = points.map((q, i) => [q.values[name], weights[i]]).filter(([v]) => v !== undefined);
+      if (has.every(([v]) => v === has[0][0])) continue;
+      // A choice can't be half made: it is the nearest snapshot's.
+      if (c.names) { out[name] = points[nearest].values[name]; continue; }
+      let sum = 0, all = 0;
+      for (const [v, w] of has) { sum += travelOf(c, v) * w; all += w; }
+      const v = valueAt(c, sum / all);
+      out[name] = wholeKnob(c) ? Math.round(v) : v;
+    }
+    return out;
+  }
+  const physical = (patch) => new Set((patch?.modules || []).filter((m) => (m.type === 'xypad' || m.type === 'cube') && m.params.physics).map((m) => m.id));
 
   // Whole octaves up or down, beside the semitones. (The wavetable has had its own all along.)
   for (const type of ['osc', 'swarm', 'union', 'sampler']) {
@@ -2536,7 +2663,7 @@
   MODULES.pitchunit = { name: 'Pitch unit', group: 'Data', hidden: true, inputs: [['in', 'pitch']], outputs: ['out'], params: [],
     make: (x) => (i, out) => { out[0] = UNITS[x.p.as](i(0)); } };
 
-  const api = { padWorld, padStep, radius, reachOf, placed, PAD_DOTS, slicesOf, feedbackProbe, assigned, inputSpan, reach, upward, wavetableFrom, wavetableView, WARPS, SPREADS, TABLE_NAMES, rangeOf, travelOf, valueAt, filterStream, filterResponse, BARE, keyed, wireKeys, stepAt, preview, sampleOf, withMidi, DEPTH, turned, knobOf, EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, TIMES, loopNotes, ringing, defaults, compile, voice, stream, stereo, tail };
+  const api = { blend, bankSections, BANK_START, BANK_MOST, padWorld, padStep, radius, reachOf, placed, PAD_DOTS, slicesOf, feedbackProbe, assigned, inputSpan, reach, upward, wavetableFrom, wavetableView, WARPS, SPREADS, TABLE_NAMES, rangeOf, travelOf, valueAt, filterStream, filterResponse, BARE, keyed, wireKeys, stepAt, preview, sampleOf, withMidi, DEPTH, turned, knobOf, EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, TIMES, loopNotes, ringing, defaults, compile, voice, stream, stereo, tail };
   api.source = String(modularModule); // for the audio thread and the workers
   if (typeof module !== 'undefined') module.exports = api;
   else root.Modular = api;

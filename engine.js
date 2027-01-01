@@ -929,7 +929,7 @@
     let n = 0, worker = null, local = null;
     const inPage = () => (local = local || createEngine(DSP));
     try {
-      const code = `(${DSP.source})(self);\n${root.BlockFx ? `(${root.BlockFx.source})(self);\n` : ''}${root.Modular ? `(${root.Modular.source})(self);\n` : ''}${root.VST ? `(${root.VST.source})(self);\n` : ''}${root.Shatter ? `(${root.Shatter.source})(self);\n` : ''}${root.Unmix ? `(${root.Unmix.source})(self);\n` : ''}${root.Vise ? `(${root.Vise.source})(self);\n` : ''}${root.Ridgeline ? `(${root.Ridgeline.source})(self);\n` : ''}(${engineModule})(self);`;
+      const code = `(${DSP.source})(self);\n${root.PhysSim ? `(${root.PhysSim.source})(self);\n` : ''}${root.BlockFx ? `(${root.BlockFx.source})(self);\n` : ''}${root.Modular ? `(${root.Modular.source})(self);\n` : ''}${root.VST ? `(${root.VST.source})(self);\n` : ''}${root.Shatter ? `(${root.Shatter.source})(self);\n` : ''}${root.Unmix ? `(${root.Unmix.source})(self);\n` : ''}${root.Vise ? `(${root.Vise.source})(self);\n` : ''}${root.Ridgeline ? `(${root.Ridgeline.source})(self);\n` : ''}(${engineModule})(self);`;
       worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
       const got = new Map();
       worker.onmessage = ({ data }) => {

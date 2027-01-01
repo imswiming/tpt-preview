@@ -10,9 +10,11 @@ const ENV_DEFAULTS = { source: 'self', floorDb: -48, ceilDb: -6, attack: 10, rel
 const HIT_DEFAULTS = { source: 'self', shift: 0, attack: 1, hold: 20, release: 120 };
 const PITCH_DEFAULTS = { source: 'self', shift: 0, glide: 0, lowNote: 36, highNote: 84 };
 const VEL_DEFAULTS = { source: 'self', shift: 0, glide: 0, lowNote: 0, highNote: 1 };
-const KIND_DEFAULTS = { env: ENV_DEFAULTS, hits: HIT_DEFAULTS, pitch: PITCH_DEFAULTS, vel: VEL_DEFAULTS, lfo: { shape: 0, rateHz: 1, beats: 0, phase: 0 },
+const BANK_DEFAULTS = { source: 'self', node: 0, attack: 3, release: 120, amount: 4, bands: [150, 500, 1600, 5000].map((freq) => ({ type: 'bell', freq, gain: 0, q: 8, slope: 12, on: true })) };
+const PHYS_DEFAULTS = { sim: 0, deep: 0, rate: 1, force: 0.5, stiff: 0.5, damp: 0.2, pos: 0.7, strike: 0.3, extra: 0.5, touch: 0, mute: 0, count: 5, every: 1.5, drive: 1, out: 0, source: 'self' };
+const KIND_DEFAULTS = { physics: PHYS_DEFAULTS, resbank: BANK_DEFAULTS, env: ENV_DEFAULTS, hits: HIT_DEFAULTS, pitch: PITCH_DEFAULTS, vel: VEL_DEFAULTS, lfo: { shape: 0, rateHz: 1, beats: 0, phase: 0 },
   seq: { steps: 8, values: [0, 0.58, 0.25, 0.83, 0, 1, 0.42, 0.58, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5], trig: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], beats: 0.25, rateHz: 8, phase: 0, glide: 0 } };
-const KIND_NAMES = { env: 'Envelope follower', hits: 'Transient', pitch: 'Pitch', vel: 'Velocity', lfo: 'LFO', seq: 'Step sequencer' };
+const KIND_NAMES = { env: 'Envelope follower', hits: 'Transient', pitch: 'Pitch', vel: 'Velocity', lfo: 'LFO', seq: 'Step sequencer', resbank: 'Resonator bank', physics: 'Physics simulation' };
 
 // The pitch over time of what a modulator listens to: the notes of an instrument, else what is heard
 // in the recording.
@@ -52,6 +54,30 @@ function modSpan(m) {
 
 // The loudness of the track each follower listens to, made ahead of the render (and again when the
 // track changes), so the player and the export read the same thing.
+// The track a follower hears. The master chain has no recording of its own, so there "self" is the
+// first track that has one.
+function listened(holder, m) {
+  if (m.source && m.source !== 'self') return state.tracks.find((t) => t.id === m.source);
+  return holder === state.masterTrack ? state.tracks.find((t) => t.audio) : holder;
+}
+
+// A simulation run over the song ahead of time, as a follower's levels are: one value for each
+// ENV_BLOCK samples, its signal's -1..1 taken as 0..1. The track it listens to pushes it, and each
+// hit in it strikes it.
+function physLevels(audio, offset, total, m) {
+  const blocks = Math.ceil(total / DSP.ENV_BLOCK), out = new Float32Array(blocks), sim = PhysSim.create(1), dt = DSP.ENV_BLOCK / state.sr;
+  let held = 0;
+  for (let b = 0; b < blocks; b++) {
+    let peak = 0;
+    if (audio) for (let i = b * DSP.ENV_BLOCK - offset, end = i + DSP.ENV_BLOCK; i < end; i++) if (i >= 0 && i < audio[0].length) peak = Math.max(peak, Math.abs(audio[0][i]));
+    const hit = peak > 0.15 && peak > held * 2 ? Math.min(1, peak) : 0;
+    held = Math.max(peak, held * Math.exp(-dt / 0.08));
+    sim.step(m, dt, peak, hit);
+    out[b] = (sim.out[m.out || 0] + 1) / 2;
+  }
+  return out;
+}
+
 function feedMods() {
   feedPatches();
   const holders = [...state.tracks, state.masterTrack].filter(Boolean), total = length(), bpm = typeof grid === 'function' ? grid().bpm : 120;
@@ -92,8 +118,26 @@ function feedMods() {
           if (m.stepsKey !== key) { m.steps = steps; Object.defineProperty(m, 'stepsKey', { value: key, enumerable: false, writable: true, configurable: true }); }
           continue;
         }
+        if (m.kind === 'physics') {
+          const from = listened(holder, m), audio = from && from.audio;
+          const key = [from && from.id, from && from.offset, total, ...Object.keys(PHYS_DEFAULTS).map((k) => m[k])].join();
+          if (m.fed && m.fed.audio === audio && m.fed.key === key && m.levels) continue;
+          m.levels = physLevels(audio, (from && from.offset) || 0, total, m);
+          m.rev = (m.rev || 0) + 1;
+          Object.defineProperty(m, 'fed', { value: { audio, key }, enumerable: false, writable: true, configurable: true });
+          continue;
+        }
+        if (m.kind === 'resbank') {
+          const from = listened(holder, m);
+          const audio = from && from.audio, key = [from && from.id, from && from.offset, total, m.node, m.attack, m.release, m.amount, JSON.stringify(m.bands)].join();
+          if (m.fed && m.fed.audio === audio && m.fed.key === key && m.levels) continue;
+          m.levels = audio ? DSP.bankLevels(audio, state.sr, from.offset || 0, total, m) : new Float32Array(0);
+          m.rev = (m.rev || 0) + 1;
+          Object.defineProperty(m, 'fed', { value: { audio, key }, enumerable: false, writable: true, configurable: true });
+          continue;
+        }
         if (m.kind !== 'env') continue;
-        const from = !m.source || m.source === 'self' ? holder : state.tracks.find((t) => t.id === m.source);
+        const from = listened(holder, m);
         const audio = from && from.audio, key = [from && from.id, from && from.offset, total, m.floorDb, m.ceilDb, m.attack, m.release].join();
         const fed = m.fed;
         if (fed && fed.audio === audio && fed.key === key && m.levels) continue;
@@ -216,6 +260,9 @@ function addMod(owner, info, key, kind, refresh) {
   }
   owner.mods = (owner.mods || []).filter((m) => m.key !== key); // one for each setting
   owner.mods.push({ key, label, kind, on: true, min, max, step, invert: false, log: min > 0 && max / min >= 50, ...JSON.parse(JSON.stringify(KIND_DEFAULTS[kind])) });
+  // A second bank on the same effect starts as a copy of the first.
+  const bank = kind === 'resbank' && owner.mods.find((m) => m.kind === 'resbank' && m.key !== key);
+  if (bank) owner.mods[owner.mods.length - 1].bands = JSON.parse(JSON.stringify(bank.bands));
   owner.modOpen = true;
   refresh();
 }
@@ -237,6 +284,8 @@ function modMenuFor(event, owner, info, key, refresh) {
   const item = (text, run) => make('button', { textContent: text, onclick: () => { closeModMenu(); run(); } });
   modMenuBox = make('div', { className: 'modMenu' },
     item(have && have.kind === 'lfo' ? 'LFO on this (reset)' : 'Add an LFO to this', () => addMod(owner, info, key, 'lfo', refresh)),
+    item(have && have.kind === 'resbank' ? 'Resonator bank on this (reset)' : 'Add a resonator bank to this', () => addMod(owner, info, key, 'resbank', refresh)),
+    item(have && have.kind === 'physics' ? 'Physics simulation on this (reset)' : 'Add a physics simulation to this', () => addMod(owner, info, key, 'physics', refresh)),
     item(have && have.kind === 'seq' ? 'Step sequencer on this (reset)' : 'Add a step sequencer to this', () => addMod(owner, info, key, 'seq', refresh)),
     item(have && have.kind === 'env' ? 'Envelope follower on this (reset)' : 'Add an envelope follower to this', () => addMod(owner, info, key, 'env', refresh)),
     item(have && have.kind === 'hits' ? 'Transient modulator on this (reset)' : 'Add a transient modulator to this (ducking style)', () => addMod(owner, info, key, 'hits', refresh)),
@@ -295,10 +344,77 @@ function modList(fx, info, track, refresh) {
       preview.style.cssText = 'height: 110px; width: 100%; grid-column: 1 / -1; touch-action: none; cursor: crosshair';
       preview.title = 'Drag across the steps to draw them; the squares underneath are the triggers each step sends';
       stepDrawing(preview, m);
+      row.append(make('button', { className: 'randomise', textContent: '🎲 Randomise', title: 'New values and triggers for the steps', style: 'grid-column: 1 / -1', onclick: () => {
+        m.values = m.values.map(() => Math.round(Math.random() * 100) / 100);
+        m.trig = m.trig.map(() => (Math.random() < 0.7 ? 1 : 0));
+        audioChanged();
+      } }));
       row.append(dial('Steps', 'steps', 1, 16, 1, (v) => `${v}`), make('label', {}, 'Speed ', pick('beats', BEAT_LENGTHS, () => { refresh(); })),
         ...(m.beats < 0 ? [dial('Beats', 'beatsCustom', 0.0625, 32, 0.0625, (v) => `${v} beat${v === 1 ? '' : 's'} a step`, 'Length of one step in beats at the project BPM')] : []),
         ...(m.beats ? [] : [dial('Rate', 'rateHz', 0.1, 200, 0.1, (v) => `${v} Hz`, 'Steps a second')]),
         dial('Glide', 'glide', 0, 500, 1, (v) => `${v} ms`, 'Slides from one step to the next; 0 jumps'));
+    } else if (m.kind === 'resbank') {
+      preview.style.display = 'none';
+      const editor = ResBankUI.editor({
+        get: () => m.bands, most: 12, key: m,
+        set: (next, removed) => {
+          // (The node listened to keeps its place when one before it goes.)
+          if (removed !== undefined && m.node) m.node = m.node === removed + 1 ? 0 : m.node > removed + 1 ? m.node - 1 : m.node;
+          const grew = next.length !== m.bands.length;
+          m.bands = next;
+          audioChanged();
+          if (grew) refresh();
+        },
+        sound: (w) => {
+          const from = listened(track, m);
+          return from && from.audio ? columnsOf(Frame.analyse(from.audio, state.sr, position(), 4096), w) : null;
+        },
+      });
+      editor.style.gridColumn = '1 / -1';
+      row.append(editor,
+        make('label', {}, 'Listens to ', pick('source', [['self', track === state.masterTrack ? 'The first track' : 'This track'], ...other.map((t) => [t.id, t.name])])),
+        make('label', { title: 'Which resonator turns this setting' }, 'Sends ', pick('node', [[0, 'The loudest node'], ...m.bands.map((b, i) => [i + 1, `Node ${i + 1}`])])),
+        dial('Attack', 'attack', 0.5, 500, 0.5, (v) => `${v} ms`, 'How fast it rises'), dial('Release', 'release', 5, 3000, 5, (v) => `${v} ms`, 'How slowly it falls back'),
+        dial('Amount', 'amount', 0.5, 32, 0.5, (v) => `×${v}`, 'How much ringing it takes to reach the top'));
+    } else if (m.kind === 'physics') {
+      preview.style.display = 'none';
+      const S = PhysSim.SIMS, canvas = make('canvas', { width: 320, height: 180, className: 'physView', title: 'Drag sideways to turn a 3D one' });
+      const about = make('small', { textContent: S[m.sim].about });
+      let sim = PhysSim.create(1), last = performance.now(), seen = false, turn = 0.5;
+      // (Moves for as long as it is on screen.)
+      const frame = () => {
+        if (!canvas.isConnected && seen) return;
+        seen = seen || canvas.isConnected;
+        const now = performance.now(), dt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+        sim.step(m.sim === 1 || m.sim === 2 ? { ...m, rate: Math.min(m.rate, 2) } : m, dt, 0, 0);
+        PhysSim.draw(canvas.getContext('2d'), canvas.width, canvas.height, sim, turn);
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+      canvas.onpointerdown = (down) => {
+        down.preventDefault();
+        const from = turn;
+        const move = (e) => { turn = from + (e.clientX - down.clientX) / 80; };
+        const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up);
+      };
+      const stage = make('div', {}, canvas, about);
+      stage.style.gridColumn = '1 / -1';
+      const chosen = pick('sim', S.map((s, i) => [i, s.name]));
+      chosen.addEventListener('change', () => refresh()); // (its outputs have other names)
+      row.append(stage,
+        make('label', {}, 'Simulation ', chosen),
+        make('label', {}, 'Space ', pick('deep', [[0, '2D'], [1, '3D']])),
+        make('label', {}, 'Sends ', pick('out', S[m.sim].outs.map((o, i) => [i, o]))),
+        make('label', { title: 'What pushes and strikes it' }, 'Pushed by ', pick('source', [['self', track === state.masterTrack ? 'The first track' : 'This track'], ...other.map((t) => [t.id, t.name])])),
+        dial('Rate', 'rate', 0.05, 20, 0.05, (v) => `×${v}`, 'How fast it moves'), dial('Force', 'force', 0, 1, 0.01, (v) => v, 'Wind, gravity or pull'),
+        dial('Stiffness', 'stiff', 0, 1, 0.01, (v) => v, ''), dial('Damping', 'damp', 0, 2, 0.01, (v) => v, 'How soon it settles'),
+        dial('Sensor', 'pos', 0, 1, 0.01, (v) => v, 'Where it is listened to'), dial('Strike', 'strike', 0, 1, 0.01, (v) => v, 'Where it is struck'),
+        dial('Extra', 'extra', 0, 1, 0.01, (v) => v, ''), dial('Touch', 'touch', 0, 1, 0.01, (v) => v, 'String: a finger resting there leaves overtones'),
+        dial('Mute', 'mute', 0, 1, 0.01, (v) => v, 'String: a palm on it'), dial('Count', 'count', 1, 8, 1, (v) => v, 'Bodies or particles'),
+        dial('Strike every', 'every', 0, 8, 0.05, (v) => (Number(v) ? `${v} s` : 'on hits only'), ''), dial('Push amount', 'drive', 0, 4, 0.05, (v) => `×${v}`, 'How hard the track pushes it'));
     } else if (m.kind === 'lfo') {
       row.append(make('label', {}, 'Shape ', pick('shape', DSP.MOD_SHAPES.map((n, i) => [i, n]))),
         make('label', {}, 'Speed ', pick('beats', BEAT_LENGTHS, () => { refresh(); })),
@@ -413,6 +529,7 @@ function drawModPreviews() {
     const { g, w, h, ratio } = fit(canvas), pad = 5 * ratio, top = pad, bottom = h - pad;
     if (m.kind === 'hits' || m.kind === 'pitch' || m.kind === 'vel') { drawHitView(g, w, h, ratio, m, track, at); continue; }
     if (m.kind === 'seq') { drawSteps(g, w, h, m, at); continue; }
+    if (m.kind === 'resbank' || m.kind === 'physics') continue;
     g.fillStyle = '#15171b';
     g.fillRect(0, 0, w, h);
     g.fillStyle = '#242830';

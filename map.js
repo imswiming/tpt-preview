@@ -93,6 +93,19 @@ const GLYPHS = {
   vst: 'M6 6 H24 V15 H6 Z M11 6 V1 M19 6 V1', duck: 'M0 4 H8 C12 4 11 15 15 15 S19 4 30 4', widener: 'M12 4 L3 9 L12 14 M18 4 L27 9 L18 14 M3 9 H27',
 };
 
+// Each kind of effect has its colour, as the modules of patch mode do.
+const MAP_HUES = [
+  ['#4cd6d0', 'graph eq filter multifilter harmonics spectral blockfx bandsplit unmix'],
+  ['#ffb454', 'compressor limiter maximiser multiband gain duck transient clipper sublevel'],
+  ['#b08cff', 'reverb delayfx widener flanger resonator body formant'],
+  ['#7ee28a', 'shifter fshift ridgeline vise'],
+  ['#ff7a7a', 'trash glitch'],
+];
+const mapHue = (id, track) => {
+  const type = track.fx.find((f) => f.id === id)?.type;
+  return !type ? '#8b95a3' : MAP_HUES.find(([, list]) => list.split(' ').includes(type))?.[0] || '#6aa8ff';
+};
+
 const dbText = (db) => (db <= -60 ? 'off' : `${db > 0 ? '+' : ''}${db} dB`);
 const loopText = (w) => `${w.times === 0 ? '∞' : `×${w.times}`} · ${dbText(w.level === undefined ? -6 : w.level)} · ${w.delayMs || 0} ms`;
 
@@ -263,7 +276,7 @@ function mapDevice(track) {
     const cables = track.wires.map((w) => {
       const { d, mid } = cablePath(port(w.from, 'out', w.port ?? -1), port(w.to, 'in'), w.back);
       const picked = mapPick && mapPick.wire === w;
-      const g = svg('g', { class: `wire${w.back ? ' back' : ''}${picked ? ' picked' : ''}${!w.back && w.level <= -60 ? ' mute' : ''}` },
+      const g = svg('g', { class: `wire${w.back ? ' back' : ''}${picked ? ' picked' : ''}${!w.back && w.level <= -60 ? ' mute' : ''}`, style: `--hue:${mapHue(w.from, track)}` },
         svg('path', { class: 'hit', d }), svg('path', { class: 'glow', d }), svg('path', { class: 'cable', d }), svg('path', { class: 'flow', d }),
         svg('path', { class: 'arrow', d: 'M-5 -5 L5 0 L-5 5 Z', transform: `translate(${mid[0]} ${mid[1]}) rotate(${w.back ? 180 : 0})` }));
       if (w.back || w.level) {
@@ -311,19 +324,20 @@ function mapDevice(track) {
       name.textContent = def.name.replace(/ \(.*\)/, '').slice(0, 17);
       const power = svg('circle', { class: 'power', cx: x + 12, cy: y + 11, r: 4.5 });
       power.onpointerdown = (e) => { e.stopPropagation(); fx.on = !fx.on; chainChanged(); };
-      const box = svg('g', { class: `node${fx.on ? '' : ' off'}${mapPick && mapPick.fx === fx.id ? ' picked' : ''}`, 'data-to': fx.id, 'data-from': fx.id },
-        svg('rect', { class: 'body', x, y, width: NODE_W, height: NODE_H, rx: 7 }),
+      const box = svg('g', { class: `node${fx.on ? '' : ' off'}${mapPick && mapPick.fx === fx.id ? ' picked' : ''}`, 'data-to': fx.id, 'data-from': fx.id, style: `--hue:${mapHue(fx.id, track)}` },
+        svg('rect', { class: 'body', x, y, width: NODE_W, height: NODE_H, rx: 5 }),
         svg('path', { class: 'head', d: `M${x} ${y + 22} V${y + 7} Q${x} ${y} ${x + 7} ${y} H${x + NODE_W - 7} Q${x + NODE_W} ${y} ${x + NODE_W} ${y + 7} V${y + 22} Z` }),
+        svg('path', { class: 'stripe', d: `M${x + 3} ${y + 1.5} H${x + NODE_W - 3}` }),
         name, power,
         svg('path', { class: 'glyph', d: GLYPHS[fx.type] || GLYPHS.gain, transform: `translate(${x + NODE_W / 2 - 24} ${y + 29}) scale(1.6 1.3)` }));
       box.onpointerdown = move(fx.id);
-      const into = svg('circle', { class: 'port', cx: x, cy: y + NODE_H / 2, r: 7, 'data-to': fx.id });
+      const into = svg('circle', { class: 'port', cx: x, cy: y + NODE_H / 2, r: 6.5, 'data-to': fx.id, style: `--hue:${mapHue(fx.id, track)}` });
       into.onpointerdown = pull(null, fx.id);
       const outs = outputsOf(fx.id);
       if (outs && outs.length > 1) {
         const sockets = outs.flatMap((label, k) => {
           const [px, py] = port(fx.id, 'out', k);
-          const socket = svg('circle', { class: 'port from', cx: px, cy: py, r: 6, 'data-from': fx.id, 'data-port': k });
+          const socket = svg('circle', { class: 'port from', cx: px, cy: py, r: 6, 'data-from': fx.id, 'data-port': k, style: `--hue:${mapHue(fx.id, track)}` });
           socket.onpointerdown = pull(fx.id, null, k);
           const tag = svg('text', { class: 'portTag', x: px - 10, y: py + 4, 'text-anchor': 'end' });
           tag.textContent = label;
@@ -331,7 +345,7 @@ function mapDevice(track) {
         });
         return [box, into, ...sockets];
       }
-      const from = svg('circle', { class: 'port from', cx: x + NODE_W, cy: y + NODE_H / 2, r: 7, 'data-from': fx.id });
+      const from = svg('circle', { class: 'port from', cx: x + NODE_W, cy: y + NODE_H / 2, r: 6.5, 'data-from': fx.id, style: `--hue:${mapHue(fx.id, track)}` });
       from.onpointerdown = pull(fx.id);
       return [box, into, from];
     });
