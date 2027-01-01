@@ -11,7 +11,7 @@ const HIT_DEFAULTS = { source: 'self', shift: 0, attack: 1, hold: 20, release: 1
 const PITCH_DEFAULTS = { source: 'self', shift: 0, glide: 0, lowNote: 36, highNote: 84 };
 const VEL_DEFAULTS = { source: 'self', shift: 0, glide: 0, lowNote: 0, highNote: 1 };
 const BANK_DEFAULTS = { source: 'self', node: 0, attack: 3, release: 120, amount: 4, bands: [150, 500, 1600, 5000].map((freq) => ({ type: 'bell', freq, gain: 0, q: 8, slope: 12, on: true })) };
-const PHYS_DEFAULTS = { sim: 0, deep: 0, rate: 1, force: 0.5, stiff: 0.5, damp: 0.2, pos: 0.7, strike: 0.3, extra: 0.5, touch: 0, mute: 0, count: 5, every: 1.5, drive: 1, out: 0, source: 'self' };
+const PHYS_DEFAULTS = { sim: 0, deep: 0, rate: 1, force: 0.5, stiff: 0.5, damp: 0.2, pos: 0.7, strike: 0.3, extra: 0.5, touch: 0, mute: 0, count: 5, every: 1.5, drive: 1, out: 0, restart: 0, source: 'self' };
 const KIND_DEFAULTS = { physics: PHYS_DEFAULTS, resbank: BANK_DEFAULTS, env: ENV_DEFAULTS, hits: HIT_DEFAULTS, pitch: PITCH_DEFAULTS, vel: VEL_DEFAULTS, lfo: { shape: 0, rateHz: 1, beats: 0, phase: 0 },
   seq: { steps: 8, values: [0, 0.58, 0.25, 0.83, 0, 1, 0.42, 0.58, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5], trig: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], beats: 0.25, rateHz: 8, phase: 0, glide: 0 } };
 const KIND_NAMES = { env: 'Envelope follower', hits: 'Transient', pitch: 'Pitch', vel: 'Velocity', lfo: 'LFO', seq: 'Step sequencer', resbank: 'Resonator bank', physics: 'Physics simulation' };
@@ -64,14 +64,19 @@ function listened(holder, m) {
 // A simulation run over the song ahead of time, as a follower's levels are: one value for each
 // ENV_BLOCK samples, its signal's -1..1 taken as 0..1. The track it listens to pushes it, and each
 // hit in it strikes it.
-function physLevels(audio, offset, total, m) {
-  const blocks = Math.ceil(total / DSP.ENV_BLOCK), out = new Float32Array(blocks), sim = PhysSim.create(1), dt = DSP.ENV_BLOCK / state.sr;
-  let held = 0;
+function physLevels(audio, offset, total, m, starts = []) {
+  const blocks = Math.ceil(total / DSP.ENV_BLOCK), out = new Float32Array(blocks), dt = DSP.ENV_BLOCK / state.sr;
+  let sim = PhysSim.create(1), held = 0, next = 0;
   for (let b = 0; b < blocks; b++) {
     let peak = 0;
     if (audio) for (let i = b * DSP.ENV_BLOCK - offset, end = i + DSP.ENV_BLOCK; i < end; i++) if (i >= 0 && i < audio[0].length) peak = Math.max(peak, Math.abs(audio[0][i]));
     const hit = peak > 0.15 && peak > held * 2 ? Math.min(1, peak) : 0;
     held = Math.max(peak, held * Math.exp(-dt / 0.08));
+    // (Set to restart on notes: a fresh simulation as each one starts.)
+    if (next < starts.length && starts[next] < (b + 1) * DSP.ENV_BLOCK) {
+      while (next < starts.length && starts[next] < (b + 1) * DSP.ENV_BLOCK) next++;
+      sim = PhysSim.create(1);
+    }
     sim.step(m, dt, peak, hit);
     out[b] = (sim.out[m.out || 0] + 1) / 2;
   }
@@ -120,9 +125,12 @@ function feedMods() {
         }
         if (m.kind === 'physics') {
           const from = listened(holder, m), audio = from && from.audio;
-          const key = [from && from.id, from && from.offset, total, ...Object.keys(PHYS_DEFAULTS).map((k) => m[k])].join();
+          // The notes of the track it is pushed by, else of its own.
+          const played = m.restart ? (from && from.midi ? from : holder.midi ? holder : null) : null;
+          const starts = played ? DSP.noteSteps(MidiTools.played(played), state.sr, bpm, grid().offset, 'vel').filter((_, i) => !(i % 2)) : [];
+          const key = [from && from.id, from && from.offset, total, starts.join(' '), ...Object.keys(PHYS_DEFAULTS).map((k) => m[k])].join();
           if (m.fed && m.fed.audio === audio && m.fed.key === key && m.levels) continue;
-          m.levels = physLevels(audio, (from && from.offset) || 0, total, m);
+          m.levels = physLevels(audio, (from && from.offset) || 0, total, m, starts);
           m.rev = (m.rev || 0) + 1;
           Object.defineProperty(m, 'fed', { value: { audio, key }, enumerable: false, writable: true, configurable: true });
           continue;
@@ -408,6 +416,7 @@ function modList(fx, info, track, refresh) {
         make('label', {}, 'Simulation ', chosen),
         make('label', {}, 'Space ', pick('deep', [[0, '2D'], [1, '3D']])),
         make('label', {}, 'Sends ', pick('out', S[m.sim].outs.map((o, i) => [i, o]))),
+        make('label', { title: 'Restart: the simulation starts afresh at every note of the track it is pushed by (or of this one)' }, 'On a new note ', pick('restart', [[0, 'Carry on'], [1, 'Restart']])),
         make('label', { title: 'What pushes and strikes it' }, 'Pushed by ', pick('source', [['self', track === state.masterTrack ? 'The first track' : 'This track'], ...other.map((t) => [t.id, t.name])])),
         dial('Rate', 'rate', 0.05, 20, 0.05, (v) => `×${v}`, 'How fast it moves'), dial('Force', 'force', 0, 1, 0.01, (v) => v, 'Wind, gravity or pull'),
         dial('Stiffness', 'stiff', 0, 1, 0.01, (v) => v, ''), dial('Damping', 'damp', 0, 1, 0.01, (v) => v, '0 loses no energy at all; 1 stops it dead'),
@@ -443,6 +452,8 @@ function modList(fx, info, track, refresh) {
         dial('Attack', 'attack', 0.5, 500, 0.5, (v) => `${v} ms`, 'How fast it rises with the sound'), dial('Release', 'release', 5, 3000, 5, (v) => `${v} ms`, 'How slowly it falls back'),
         dial('Quiet', 'floorDb', -90, -10, 1, (v) => `${v} dB`, 'At or below this level the follower is at its bottom'), dial('Loud', 'ceilDb', -30, 0, 1, (v) => `${v} dB`, 'At or above this level it is at its top'));
     }
+    m.amp = m.amp ?? 1;
+    row.append(dial('Amplitude', 'amp', 0, 4, 0.01, (v) => `×${v}`, 'Multiplies what this modulator sends'));
     panel.append(row);
   }
   return panel;

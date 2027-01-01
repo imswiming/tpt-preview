@@ -59,6 +59,49 @@ const PatchUI = (() => {
   }
 
   const pan = { x: 0, y: 0 };
+  // The modules boxed together (Shift and drag over empty space): moved, muted and removed as one.
+  const many = new Set();
+  const markMany = () => { for (const el of world.querySelectorAll('.patchModule')) el.classList.toggle('many', many.has(el.dataset.id)); };
+  function boxSelect(down) {
+    const from = [down.clientX, down.clientY], box = make('div', { id: 'patchBox' });
+    const at = (x, y) => { const w = world.getBoundingClientRect(); return [x - w.left, y - w.top]; };
+    world.append(box);
+    select(null);
+    active = null;
+    marked();
+    many.clear();
+    markMany();
+    const move = (ev) => {
+      const [x0, y0] = at(...from), [x1, y1] = at(ev.clientX, ev.clientY);
+      Object.assign(box.style, { left: `${Math.min(x0, x1)}px`, top: `${Math.min(y0, y1)}px`, width: `${Math.abs(x1 - x0)}px`, height: `${Math.abs(y1 - y0)}px` });
+      many.clear();
+      for (const el of world.querySelectorAll('.patchModule[data-id]')) {
+        if (el.offsetLeft < Math.max(x0, x1) && el.offsetLeft + el.offsetWidth > Math.min(x0, x1) && el.offsetTop < Math.max(y0, y1) && el.offsetTop + el.offsetHeight > Math.min(y0, y1)) many.add(el.dataset.id);
+      }
+      markMany();
+    };
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); box.remove(); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  }
+  function removeMany() {
+    const patch = open.patch(), gone = new Set(many);
+    // (A synth keeps one MIDI input.)
+    const keys = patch.modules.filter((m) => m.type === 'midi');
+    if (open.kind === 'synth' && keys.every((m) => gone.has(m.id))) gone.delete(keys[0]?.id);
+    many.clear();
+    edit((p) => {
+      p.modules = p.modules.filter((x) => !gone.has(x.id));
+      p.cables = p.cables.filter((c) => !gone.has(c.from[0]) && !gone.has(c.to[0]));
+      if (p.assign) p.assign = p.assign.filter((a) => !gone.has(a.from) && !gone.has(a.to[0]));
+    }, true);
+  }
+  function muteMany() {
+    const can = (m) => many.has(m.id) && MODULES[m.type] && !MODULES[m.type].quiet && MODULES[m.type].outputs.length;
+    // (Any still on: mute them all. All muted: switch them all back on.)
+    const on = open.patch().modules.some((m) => can(m) && !m.off);
+    edit((p) => { for (const m of p.modules) if (can(m)) { if (on) m.off = true; else delete m.off; } }, true);
+  }
   function panTo(x, y) {
     Object.assign(pan, { x, y });
     world.style.transform = `translate(${x}px, ${y}px)`;
@@ -81,13 +124,18 @@ const PatchUI = (() => {
       const knob = e.target.closest('[data-knob]');
       if (knob) { const [id, key] = knob.dataset.knob.split(':'); lastKnob = { id, key }; }
       if (e.target.closest('.copies, .assignDots')) return; // (a dot is for dragging: selecting then would shift the canvas under it)
-      if (hit ? hit !== active : empty(e) && active) { active = hit || null; marked(); }
+      // (Taking hold of a module by its name lets go of any cable, so Delete and M are about the module.)
+      if (chosenCable && e.target.closest('.patchModule > .name')) select(null);
+      // (Pressing a module outside the box lets the boxed ones go.)
+      if (hit && !many.has(hit) && many.size) { many.clear(); markMany(); }
+      if (hit ? hit !== active : empty(e) && active && !e.shiftKey) { active = hit || null; marked(); }
     }, true);
     view.addEventListener('pointerdown', (e) => {
       if (!empty(e) || e.button > 1) return;
       e.preventDefault();
       picked = null;
       marks();
+      if (e.shiftKey && !e.button) { boxSelect(e); return; }
       const began = [e.clientX, e.clientY];
       const x = pan.x - e.clientX, y = pan.y - e.clientY;
       const move = (ev) => panTo(ev.clientX + x, ev.clientY + y);
@@ -95,7 +143,7 @@ const PatchUI = (() => {
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
         // A click on empty space (not a drag of it) lets the cable go.
-        if (Math.hypot(ev.clientX - began[0], ev.clientY - began[1]) < 4) select(null);
+        if (Math.hypot(ev.clientX - began[0], ev.clientY - began[1]) < 4) { select(null); many.clear(); markMany(); }
       };
       window.addEventListener('pointermove', move);
       window.addEventListener('pointerup', up);
@@ -136,6 +184,19 @@ const PatchUI = (() => {
         e.preventDefault();
         e.stopImmediatePropagation();
         if (e.key === 'Escape') select(null); else removeChosen();
+        return;
+      }
+      if (many.size && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && ['delete', 'backspace', 'm', 'escape'].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const key = e.key.toLowerCase();
+        if (key === 'escape') { many.clear(); markMany(); } else if (key === 'm') { if (!e.repeat) muteMany(); } else removeMany();
+        return;
+      }
+      if (active && !typing && e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        muteModule(active);
         return;
       }
       if (active && !typing && (e.key === 'Delete' || e.key === 'Backspace')) {
@@ -195,7 +256,7 @@ const PatchUI = (() => {
       make('button', { textContent: 'Paste JSON', title: 'Replaces this patch with one on the clipboard (Ctrl+Z puts it back)', onclick: pasteJson }));
     parts.push(make('button', { textContent: source ? 'Stop' : 'Play', onclick: () => { if (source) stop(); else play(); strip(); } }),
       make('button', { textContent: 'Close', onclick: () => { panel.hidden = true; showChain(); } }),
-      make('small', { textContent: 'Drag from one port to another (or click both) to wire them; drop a cable on a knob to have it turn that knob. Right-click empty space or a cable to add a module there. Click a cable to see its signal on a scope; Delete then removes it, M or a double-click mutes it. Several cables into one input add up.' }));
+      make('small', { textContent: 'Drag from one port to another (or click both) to wire them; drop a cable on a knob to have it turn that knob. Right-click empty space or a cable to add a module there. Click a cable to see its signal on a scope; Delete then removes it, M or a double-click mutes it. Shift and drag empty space to box several modules. Several cables into one input add up.' }));
     bar.replaceChildren(...parts);
   }
 
@@ -425,6 +486,26 @@ const PatchUI = (() => {
     if (copying && (type === 'out' || type === 'midi')) return;
     const splices = MODULES[type].inputs.length > 0 && MODULES[type].outputs.length > 0;
     let dragged = null, onto = null;
+    // Boxed modules are carried together.
+    if (!copying && many.has(id) && many.size > 1) {
+      const held = [...world.querySelectorAll('.patchModule[data-id]')].filter((el) => many.has(el.dataset.id)).map((el) => ({ el, x: el.offsetLeft, y: el.offsetTop }));
+      const move = (ev) => {
+        for (const h of held) { h.el.style.left = `${h.x + ev.clientX - began[0]}px`; h.el.style.top = `${h.y + ev.clientY - began[1]}px`; }
+        wires();
+      };
+      const up = () => {
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', up);
+        for (const h of held) {
+          const now = open.patch().modules.find((z) => z.id === h.el.dataset.id);
+          if (now) Object.assign(now, { x: h.el.offsetLeft, y: h.el.offsetTop });
+        }
+        wires();
+      };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
+      return;
+    }
     const under = (ev) => splices && document.elementsFromPoint(ev.clientX, ev.clientY).find((el) => el.classList.contains('grip') && (copying || (el.cable.from[0] !== id && el.cable.to[0] !== id)));
     const move = (ev) => {
       if (!dragged) {
@@ -931,7 +1012,10 @@ const PatchUI = (() => {
     if (!cells.length && !pads.length && !banks.length && !sims.length) return;
     let values = null;
     const probes = [...cells.map((cell) => cell.dataset.knob.split(':')), ...pads.flatMap((m) => MODULES[m.type].outputs.map((o, n) => [m.id, n])), ...banks.flatMap((m) => MODULES.resbank.outputs.map((o, n) => [m.id, n])), ...sims.map((m) => [m.id, '__sim'])];
-    try { values = PatchScope.now(open, probes); } catch (e) { console.error(e); return; }
+    // What comes into each resonator bank is listened to as well, for the spectrum behind its graph.
+    const taps = banks.map((m) => open.patch().cables.filter((c) => !c.mute && c.to[0] === m.id && c.to[1] === 0).map((c) => probes.push(c.from) - 1));
+    try { values = PatchScope.now(open, probes, taps); } catch (e) { console.error(e); return; }
+    banks.forEach((m, g) => incoming.set(m.id, values && taps[g].length ? PatchScope.heard(g) : null));
     let from = cells.length;
     for (const m of pads) { const to = from + MODULES[m.type].outputs.length; bounce(m, values && values.slice(from, to)); from = to; }
     for (const m of banks) {
@@ -1498,6 +1582,11 @@ const PatchUI = (() => {
     }, true);
     status(`${MODULES[m.type].name} randomised (Ctrl+Z puts it back).`);
   }
+  // A muted module passes what comes into it straight on, as a cable would.
+  function muteModule(id) {
+    edit((p) => { const q = p.modules.find((x) => x.id === id); if (!q) return; if (q.off) delete q.off; else q.off = true; }, true);
+  }
+
   function removeModule(id) {
     const m = open.patch().modules.find((x) => x.id === id);
     if (!m || (m.type === 'midi' && open.kind === 'synth' && open.patch().modules.filter((x) => x.type === 'midi').length === 1)) return;
@@ -1866,8 +1955,13 @@ const PatchUI = (() => {
   const bankPick = new Map(); // module id -> the chosen node
   const nodeShown = (m, c) => c.node === (bankPick.get(m.id) || 0) || cabled(open.patch(), m.id, c.key) || !!assignOf(open.patch(), m.id, c.key);
   // A resonator bank is the same graph the effects' modulator has.
+  const incoming = new Map(); // bank id -> the latest of what comes into it
   function bankEditor(m) {
     const el = ResBankUI.editor({
+      sound: (w) => {
+        const wave = incoming.get(m.id);
+        return wave ? columnsOf(DSP.analyse([wave], state.sr || 48000, wave.length / 2, wave.length), w) : null;
+      },
       get: () => settings(m.id).bands || Modular.BANK_START,
       most: Modular.BANK_MOST,
       picked: (n) => { if ((bankPick.get(m.id) || 0) !== n) { bankPick.set(m.id, n); show(); } },
@@ -1907,13 +2001,17 @@ const PatchUI = (() => {
       const eye = make('button', { className: m.hideCables ? 'eye off' : 'eye', textContent: m.hideCables ? '○' : '●', hidden: !sends,
         title: m.hideCables ? 'Show the cables from this module' : 'Hide the cables from this module (they still work)',
         onclick: () => edit((p) => { const q = p.modules.find((x) => x.id === m.id); if (q.hideCables) delete q.hideCables; else q.hideCables = true; }, true) });
-      const name = make('div', { className: 'name' }, def.name, eye, remove);
+      const bypass = make('button', { className: m.off ? 'bypass on' : 'bypass', textContent: 'M', hidden: def.quiet || !def.outputs.length,
+        title: m.off ? 'Switch this module back on (M)' : 'Mute this module: the signal passes straight through, as if it were a cable (M)',
+        onclick: (e) => { e.stopPropagation(); muteModule(m.id); } });
+      const name = make('div', { className: 'name' }, def.name, bypass, eye, remove);
       const box = make('div', { className: 'patchModule' }, name,
         make('div', { className: 'ports' },
           make('div', {}, ...(sidesIn(m.type) ? [port(m.id, false, 'lr', 'stereo')] : []), ...def.inputs.map(([, label], i) => port(m.id, false, i, label))),
           make('div', {}, ...(sidesOut(m.type) ? [port(m.id, true, 'lr', 'stereo')] : []), ...(def.quiet ? [] : def.outputs.slice(0, m.type === 'resbank' ? 1 + (m.params.bands || Modular.BANK_START).length : undefined).map((label, i) => port(m.id, true, i, label))))),
         make('div', { className: 'params' }, ...def.params.filter((c) => !(STEPPED.includes(m.type) && /^[st]\d+$/.test(c.key)) && (c.node === undefined || nodeShown(m, c))).map((c) => control(m, c))));
       box.dataset.id = m.id;
+      if (m.off) box.classList.add('bypassed');
       if (PICTURED.includes(m.type)) {
         const seen = picture(m);
         box.querySelector('.params').before(seen);
@@ -1972,6 +2070,7 @@ const PatchUI = (() => {
       return box;
     });
     world.replaceChildren(cables, ...boxes);
+    markMany();
     wires();
     requestAnimationFrame(() => { wires(); rings(); if (!dotting) dots(); }); // again once the knobs are in, which moves the sockets
     rangeBar();
@@ -1982,6 +2081,7 @@ const PatchUI = (() => {
     if (open.kind === 'synth') open.set(Modular.keyed(open.patch()));
     panTo(0, 0);
     picked = null;
+    many.clear();
     chosenCable = null;
     PatchScope.clear();
     panel.hidden = false;

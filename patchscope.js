@@ -339,7 +339,18 @@ const PatchScope = (() => {
   // Where each of `probes` ([module id, knob key]) is in the note (or song) now sounding, or null
   // while nothing sounds: the dots on the knobs that are being moved.
   let dial = null;
-  function now(open, probes) {
+  // (`taps`: groups of places in `probes`; the sum of each group is kept, its latest samples being
+  // there for the asking afterwards, to draw a spectrum from.)
+  const HEARD = 4096;
+  const heard = (g) => {
+    const ring = dial?.rings?.[g];
+    if (!ring) return null;
+    const out = new Float32Array(HEARD), from = dial.done % HEARD;
+    out.set(ring.subarray(from));
+    out.set(ring.subarray(0, from), HEARD - from);
+    return out;
+  };
+  function now(open, probes, taps = []) {
     const sr = state.sr || 48000, effect = open.kind === 'effect';
     const time = effect ? (source ? position() / sr : null) : noteTime(open.track());
     if (time === null || !probes.length) { dial = null; return null; }
@@ -360,9 +371,17 @@ const PatchScope = (() => {
     }
     if (dial.patch !== patch) { dial.patch = patch; dial.run = Modular.compile(patch, dial.env, dial.states, probes); }
     // (No more than a moment's work a frame: after a long gap it catches up over the next ones.)
-    for (const end = Math.max(1, Math.min(goal, dial.done + 100000)); dial.done < end; dial.done++) dial.run();
+    dial.rings = dial.rings || [];
+    for (const end = Math.max(1, Math.min(goal, dial.done + 100000)); dial.done < end; dial.done++) {
+      dial.run();
+      for (let g = 0; g < taps.length; g++) {
+        let v = 0;
+        for (const i of taps[g]) v += dial.run.probe(i) || 0;
+        (dial.rings[g] || (dial.rings[g] = new Float32Array(HEARD)))[dial.done % HEARD] = v;
+      }
+    }
     return probes.map((_, i) => dial.run.probe(i));
   }
 
-  return { sync, clear, now };
+  return { sync, clear, now, heard };
 })();

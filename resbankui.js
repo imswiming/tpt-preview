@@ -36,12 +36,17 @@ const ResBankUI = (() => {
       g.fillRect(0, 0, w, h);
       const heard = sound && sound(w);
       if (heard) {
-        g.fillStyle = 'rgba(152, 160, 171, .18)';
+        g.fillStyle = 'rgba(122, 180, 235, .28)';
         g.beginPath();
         g.moveTo(0, h);
         heard.forEach((db, x) => g.lineTo(x, Math.min(h, ((6 - db) / 96) * h)));
         g.lineTo(w, h);
         g.fill();
+        g.strokeStyle = 'rgba(150, 200, 245, .7)';
+        g.lineWidth = 1;
+        g.beginPath();
+        heard.forEach((db, x) => g.lineTo(x, Math.min(h, ((6 - db) / 96) * h)));
+        g.stroke();
       }
       g.fillStyle = '#2a303a';
       for (const f of [100, 1000, 10000]) g.fillRect(X(f), 0, 1, h);

@@ -3034,6 +3034,11 @@
         continue;
       }
       let u = windowed(m.from, modSignal(m, at, sr));
+      // The modulator's amplitude: its signal times a gain (an LFO about its middle, so it swings wider).
+      if (m.amp !== undefined && m.amp !== 1) {
+        const middle = m.kind === undefined || m.kind === 'lfo' ? 0.5 : 0;
+        u = Math.max(0, Math.min(1, middle + (u - middle) * m.amp));
+      }
       if (m.invert) u = 1 - u;
       let x = m.log && m.min > 0 && m.max > 0 ? m.min * (m.max / m.min) ** u : m.min + u * (m.max - m.min); // frequencies move by ratio
       if (m.step && m.kind !== 'hits' && m.kind !== 'pitch' && m.kind !== 'vel') x = Math.round(x / m.step) * m.step; // (a fast move in steps would buzz)

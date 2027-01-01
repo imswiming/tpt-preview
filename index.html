@@ -236,6 +236,8 @@
   #patchWorld > * { cursor: auto; }
   #patchCables { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 2; }
   .patchModule.active { outline: 2px solid #fff8; z-index: 5; }
+  .patchModule.many { outline: 2px solid #6aa8ff; z-index: 5; }
+  #patchBox { position: absolute; z-index: 20; border: 1px dashed #6aa8ff; background: #6aa8ff22; pointer-events: none; }
   .patchModule > .copies { position: absolute; left: 0; bottom: 100%; margin-bottom: 4px; display: flex; gap: 3px; white-space: nowrap; }
   .patchModule > .copies button { font-size: 11px; padding: 2px 7px; }
   .patchModule > .copies button:disabled { opacity: .4; }
@@ -283,6 +285,11 @@
   .patchModule { position: absolute; width: 184px; background: #2a2e36; border: 1px solid #0b0d10; border-top: 3px solid var(--hue); border-radius: 5px; font-size: 11px; z-index: 1; box-shadow: 0 3px 10px #0007; }
   .patchModule .name { display: flex; justify-content: space-between; padding: 2px 6px; font-weight: 600; color: var(--hue); cursor: move; user-select: none; touch-action: none; }
   .patchModule .name button { padding: 0 5px; font-size: 10px; }
+  .patchModule .name button.bypass { margin-left: auto; }
+  .patchModule .name button.bypass + button.eye { margin-left: 2px; }
+  .patchModule .name button.bypass.on { background: #ff7a7a; color: #1b1e24; }
+  .patchModule.bypassed > :not(.name):not(.ports) { opacity: .35; }
+  .patchModule.bypassed .name { color: var(--muted, #8b95a3); text-decoration: line-through; }
   .patchModule .ports { display: flex; justify-content: space-between; padding: 2px 0; }
   .patchModule .ports div { display: flex; flex-direction: column; gap: 3px; }
   .patchModule .port { display: flex; align-items: center; gap: 4px; cursor: crosshair; user-select: none; touch-action: none; }

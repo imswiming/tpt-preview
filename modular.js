@@ -510,6 +510,13 @@
 
   // Each module: inputs [key, label, what it takes when nothing is plugged in], outputs (names), params,
   // and make(), which returns the function worked once a sample: (in, out) with in(i) reading input i.
+  // A module that steps on a clock or trigger keeps its own when nothing is cabled there, so it is
+  // heard as soon as its output is: `per` steps a beat, in time with the song.
+  function ownClock(x, s, i, input, per = 2) {
+    if (x.wired(input)) return i(input);
+    s.own = (s.own === undefined ? 0 : s.own + (x.bpm * per) / (60 * x.sr));
+    return s.own % 1 < 0.5 ? 1 : 0;
+  }
   const MODULES = {
     // ------------------------------------------------------------ in and out
     // Where the keys come into the patch. With one of these in it, the other modules no longer take
@@ -734,7 +741,7 @@
       make(x, s) {
         s.n = s.n === undefined ? -1 : s.n;
         return (i, out) => {
-          const clock = i(0), reset = i(1);
+          const clock = ownClock(x, s, i, 0, 4), reset = i(1);
           if (reset > 0.5 && !(s.r > 0.5)) s.n = -1;
           s.r = reset;
           if (clock > 0.5 && !(s.was > 0.5)) s.n = (s.n + 1) % Math.round(x.p.steps);
@@ -747,7 +754,7 @@
       make(x, s) {
         s.n = s.n === undefined ? -1 : s.n;
         return (i, out) => {
-          const clock = i(0), steps = Math.round(x.p.steps), hits = Math.min(steps, Math.round(x.p.hits));
+          const clock = ownClock(x, s, i, 0, 4), steps = Math.round(x.p.steps), hits = Math.min(steps, Math.round(x.p.hits));
           if (clock > 0.5 && !(s.was > 0.5)) s.n++;
           s.was = clock;
           const at = (((s.n + Math.round(x.p.turn)) % steps) + steps) % steps;
@@ -759,7 +766,7 @@
       make(x, s) {
         s.n = s.n || 0;
         return (i, out) => {
-          const t = i(0);
+          const t = ownClock(x, s, i, 0);
           if (t > 0.5 && !(s.was > 0.5)) s.yes = (hash(x.seed + 11, s.n++) + 1) / 2 < x.p.chance + i(1) * x.p.amount;
           s.was = t;
           out[0] = s.yes && t > 0.5 ? 1 : 0;
@@ -771,7 +778,7 @@
       make(x, s) {
         s.n = s.n === undefined ? -1 : s.n;
         return (i, out) => {
-          const clock = i(0), tones = CHORDS[x.p.chord][1], many = tones.length * Math.round(x.p.octaves);
+          const clock = ownClock(x, s, i, 0), tones = CHORDS[x.p.chord][1], many = tones.length * Math.round(x.p.octaves);
           if (clock > 0.5 && !(s.was > 0.5)) {
             s.n++;
             const o = x.p.order, round = Math.max(1, 2 * many - 2);
@@ -846,7 +853,7 @@
       make(x, s) {
         s.n = s.n || 0; s.v = s.v || 0;
         return (i, out) => {
-          const t = i(1);
+          const t = ownClock(x, s, i, 1);
           if (t > 0.5 && !(s.was > 0.5)) s.v = x.wired(0) ? i(0) : hash(x.seed + 7, s.n++);
           s.was = t;
           out[0] = s.v;
@@ -887,7 +894,7 @@
       make(x, s) {
         s.n = s.n === undefined ? -1 : s.n;
         return (i, out) => {
-          const clock = i(0), reset = i(1);
+          const clock = ownClock(x, s, i, 0), reset = i(1);
           if (reset > 0.5 && !(s.r > 0.5)) s.n = -1;
           s.r = reset;
           if (clock > 0.5 && !(s.was > 0.5)) s.n = (s.n + 1) % Math.round(x.p.steps);
@@ -901,7 +908,7 @@
       make(x, s) {
         s.n = s.n === undefined ? -1 : s.n;
         return (i, out) => {
-          const clock = i(0), reset = i(1);
+          const clock = ownClock(x, s, i, 0, 4), reset = i(1);
           if (reset > 0.5 && !(s.r > 0.5)) s.n = -1;
           s.r = reset;
           if (clock > 0.5 && !(s.was > 0.5)) s.n = (s.n + 1) % Math.round(x.p.steps);
@@ -1705,11 +1712,54 @@
     }
     return { ...patch, modules, cables };
   }
+  // A muted module is a piece of cable: what comes into it goes straight on. The input its `output`
+  // passes on, if any: left to left and right to right, else its signal input. (A sound source, or a
+  // module with nothing coming in, is silent.)
+  function passes(def, output) {
+    if (def.quiet) return -1;
+    const ins = def.inputs.map(([key]) => key), name = def.outputs[output];
+    // (The resonator bank's node outputs are measurements, not the signal going through.)
+    if (def === MODULES.resbank && output > 0) return -1;
+    if (ins.includes('left')) return ins.indexOf(name === 'right' ? 'right' : 'left');
+    for (const key of ['in', 'a', 'phase']) if (ins.includes(key)) return ins.indexOf(key);
+    return -1;
+  }
+  // The patch with its muted modules taken out and their cables joined up.
+  function bypassed(patch) {
+    const off = new Map(patch.modules.filter((m) => m.off && MODULES[m.type]).map((m) => [m.id, m]));
+    // What is on a muted module's output: the cables that feed it through (or none).
+    const behind = (id, output, seen) => {
+      const m = off.get(id), def = MODULES[m.type], side = output === 'lr' ? 0 : output, input = passes(def, side);
+      if (input < 0 || seen.has(`${id}:${side}`)) return [];
+      seen.add(`${id}:${side}`);
+      // (A stereo cable into the module carries both sides: 'lr'.)
+      const feeding = patch.cables.filter((c) => c.to[0] === id && (c.to[1] === input || (c.to[1] === 'lr' && input < 2)));
+      const found = feeding.flatMap((c) => {
+        const from = c.to[1] === 'lr' && c.from[1] === 'lr' ? [c.from[0], input] : c.from;
+        const through = off.has(from[0]) ? behind(from[0], from[1], seen) : [{ from, as: c.as }];
+        return through;
+      });
+      seen.delete(`${id}:${side}`);
+      return found;
+    };
+    const cables = patch.cables.flatMap((c) => {
+      if (off.has(c.to[0])) return [];
+      if (!off.has(c.from[0])) return [c];
+      const outs = c.from[1] === 'lr' ? [0, 1] : [c.from[1]];
+      return outs.flatMap((output, side) => behind(c.from[0], output, new Set()).map((f) => ({
+        ...c, from: f.from, as: c.as || f.as, to: c.from[1] === 'lr' && c.to[1] === 'lr' ? [c.to[0], side] : c.to,
+      })));
+    });
+    return { ...patch, modules: patch.modules.filter((m) => !off.has(m.id)), cables };
+  }
   // (`probe`, [module id, output] or a list of them: the run has probe(n) giving what is on that
   // output, for a scope. With a knob's key for the output, it is where the knob is just then.)
   function compile(patch, env, states, probe) {
     // (A muted cable is there to be seen and switched back on, and carries nothing.)
     if (patch?.cables?.some((c) => c.mute)) patch = { ...patch, cables: patch.cables.filter((c) => !c.mute) };
+    // (A muted MIDI input still keeps the oscillators from playing themselves.)
+    const hasMidi = !!patch?.modules?.some((m) => m.type === 'midi');
+    if (patch?.modules?.some((m) => m.off)) patch = bypassed(patch);
     // Knobs put on a macro knob or XY pad stand where it has them.
     // (Those on a pad with its physics running move as it does, sample by sample.)
     const bouncing = physical(patch), riding = (patch?.assign || []).filter((a) => bouncing.has(a.from));
@@ -1745,7 +1795,7 @@
     const visit = (n) => { if (seen.has(n)) return; seen.add(n); feeds[n].forEach(visit); order.push(n); };
     nodes.forEach((node, n) => visit(n));
     let left = 0, right = 0;
-    const keyed = nodes.some((node) => node.type === 'midi');
+    const keyed = hasMidi;
     const settings = []; // each module's knobs as they are now, for the probes
     const steps = order.map((n) => {
       const m = nodes[n], def = m.def, wires = into[n];
@@ -2518,12 +2568,24 @@
       return [list('sim', 'Simulation', S.SIMS.map((s) => s.name)), list('deep', 'Space', ['2D', '3D']), k('rate', 'Rate', 0.05, 200, D.rate, undefined, true),
         k('force', 'Force', 0, 1, D.force), k('stiff', 'Stiffness', 0, 1, D.stiff), k('damp', 'Damping', 0, 1, D.damp), k('pos', 'Sensor', 0, 1, D.pos), k('strike', 'Strike', 0, 1, D.strike),
         k('extra', 'Extra', 0, 1, D.extra), k('touch', 'Touch', 0, 1, D.touch), k('mute', 'Mute', 0, 1, D.mute), k('count', 'Count', 1, 8, D.count, (v) => `${Math.round(v)}`),
-        k('every', 'Strike every', 0, 8, D.every, (v) => (v ? `${v.toFixed(2)} s` : 'only when told')), k('drive', 'Push amount', 0, 4, D.drive)];
+        k('every', 'Strike every', 0, 8, D.every, (v) => (v ? `${v.toFixed(2)} s` : 'only when told')), k('drive', 'Push amount', 0, 4, D.drive),
+        list('note', 'On a new note', ['Restart', 'Carry on'])];
     })(),
     make: (x, state) => {
-      const sim = state.sim || (state.sim = phys().create(x.seed || 1)), from = new Float64Array(4), to = new Float64Array(4);
-      let n = 0, drive = 0, hit = 0;
+      const from = new Float64Array(4), to = new Float64Array(4);
+      let n = 0, drive = 0, hit = 0, sim = state.sim;
+      // Each note has its own copy of the patch, so a simulation starts again with it. To carry on
+      // instead, it is first run up to where the note is in the song (the last minute of it at
+      // most), so that every note joins the one motion.
+      const begin = () => {
+        const carry = x.p.note === 1;
+        sim = state.sim = phys().create(carry ? 1 : x.seed || 1);
+        if (!carry) return;
+        const dt = (4 * PAD_BLOCK) / x.sr;
+        for (let t = Math.min(60, x.time()); t >= dt; t -= dt) sim.step(x.p, dt, 0, 0);
+      };
       return (i, out) => {
+        if (!sim) begin();
         x.p.__sim = sim; // (for the picture of it on screen)
         const p = x.p, kind = Math.round(p.sim);
         const push = i(0), struck = i(1);
@@ -2677,6 +2739,27 @@
   MODULES.pitchunit = { name: 'Pitch unit', group: 'Data', hidden: true, inputs: [['in', 'pitch']], outputs: ['out'], params: [],
     make: (x) => (i, out) => { out[0] = UNITS[x.p.as](i(0)); } };
 
+  // Every module that makes a signal to modulate with has an Amplitude knob: what it sends, times
+  // that. (The resonator bank's own sound, its first output, is left as it is.)
+  const AMPED = ['lfo', 'random', 'seq', 'pitchseq', 'adsr', 'ad', 'shape', 'slope', 'follower', 'constant', 'macro', 'xypad', 'cube', 'physics', 'resbank', 'transient', 'pitch', 'track',
+    'clock', 'triggers', 'euclid', 'chance', 'arp', 'noise', 'phasor'];
+  for (const type of AMPED) {
+    const def = MODULES[type];
+    if (!def || def.params.some((c) => c.key === 'amp')) continue;
+    // (A gate beside a value stays a gate. The detector's "sound" is audio, not a control.)
+    const gates = def.outputs.map((name) => /gate|trig|^end$/.test(name));
+    const skip = gates.map((g, i) => (g && !gates.every(Boolean)) || (type === 'resbank' && i === 0) || (type === 'pitch' && def.outputs[i] === 'sound'));
+    const make = def.make;
+    def.params.push(k('amp', 'Amplitude', 0, 4, 1, show('×', 2)));
+    def.make = (x, s) => {
+      const tick = make(x, s), raw = new Float64Array(def.outputs.length);
+      return (read, out) => {
+        tick(read, raw);
+        const gain = x.p.amp ?? 1;
+        for (let i = 0; i < raw.length; i++) out[i] = skip[i] ? raw[i] : raw[i] * gain;
+      };
+    };
+  }
   const api = { blend, bankSections, BANK_START, BANK_MOST, padWorld, padStep, radius, reachOf, placed, PAD_DOTS, slicesOf, feedbackProbe, assigned, inputSpan, reach, upward, wavetableFrom, wavetableView, WARPS, SPREADS, TABLE_NAMES, rangeOf, travelOf, valueAt, filterStream, filterResponse, BARE, keyed, wireKeys, stepAt, preview, sampleOf, withMidi, DEPTH, turned, knobOf, EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, TIMES, loopNotes, ringing, defaults, compile, voice, stream, stereo, tail };
   api.source = String(modularModule); // for the audio thread and the workers
   if (typeof module !== 'undefined') module.exports = api;
