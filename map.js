@@ -180,6 +180,8 @@ function mapDevice(track) {
       const slider = (label, min, max, step, value, show, set) => {
         const input = make('input', { type: 'range', min, max, step });
         input.value = value;
+        // (As a new cable has them.)
+        input.knobDefault = { 'Feeds back': REPEATS.indexOf(2), Level: -6, Delay: 0, 'Cable level': 0 }[label];
         const output = make('output', { textContent: show(value) });
         input.oninput = () => { set(Number(input.value)); output.textContent = show(Number(input.value)); drawBoard(); audioChanged(); };
         return make('label', {}, label, input, output);

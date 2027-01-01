@@ -175,6 +175,7 @@ const DrumUI = (() => {
   function slider(owner, c, track, repaint, onSettled, spot) {
     const input = make('input', { type: 'range', min: c[7] ? Math.log(c[2]) : c[2], max: c[7] ? Math.log(c[3]) : c[3], step: c[7] ? 0.001 : c[4], value: c[7] ? Math.log(Math.max(c[2], owner[c[0]])) : owner[c[0]] });
     const out = make('output', { textContent: fmt(owner[c[0]], c) });
+    input.knobDefault = c[7] ? Math.log(Math.max(c[2], c[5])) : c[5];
     const value = () => (c[7] ? Math.round(Math.exp(Number(input.value)) * 100) / 100 : Number(input.value));
     input.oninput = () => { owner[c[0]] = value(); out.textContent = fmt(owner[c[0]], c); moved(track); repaint(); };
     input.onchange = () => { settled(track); };

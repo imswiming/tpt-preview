@@ -39,7 +39,11 @@
     dial.className = 'knob';
     dial.tabIndex = 0;
     dial.setAttribute('role', 'slider');
-    dial.title = input.title || `Drag up or down (Shift for fine). Wheel.${slider ? '' : ' Double-click to type.'}`;
+    // Where double-click puts it back to: what its maker says (`knobDefault`, in the input's own
+    // numbers), else what the page's markup started it at.
+    const home = () => input.knobDefault ?? input.getAttribute('value') ?? undefined;
+    const typing = slider ? '' : home() === undefined ? ' Double-click to type.' : ' Shift+double-click to type.';
+    dial.title = input.title || `Drag up or down (Shift for fine). Wheel.${home() === undefined ? '' : ' Double-click to reset.'}${typing}`;
     dial.innerHTML = `<svg viewBox="0 0 28 28"><path class="rail" d="${arc(-SWEEP, SWEEP)}"/><path class="turned"/><line/></svg><b></b>`;
     const [, turned] = dial.querySelectorAll('path'), line = dial.querySelector('line'), shown = dial.querySelector('b');
     input.before(dial);
@@ -144,11 +148,24 @@
       e.preventDefault();
       nudge(way * (e.shiftKey ? 0.002 : 0.02));
     });
+    // Exactly the default, not the nearest step to it (a frequency's steps are by ratio).
+    const reset = (to) => {
+      const step = input.getAttribute('step');
+      input.step = 'any';
+      input.value = String(to);
+      tell('input');
+      tell('change');
+      if (step === null) input.removeAttribute('step'); else input.setAttribute('step', step);
+      show();
+    };
     // A click on the knob must not be passed on to the hidden box by its label.
     dial.addEventListener('click', (e) => e.preventDefault());
     dial.addEventListener('dblclick', (e) => {
       e.preventDefault();
       if (input.disabled) return;
+      // (A knob with a reset of its own keeps it; Shift types a number rather than resetting.)
+      if (slider && input.ondblclick) return input.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      if (home() !== undefined && !(e.shiftKey && !slider)) return reset(home());
       if (slider) return input.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
       input.classList.add('typing');
       dial.hidden = true;

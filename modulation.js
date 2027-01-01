@@ -324,6 +324,7 @@ function modList(fx, info, track, refresh) {
     const dial = (label, key, min, max, stepBy, show, title) => {
       const input = make('input', { type: 'range', min, max, step: stepBy, value: m[key] ?? min });
       const out = make('output', { textContent: show(Number(input.value)) });
+      input.knobDefault = { amp: 1, ...KIND_DEFAULTS[m.kind || 'lfo'] }[key];
       input.oninput = () => { m[key] = Number(input.value); out.textContent = show(m[key]); audioChanged(); };
       return make('label', { title }, label, input, out);
     };

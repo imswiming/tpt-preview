@@ -96,7 +96,8 @@ function macroTargetRows(m, card) {
     };
     const rangeOf = () => { const f = macroFind(t); return f ? macroRange(t, f) : [0, 1, 0.01]; };
     const lo = make('input', { type: 'number', title: 'Value when the control is at its lowest', value: t.min }), hi = make('input', { type: 'number', title: 'Value when the control is at its highest', value: t.max });
-    const reset = () => { const [a, b] = rangeOf(); t.min = a; t.max = b; lo.value = a; hi.value = b; lo.step = hi.step = rangeOf()[2]; };
+    [lo.knobDefault, hi.knobDefault] = rangeOf();
+    const reset = () => { const [a, b] = rangeOf(); lo.knobDefault = a; hi.knobDefault = b; t.min = a; t.max = b; lo.value = a; hi.value = b; lo.step = hi.step = rangeOf()[2]; };
     fillNodes(); fillKeys();
     trackSel.onchange = () => { t.track = trackSel.value; t.node = 'gain'; t.key = 'gain'; fillNodes(); fillKeys(); reset(); macroPush(m); };
     nodeSel.onchange = () => {
@@ -146,6 +147,7 @@ function macroCard(m) {
   let control;
   if (m.kind === 'knob') {
     control = make('input', { type: 'range', min: 0, max: 1, step: 0.005, value: m.x, className: 'macroKnob' });
+    control.knobDefault = 0.5;
     control.oninput = () => { m.x = Number(control.value); macroPush(m); };
   } else {
     control = make('canvas', { className: 'macroPad', width: 160, height: 160, title: 'Drag: across is X, up is Y' });

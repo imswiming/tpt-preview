@@ -50,6 +50,10 @@ const ModRack = (() => {
     const sound = soundOf(track) || {};
     if (key === 'pitch') return 0;
     if (key === 'level') return 1;
+    if (key.startsWith('drum:')) {
+      const [, ch, i, k] = key.split(':'), channel = sound.channels?.[ch], part = Number(i) ? channel?.layers?.[i - 1] : channel;
+      return part?.[k] ?? BeatSynth.PLAIN[k] ?? 0;
+    }
     if (track.instrument === 'Drum synth') {
       const [kind, a, b] = key.split(':'), voice = sound.voice;
       const owner = kind === 'whole' ? voice : voice && voice.blocks.find((x) => x.uid === a);
@@ -423,6 +427,7 @@ const ModRack = (() => {
 
   function knob(holder, m, key, label, min, max, step, show) {
     const input = make('input', { type: 'range', min, max, step, value: m[key] });
+    input.knobDefault = DEFAULTS[m.type]?.()[key];
     const out = make('output', { textContent: show(m[key]) });
     input.oninput = () => { m[key] = Number(input.value); out.textContent = show(m[key]); changed(holder, false); };
     input.onchange = () => changed(holder, true);
@@ -616,6 +621,7 @@ const ModRack = (() => {
   }
   function number(holder, m, key, min, max, step, show) {
     const input = make('input', { type: 'range', min, max, step, value: m[key] });
+    input.knobDefault = DEFAULTS[m.type]?.()[key];
     const out = make('output', { textContent: show(m[key]) });
     input.oninput = () => { m[key] = Number(input.value); out.textContent = show(m[key]); };
     input.onchange = () => changed(holder);
@@ -838,6 +844,7 @@ const ModRack = (() => {
       const pitch = link.key === 'pitch';
       if (target && link.key !== 'level') return rangeAssign(holder, m, link, target, label + (blocked.has(link) ? ' (off: would loop)' : ''));
       const input = make('input', { type: 'range', min: pitch ? -48 : -1, max: pitch ? 48 : 1, step: pitch ? 0.5 : 0.01, value: link.depth });
+      input.knobDefault = { pitch: 12, level: 1 }[link.key] ?? 0.5; // (as a new assignment has it)
       const show = (v) => (pitch ? `${v > 0 ? '+' : ''}${v} st` : `${v > 0 ? '+' : ''}${Math.round(v * 100)}%`);
       const out = make('output', { textContent: show(link.depth) });
       input.oninput = () => { link.depth = Number(input.value); out.textContent = show(link.depth); changed(holder, false); };

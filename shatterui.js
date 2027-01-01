@@ -33,6 +33,7 @@ const ShatterUI = (() => {
     const show_ = (v) => (percent ? `${Math.round(v * 100)}%` : `${Number.isInteger(p.min) && p.max - p.min > 12 ? Math.round(v) : v.toFixed(2)}${p.unit}`);
     const input = make('input', { type: 'range', min: p.min, max: p.max, step: ['bits', 'range'].includes(p.key) ? 1 : (p.max - p.min) / 200 });
     input.value = object[p.key] ?? p.start;
+    input.knobDefault = p.start;
     const out = make('output', { textContent: show_(Number(input.value)) });
     input.oninput = () => { object[p.key] = Number(input.value); out.textContent = show_(object[p.key]); changed(); };
     const row = make('label', { className: 'shatterKnob' }, p.label, input, out);

@@ -213,6 +213,7 @@ if (typeof document !== 'undefined') (() => {
   const row = (label, ...things) => make('div', { className: 'row' }, make('span', { textContent: label }), ...things);
   const number = (of, key, min, max, step, title = '') => {
     const input = make('input', { type: 'number', min, max, step, value: of[key], title });
+    input.knobDefault = { vary: 0, density: 0.5, seed: 1, cycle: 4, bars: 2, swing: 0, feel: 0 }[key]; // (a lane's hits and steps have no one default)
     input.onchange = () => { of[key] = Math.min(max, Math.max(min, Number(input.value) || 0)); input.value = of[key]; write(); };
     return input;
   };

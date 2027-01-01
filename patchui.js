@@ -245,6 +245,7 @@ const PatchUI = (() => {
       patch.macros = patch.macros || [0, 0, 0, 0];
       patch.macros.forEach((v, n) => {
         const input = make('input', { type: 'range', min: 0, max: 1, step: 0.01, value: v });
+        input.knobDefault = 0;
         input.oninput = () => edit((p) => { p.macros = p.macros.slice(); p.macros[n] = Number(input.value); });
         parts.push(make('label', {}, `Macro ${n + 1}`, input));
       });
@@ -822,6 +823,7 @@ const PatchUI = (() => {
     times.onchange = () => { fb.times = Number(times.value); set(fb); };
     const slider = (label, key, max, step, text) => {
       const shown = make('output', { textContent: text(fb[key]) }), input = make('input', { type: 'range', min: 0, max, step, value: fb[key] });
+      input.knobDefault = { times: 1, mix: 0.5, delay: 0 }[key];
       input.oninput = () => { fb[key] = Number(input.value); shown.textContent = text(fb[key]); set(fb); };
       const all = make('label', { onpointerdown: (e) => e.stopPropagation() }, `${label} `, input, shown);
       return all;
@@ -1015,7 +1017,17 @@ const PatchUI = (() => {
     // What comes into each resonator bank is listened to as well, for the spectrum behind its graph.
     const taps = banks.map((m) => open.patch().cables.filter((c) => !c.mute && c.to[0] === m.id && c.to[1] === 0).map((c) => probes.push(c.from) - 1));
     try { values = PatchScope.now(open, probes, taps); } catch (e) { console.error(e); return; }
-    banks.forEach((m, g) => incoming.set(m.id, values && taps[g].length ? PatchScope.heard(g) : null));
+    // (Between notes the last one heard stays up; before any, the patch is tried out silently.)
+    let tried = null;
+    banks.forEach((m, g) => {
+      if (!taps[g].length) { incoming.delete(m.id); return; }
+      if (values) { incoming.set(m.id, PatchScope.heard(g)); triedFor.delete(m.id); return; }
+      const key = JSON.stringify(open.patch(), (k, v) => (k === 'data' ? v && v.length : k === 'x' || k === 'y' ? undefined : v));
+      if (incoming.has(m.id) && (!triedFor.has(m.id) || triedFor.get(m.id) === key)) return;
+      try { tried = tried || PatchScope.still(open, probes, taps); } catch (e) { console.error(e); return; }
+      incoming.set(m.id, tried[g]);
+      triedFor.set(m.id, key);
+    });
     let from = cells.length;
     for (const m of pads) { const to = from + MODULES[m.type].outputs.length; bounce(m, values && values.slice(from, to)); from = to; }
     for (const m of banks) {
@@ -1376,6 +1388,7 @@ const PatchUI = (() => {
     const whole = !c.log && Number.isInteger(c.min) && Number.isInteger(c.max) && c.max - c.min >= 4 && Number.isInteger(c.start);
     const input = make('input', c.log ? { type: 'range', min: 0, max: 1, step: 0.001 } : { type: 'range', min: c.min, max: c.max, step: whole ? 1 : (c.max - c.min) / 1000 });
     input.value = c.log ? Math.log(value / c.min) / Math.log(c.max / c.min) : value;
+    input.knobDefault = c.log ? Math.log(c.start / c.min) / Math.log(c.max / c.min) : c.start;
     const output = make('output', { textContent: c.text(value) });
     input.oninput = () => {
       const v = c.log ? c.min * (c.max / c.min) ** Number(input.value) : Number(input.value);
@@ -1903,7 +1916,7 @@ const PatchUI = (() => {
   function eqEditor(m) {
     const canvas = make('canvas', { width: 326, height: 130, className: 'eqDraw', title: 'Drag a node. Wheel: width. Double-click: add or remove a node' });
     const bands = () => settings(m.id).bands || Modular.EQ_START;
-    let picked = 0;
+    let picked = Math.min(bankPick.get(m.id) || 0, Math.max(0, bands().length - 1));
     const X = (f) => (Math.log(f / 20) / Math.log(1000)) * canvas.width, F = (x) => 20 * 1000 ** Math.max(0, Math.min(1, x / canvas.width));
     const Y = (db) => canvas.height / 2 - (db / 27) * (canvas.height / 2);
     const shape = make('select', { title: 'Shape of the chosen node' }, ...[...$('bandType').options].filter((o) => o.value !== 'full').map((o) => new Option(o.textContent, o.value)));
@@ -1926,7 +1939,18 @@ const PatchUI = (() => {
       g.stroke();
       list.forEach((b, n) => { g.fillStyle = n === picked ? '#fff' : hue('fx_graph'); g.beginPath(); g.arc(X(b.freq), Y(b.gain || 0), 4, 0, 2 * Math.PI); g.fill(); });
       if (list[picked]) { shape.value = list[picked].type; slope.value = list[picked].slope; }
+      for (const d of dials) d.show(list[picked]);
     };
+    // The chosen node's own knobs.
+    const dials = [['freq', 'Freq', 20, 20000, true, 1000, (v) => `${Math.round(v)} Hz`], ['gain', 'Level', -24, 24, false, 0, (v) => `${v.toFixed(1)} dB`], ['q', 'Q', 0.1, 40, true, 1, (v) => v.toFixed(2)]].map(([key, label, lo, hi, log, start, text]) => {
+      const at = (v) => (log ? Math.log(v / lo) / Math.log(hi / lo) : (v - lo) / (hi - lo));
+      const input = make('input', { type: 'range', min: 0, max: 1, step: 0.001 }), output = make('output');
+      input.knobDefault = at(start);
+      input.oninput = () => { const t = Number(input.value); alter({ [key]: log ? lo * (hi / lo) ** t : lo + (hi - lo) * t }); };
+      return { el: make('label', {}, label, input, output), show(b) { if (!b) return; const v = b[key] ?? start; input.value = at(v); output.textContent = text(v); } };
+    });
+    // (The shift knobs below the graph belong to the chosen node, so choosing another redraws.)
+    const chose = () => { if ((bankPick.get(m.id) || 0) !== picked) { bankPick.set(m.id, picked); show(); } };
     const set = (next) => { change(m.id, { bands: next }); paint(); };
     const alter = (more) => set(bands().map((b, n) => (n === picked ? { ...b, ...more } : b)));
     const point = (e) => { const r = canvas.getBoundingClientRect(); return [((e.clientX - r.left) / r.width) * canvas.width, ((e.clientY - r.top) / r.height) * canvas.height]; };
@@ -1935,19 +1959,26 @@ const PatchUI = (() => {
       down.preventDefault();
       const n = near(down), [x, y] = point(down);
       if (down.detail >= 2) {
-        if (n >= 0) set(bands().filter((_, j) => j !== n)); else { picked = bands().length; set([...bands(), { type: 'bell', freq: F(x), gain: ((canvas.height / 2 - y) / (canvas.height / 2)) * 27, q: 1, slope: 12 }]); }
+        if (n >= 0) { set(bands().filter((_, j) => j !== n)); picked = Math.max(0, n - 1); } else { picked = bands().length; set([...bands(), { type: 'bell', freq: F(x), gain: ((canvas.height / 2 - y) / (canvas.height / 2)) * 27, q: 1, slope: 12 }]); }
+        bankPick.set(m.id, picked);
+        show();
         return;
       }
       if (n < 0) return;
       picked = n;
       paint();
-      drag((e) => { const [px, py] = point(e); alter({ freq: F(px), gain: Math.max(-24, Math.min(24, ((canvas.height / 2 - py) / (canvas.height / 2)) * 27)) }); });
+      let dragging = false;
+      drag((e) => {
+        const [px, py] = point(e);
+        dragging = dragging || Math.hypot(px - x, py - y) > 3;
+        if (dragging) alter({ freq: F(px), gain: Math.max(-24, Math.min(24, ((canvas.height / 2 - py) / (canvas.height / 2)) * 27)) });
+      }, chose);
     };
     canvas.onwheel = (e) => { e.preventDefault(); e.stopPropagation(); const n = near(e); if (n >= 0) picked = n; const b = bands()[picked]; if (b) alter({ q: Math.max(0.1, Math.min(40, b.q * (e.deltaY < 0 ? 1.2 : 1 / 1.2))) }); };
     shape.onchange = () => alter({ type: shape.value, gain: bands()[picked]?.gain || (/comb|flange|phaser|vowel/.test(shape.value) ? 9 : 0) });
     slope.onchange = () => alter({ slope: Number(slope.value) });
+    const el = make('div', { className: 'drawn' }, canvas, make('div', { className: 'curveZoom' }, shape, slope), make('div', { className: 'eqDials' }, ...dials.map((d) => d.el)));
     paint();
-    const el = make('div', { className: 'drawn' }, canvas, make('div', { className: 'curveZoom' }, shape, slope));
     el.paint = () => {};
     return el;
   }
@@ -1956,6 +1987,7 @@ const PatchUI = (() => {
   const nodeShown = (m, c) => c.node === (bankPick.get(m.id) || 0) || cabled(open.patch(), m.id, c.key) || !!assignOf(open.patch(), m.id, c.key);
   // A resonator bank is the same graph the effects' modulator has.
   const incoming = new Map(); // bank id -> the latest of what comes into it
+  const triedFor = new Map(); // bank id -> the patch its silent try-out was made from
   function bankEditor(m) {
     const el = ResBankUI.editor({
       sound: (w) => {

@@ -7,36 +7,139 @@ const BeatUI = (() => {
   let panel = null, track = null, chosen = 0, morphing = null, timer = null, shownStep = -1;
   let settle = null;
 
-  const kit = () => track.kit;
+  // (And a 'Drum sound': one sound of a kit, played by pitch, with no sequencer.)
+  const single = () => track.instrument === 'Drum sound';
+  const kit = () => (single() ? track.drum : track.kit);
+  const setKit = (k) => { if (single()) track.drum = k; else track.kit = k; };
+  // The screen serves the drum machine, and a Sampler's slices or pads (its "step pads"), which have
+  // the same sequencer. These say which is which.
+  const sampled = () => track.instrument === 'Sampler';
+  const count = () => (!sampled() ? kit().channels.length : track.sample.slicing === 'pads' ? track.sample.pads.length : Math.min(B.MOST, track.sample.slices.length - 1));
+  // The sounds as the pattern shown has them: its own where it keeps some.
+  const chans = () => kit().channels.map((c, i) => B.ownSound(kit().seq, i, kit().seq.at) || c);
+  const ownNow = () => !!kit().seq.patterns[kit().seq.at].own;
+  const serials = new WeakMap();
+  let serial = 0;
+  const stamp = (c) => JSON.stringify(c, (k, v) => { if (!ArrayBuffer.isView(v)) return v; if (!serials.has(v)) serials.set(v, ++serial); return serials.get(v); });
+  const nameOf = (i) => (!sampled() ? chans()[i].name : track.sample.slicing === 'pads' ? track.sample.pads[i]?.name || '(empty)' : `Slice ${i + 1}`);
+  const picked = () => (sampled() ? Math.min(track.sample.sel || 0, count() - 1) : chosen);
+  const muted = (i) => !!(sampled() ? track.sample.mute?.[i] : kit().mute[i]);
+  const blankSeq = () => ({ ...B.fresh().seq, patterns: Array.from({ length: 12 }, B.blank) });
+  const seqNow = () => (sampled() ? track.sample.seq || blankSeq() : kit().seq);
+  // The notes a sequence makes for this track.
+  const written = (seq) => (sampled() ? B.notes(seq).filter((n) => n.pitch - B.BASE < count()).map((n) => ({ ...n, pitch: n.pitch - B.BASE + Midi.SLICE_BASE })) : B.notes(seq));
   // A change to the sounds: heard as it plays, and the track is made again once it comes to rest.
   function sounds(change) {
-    track.kit = { ...kit(), channels: kit().channels.map((c) => ({ ...c })), mute: kit().mute.slice() };
-    change(track.kit);
+    const was = chans(), shared = kit().channels, own = ownNow();
+    const next = { ...kit(), channels: was.map((c) => ({ ...c })), mute: kit().mute.slice() };
+    change(next);
+    if (own) {
+      // What changed goes to this pattern alone; the shared sounds stay as they were.
+      const at = next.seq.at, kept = { ...next.seq.patterns[at].sounds };
+      next.channels.forEach((c, i) => { if (i < was.length && stamp(c) !== stamp(was[i])) kept[i] = c; });
+      next.seq = { ...next.seq, patterns: next.seq.patterns.map((p, n) => (n === at ? { ...p, sounds: kept } : p)) };
+      next.channels = [...shared, ...next.channels.slice(shared.length)];
+    }
+    setKit(next);
     instrumentMoved(track);
     clearTimeout(settle);
     if (!source) settle = setTimeout(() => { if (state.tracks.includes(track)) notesChanged(track); }, 200);
   }
   // A change to the patterns: the track's notes are written again from them.
   function steps(change) {
-    const seq = { ...kit().seq, patterns: kit().seq.patterns.map((p) => ({ len: p.len, rows: p.rows.map((r) => ({ ...r })) })), chain: kit().seq.chain.slice() };
+    const old = seqNow();
+    const seq = { ...old, patterns: old.patterns.map((p) => ({ ...p, rows: p.rows.map((r) => ({ ...r })) })), chain: old.chain.slice() };
     change(seq);
-    track.kit = { ...kit(), seq };
-    write();
+    seq.patterns = seq.patterns.map((p) => B.widen(p, count()));
+    if (!sampled()) { track.kit = { ...kit(), seq }; write(seq); }
+    else {
+      // (Notes drawn by hand stay until an edit changes what the steps themselves make.)
+      track.sample.seq = seq;
+      if (JSON.stringify(written(old)) !== JSON.stringify(written(seq))) write(seq);
+    }
     show();
   }
-  function write() {
-    track.notes = B.notes(kit().seq);
+  function write(seq) {
+    track.notes = written(seq);
     notesChanged(track);
     if (state.selected === track) showRoll();
   }
-
-  function hear(ch) {
-    if (!source) playNote(track, B.BASE + ch, 0.5, 1.5);
+  // A row's title or a pad: that sound is picked, heard, and its settings brought into view.
+  function choose(i) {
+    if (!sampled()) {
+      chosen = i;
+      playNote(track, B.BASE + i, 0.5, 1.5);
+      show();
+      panel.querySelector('.beatKnobs').scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (track.sample.slicing === 'pads' && !track.sample.pads[i]) return;
+    track.sample.sel = i;
+    devicesTab = false;
+    state.selected = track;
+    showSelected();
+    hitPad(track, i);
+    show();
+    (document.querySelector('.device.sampler .randomAll') || chains).scrollIntoView({ block: 'nearest' });
   }
 
-  const slider = (label, value, min, max, set, { log = false, show: text = (v) => v.toFixed(0), done } = {}) => {
+  // ------------------------------------------------------------ playing the chain
+  // Play here goes round the pattern chain of this track alone, and puts the loop, the cursor and the
+  // solos back when it stops.
+  let run = null;
+  function chainRange() {
+    const seq = seqNow(), { bpm, offset } = grid(), a = Math.max(0, Math.round(offset * state.sr));
+    const beats = seq.chain.reduce((n, w) => n + seq.patterns[w].len * B.RATES[seq.rate][1], 0);
+    return [a, a + Math.round((beats * 60 * state.sr) / bpm)];
+  }
+  function playChain() {
+    if (run) { endChain(); show(); return; }
+    if (source) stop();
+    const range = chainRange();
+    run = { loop: $('loop').checked, range: state.loop, cursor: state.cursor, solo: state.tracks.map((t) => [t, t.solo]), heard: false, at: range.join() };
+    // (Sounds taken out of this kit into tracks of their own play along with it.)
+    for (const t of state.tracks) t.solo = t === track || t.splitFrom === track.id;
+    lanes();
+    audioChanged();
+    $('loop').checked = true;
+    state.loop = range;
+    state.cursor = range[0];
+    play(range[0]);
+    show();
+  }
+  function endChain() {
+    if (!run) return;
+    const was = run;
+    run = null;
+    if (source) stop();
+    for (const [t, solo] of was.solo) t.solo = solo;
+    $('loop').checked = was.loop;
+    state.loop = was.range;
+    state.cursor = was.cursor;
+    lanes();
+    audioChanged();
+    draw();
+  }
+  // Keeps the loop on the chain as it is edited, and notices playing being stopped from elsewhere.
+  function keepChain() {
+    if (!run) return;
+    if (source) run.heard = true;
+    else if (run.heard) { endChain(); show(); return; }
+    const range = chainRange();
+    if (range.join() === run.at) return;
+    run.at = range.join();
+    setLoop(range);
+  }
+
+  function hear(ch) {
+    if (sampled()) return;
+    if (!source) playNote(track, single() ? kit().root : B.BASE + ch, 0.5, single() ? 3 : 1.5);
+  }
+
+  const slider = (label, value, min, max, set, { log = false, show: text = (v) => v.toFixed(0), done, home } = {}) => {
     const at = log ? Math.log(value / min) / Math.log(max / min) : value;
     const input = make('input', log ? { type: 'range', min: 0, max: 1, step: 0.001, value: at } : { type: 'range', min, max, step: (max - min) / 200, value: at });
+    if (home !== undefined) input.knobDefault = log ? Math.log(home / min) / Math.log(max / min) : home;
     const out = make('output', { textContent: text(value) });
     input.oninput = () => { const v = log ? min * (max / min) ** Number(input.value) : Number(input.value); out.textContent = text(v); set(v); };
     input.onchange = () => { if (done) done(); };
@@ -47,24 +150,230 @@ const BeatUI = (() => {
     return make('div', { className: 'choice' }, make('span', { textContent: label }), pick);
   };
 
+  // ------------------------------------------------------------ layers
+  // A pad's sounds: the first is the pad's own settings, the others are in its `layers`.
+  let layerAt = 0;
+  const layersOf = (c) => [c, ...(c.layers || [])].map((l, i) => ({ l, i })).filter(({ l }) => !l.gone);
+  // The layer being worked on, by its number (0 is the pad's own).
+  const current = () => { const list = layersOf(chans()[chosen]); return (list.find((x) => x.i === layerAt) || list[0]).i; };
+  const layer = () => { const c = chans()[chosen], i = current(); return i ? c.layers[i - 1] : c; };
+  // Changes one layer of sound `ch`, leaving every other object as it was.
+  function editLayer(ch, i, change) {
+    sounds((k) => {
+      const c = k.channels[ch];
+      if (!i) change(c);
+      else { c.layers = c.layers.map((l, n) => (n === i - 1 ? { ...l } : l)); change(c.layers[i - 1]); }
+    });
+  }
+  // The sound as a whole is changed, and the screen made again.
+  function relayer(ch, change) {
+    sounds((k) => { k.channels[ch] = change(k.channels[ch]); });
+    notesChanged(track);
+    hear(ch);
+    show();
+  }
+  const synthLayer = (l) => { const { layers, off, gone, choke, ...own } = l; return own; };
+  // A layer that modulates another is known by a number of its own.
+  // Right-clicking a knob offers the modulators, as everywhere else.
+  function modulable(row, spec) {
+    if (!spec) return row;
+    ModRack.target(row, { ...spec, holder: track, device: 'instrument' });
+    autoInstrument(row, track, spec);
+    const menu = row.oncontextmenu;
+    // (The track's devices are shown first, that the modulator can be seen and set below.)
+    row.oncontextmenu = (event) => { if (state.selected !== track) { devicesTab = false; select(track); chainRow(); } menu.call(row, event); };
+    return row;
+  }
+  // Modulation of the sounds follows them as sounds or layers are taken away.
+  function rekey(change) {
+    const moved = (key) => { if (!key.startsWith('drum:')) return key; const [, ch, i, k] = key.split(':'); const to = change(Number(ch), Number(i)); return to && `drum:${to[0]}:${to[1]}:${k}`; };
+    if (track.modLinks) track.modLinks = track.modLinks.flatMap((l) => { if (l.where !== 'inst') return [l]; const key = moved(l.key); return key ? [{ ...l, key }] : []; });
+    if (track.instAuto) track.instAuto = track.instAuto.flatMap((a) => { const key = moved(a.key); return key ? [{ ...a, key }] : []; });
+  }
+  const newLid = (c) => 1 + Math.max(0, ...[c, ...(c.layers || [])].map((l) => l.lid || 0));
+  function addLayer(ch, made) {
+    layerAt = (chans()[ch].layers || []).length + 1;
+    relayer(ch, (c) => ({ ...c, layers: [...(c.layers || []), made] }));
+  }
+  async function addSample(ch, file) {
+    status(`Reading ${file.name}…`);
+    try {
+      const decoded = await decode(file);
+      const data = Synth.trim(DSP.mono(decoded.track), decoded.sr).slice(0, 10 * decoded.sr);
+      addLayer(ch, { ...B.SAMPLE, name: file.name.replace(/\.[^.]+$/, ''), data, rate: decoded.sr });
+      status(`${file.name} is a layer of sound ${ch + 1}.`);
+    } catch (e) {
+      status(`Couldn't read ${file.name}.`);
+    }
+  }
+  function removeLayer(ch, i) {
+    layerAt = 0;
+    const next = i ? -1 : (chans()[ch].layers || []).findIndex((l) => !l.sample);
+    rekey((c, l) => (c !== ch ? [c, l] : l === i ? null : i ? [c, l > i ? l - 1 : l] : next < 0 ? [c, l] : [c, l === next + 1 ? 0 : l > next + 1 ? l - 1 : l]));
+    relayer(ch, (c) => {
+      if (i) return { ...c, layers: c.layers.filter((_, n) => n !== i - 1) };
+      // The first goes: another synth layer takes its place, or it is left out.
+      const next = (c.layers || []).findIndex((l) => !l.sample);
+      if (next < 0) return { ...c, gone: 1 };
+      return { ...synthLayer(c.layers[next]), name: c.name, choke: c.choke, off: c.layers[next].off, layers: c.layers.filter((_, n) => n !== next) };
+    });
+  }
+  // Files dropped on an element become sample layers of sound `ch`.
+  function takesFiles(el, ch) {
+    el.ondragover = (e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.stopPropagation(); } };
+    el.ondrop = async (e) => {
+      if (!e.dataTransfer.files.length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      chosen = ch;
+      for (const file of [...e.dataTransfer.files]) await addSample(ch, file);
+    };
+    return el;
+  }
+  function layerTabs() {
+    const ch = chosen, c = chans()[ch], list = layersOf(c), at = current();
+    const pick = make('input', { type: 'file', accept: 'audio/*,.wav', multiple: true, hidden: true });
+    pick.onchange = async () => { for (const file of [...pick.files]) await addSample(ch, file); };
+    return takesFiles(make('div', { className: 'beatLayers', title: 'Layers sound together. Drop a sound file here to add it as one.' },
+      make('strong', { textContent: 'Layers' }),
+      ...list.map(({ l, i }, n) => make('span', { className: 'layer' },
+        make('button', { textContent: `${n + 1} ${l.sample ? l.name : 'Synth'}`, className: i === at ? 'on' : '', onclick: () => { layerAt = i; show(); } }),
+        make('button', { textContent: 'M', title: 'Mute this layer', className: l.off ? 'muted' : '', onclick: () => { editLayer(ch, i, (x) => { x.off = !x.off; }); notesChanged(track); show(); } }))),
+      make('button', { textContent: '+ Synth', onclick: () => addLayer(ch, { ...B.PLAIN, name: 'Synth' }) }),
+      make('button', { textContent: '+ Sample', onclick: () => pick.click() }),
+      make('button', { textContent: 'Duplicate', title: 'Adds a copy of the layer shown', onclick: () => { const { lid, ...copy } = synthLayer(layer()); addLayer(ch, copy); } }),
+      ...(list.length > 1 ? [make('button', { textContent: 'Delete', title: 'Takes the layer shown off this pad', onclick: () => removeLayer(ch, at) })] : []),
+      pick), ch);
+  }
+  function sampleKnobs(c, s, group) {
+    const ms = (v) => (v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${v.toFixed(0)} ms`);
+    return [group(`Sample: ${c.name}`, s('Tune', 'tune', -36, 36, { show: (v) => `${v.toFixed(1)} st` }), s('Start', 'start', 0, 0.99, { show: (v) => `${Math.round(v * 100)}%` }),
+      s('Attack', 'attack', 0, 1500, { show: ms }), s('Decay', 'decay', 0, 5000, { show: (v) => (v ? ms(v) : 'All') }),
+      s('Level', 'level', -36, 12, { show: (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB` }), s('Pan', 'pan', -1, 1, { show: (v) => (v ? `${v < 0 ? 'L' : 'R'} ${Math.round(Math.abs(v) * 100)}` : 'C') }))];
+  }
+
+  function fmKnobs(c, s, group, pick) {
+    const ch = chosen, at = current(), sound = chans()[ch];
+    const ms = (v) => (v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${v.toFixed(0)} ms`);
+    const others = layersOf(sound).map(({ l, i }, n) => ({ l, i, name: `Layer ${n + 1}` })).filter(({ l, i }) => !l.sample && i !== at);
+    const by = others.findIndex(({ l }) => l.lid && l.lid === c.fmFrom);
+    return group('FM', s('Amount', 'fm', 0, 20, { show: (v) => (v ? v.toFixed(1) : 'Off') }), choice('Tuned', ['Ratio', 'Fixed Hz'], c.fmMode || 0, pick('fmMode')),
+      c.fmMode ? s('Modulator Hz', 'fmHz', 1, 8000, { log: true, show: (v) => `${v.toFixed(0)} Hz` }) : s('Ratio', 'fmRatio', 0.25, 16, { show: (v) => v.toFixed(2) }),
+      s('Mod attack', 'fmA', 0, 1500, { show: ms }), s('Mod decay', 'fmD', 5, 5000, { log: true, show: ms }), choice('Mod wave', B.WAVES, c.fmWave || 0, pick('fmWave')),
+      s('Feedback', 'fmFb', 0, 1, { show: (v) => `${Math.round(v * 100)}%` }),
+      ...(others.length ? [choice('Modulated by', ['None', ...others.map((o) => o.name)], by + 1, (n) => {
+        sounds((k) => {
+          const all = k.channels[ch] = { ...k.channels[ch], layers: (k.channels[ch].layers || []).map((l) => ({ ...l })) };
+          const part = (i) => (i ? all.layers[i - 1] : all);
+          const source = n ? part(others[n - 1].i) : null;
+          if (source && !source.lid) source.lid = newLid(all);
+          part(at).fmFrom = source ? source.lid : 0;
+        });
+        hear(ch);
+        show();
+      }), ...(by < 0 ? [] : [s('Depth', 'fmFromAmt', 0, 20, { show: (v) => v.toFixed(1) })])] : []));
+  }
+
   function knobs() {
-    const c = kit().channels[chosen];
-    const set = (key) => (v) => sounds((k) => { k.channels[chosen][key] = v; });
+    const ch = chosen, at = current(), c = layer();
+    const set = (key) => (v) => editLayer(ch, at, (x) => { x[key] = v; });
     const after = () => { hear(chosen); wave(); };
     const pick = (key) => (n) => { set(key)(n); after(); show(); };
-    const s = (label, key, min, max, opts = {}) => slider(label, c[key], min, max, set(key), { ...opts, done: after });
+    const targets = new Map(ModRack.ofInstrument(track).map((t) => [t.key, t]));
+    const s = (label, key, min, max, opts = {}) => modulable(slider(label, c[key] ?? B.PLAIN[key], min, max, set(key), { home: (c.sample ? B.SAMPLE : B.sound(c.name))[key], ...opts, done: after }), targets.get(`drum:${ch}:${at}:${key}`));
     const hz = (v) => (v >= 1000 ? `${(v / 1000).toFixed(2)} kHz` : `${v.toFixed(0)} Hz`), ms = (v) => (v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${v.toFixed(0)} ms`);
     const pct = (v) => `${Math.round(v * 100)}%`, db = (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`, st = (v) => `${v.toFixed(0)} st`;
     const group = (title, ...parts) => make('section', {}, make('h4', { textContent: title }), ...parts);
+    if (c.sample) return sampleKnobs(c, s, group);
     return [
-      group('Oscillator', choice('Wave', B.WAVES, c.wave, pick('wave')), s('Frequency', 'freq', 20, 20000, { log: true, show: hz }), choice('Pitch moves', B.MODS, c.mod, pick('mod')),
-        s('By', 'modAmt', -96, 96, { show: st }), s(c.mod === 0 ? 'Over (ms)' : 'Rate (Hz)', 'modRate', 1, 2000, { log: true }), s('Attack', 'oA', 0, 1500, { show: ms }), s('Decay', 'oD', 10, 3000, { log: true, show: ms })),
+      group('Oscillator', choice('Wave', B.WAVES, c.wave, pick('wave')), s('Frequency', 'freq', 20, 20000, { log: true, show: hz }), choice('Pitch moves', B.MODS, c.mod, (n) => {
+        // (A sound taking up the envelope starts from the fall it had.)
+        if (n === 3 && !c.pitchEnv) set('pitchEnv')(B.startEnv(c));
+        pick('mod')(n);
+      }),
+        ...(c.mod === 3 ? [] : [s('By', 'modAmt', -96, 96, { show: st }), s(c.mod === 0 ? 'Over (ms)' : 'Rate (Hz)', 'modRate', 1, 2000, { log: true })]), s('Attack', 'oA', 0, 1500, { show: ms }), s('Decay', 'oD', 10, 3000, { log: true, show: ms })),
       group('Noise', choice('Filter', B.FILTERS, c.filt, pick('filt')), s('Filter freq', 'nFreq', 40, 18000, { log: true, show: hz }), s('Filter Q', 'nQ', 0.3, 30, { log: true, show: (v) => v.toFixed(1) }),
         choice('Envelope', B.ENVS, c.nEnv, pick('nEnv')), s(c.nEnv === 2 ? 'Burst gap' : 'Attack', 'nA', 0, 1500, { show: ms }), s('Decay', 'nD', 5, 3000, { log: true, show: ms }), choice('Stereo', ['Off', 'On'], c.stereo, pick('stereo'))),
+      fmKnobs(c, s, group, pick),
       group('Mix and shape', s('Oscillator ↔ noise', 'mix', 0, 1, { show: pct }), s('Distortion', 'dist', 0, 1, { show: pct }), s('EQ freq', 'eqF', 30, 16000, { log: true, show: hz }),
         s('EQ gain', 'eqG', -24, 24, { show: db }), s('Level', 'level', -36, 12, { show: db }), s('Pan', 'pan', -1, 1, { show: (v) => (v ? `${v < 0 ? 'L' : 'R'} ${Math.round(Math.abs(v) * 100)}` : 'C') }),
-        choice('Choke group', ['Off', 'On'], c.choke, pick('choke'))),
-      group('Velocity', s('Oscillator', 'vOsc', 0, 1, { show: pct }), s('Noise', 'vNoise', 0, 1, { show: pct }), s('Pitch mod', 'vMod', 0, 1, { show: pct })),
+        ...(single() ? [] : [choice('Choke group', ['Off', 'On'], chans()[ch].choke, (n) => { sounds((k) => { k.channels[ch].choke = n; }); after(); show(); })])),
+      group('Velocity and repeats', s('Oscillator', 'vOsc', 0, 1, { show: pct }), s('Noise', 'vNoise', 0, 1, { show: pct }), s('Pitch mod', 'vMod', 0, 1, { show: pct }),
+        s('Delay', 'wait', 0, 1000, { show: ms }), s('Repeats', 'reps', 1, 64, { show: (v) => `${Math.round(v)}` }), s('Every', 'gap', 5, 500, { log: true, show: ms }), s('Swell', 'swell', -1, 1, { show: pct })),
+    ];
+  }
+
+  // ------------------------------------------------------------ a sound to MIDI notes
+  // Sound `ch` leaves the kit's steps for a track of its own, whose notes play it at any pitch: what
+  // was hit becomes notes at the pitch that sounds as before.
+  function toNotes(ch) {
+    const from = track, pitch = sampled() ? Midi.SLICE_BASE + ch : B.BASE + ch, root = 60;
+    const mine = from.notes.filter((n) => n.pitch === pitch);
+    if (!mine.length) { status(`Sound ${ch + 1} has no hits to turn into notes: put some steps in first.`); return; }
+    const label = nameOf(ch), wasMuted = muted(ch), copyOfIt = (v) => ProjectPlain(v);
+    const fx = [...(from.subs?.[pitch]?.fx || []), ...from.fx].map((f) => ({ ...copyOfIt(f), id: newId() }));
+    const made = { ...newTrack(`${label} notes`, [new Float32Array(1)]), midi: true, splitFrom: from.id, gain: from.gain, mute: from.mute || wasMuted, solo: from.solo, fx };
+    if (!sampled()) {
+      made.instrument = 'Drum sound';
+      made.drum = B.single(kit(), ch, root);
+      // What modulates this sound's knobs, or is drawn for them, goes with it.
+      const prefix = `drum:${ch}:`, here = (key) => `drum:0:${key.slice(prefix.length)}`;
+      const links = (from.modLinks || []).filter((l) => l.where === 'inst' && l.key.startsWith(prefix));
+      if (links.length) {
+        made.modulators = copyOfIt(from.modulators || []);
+        made.modLinks = links.map((l) => ({ ...copyOfIt(l), key: here(l.key) }));
+      }
+      const drawn = (from.instAuto || []).filter((a) => a.key.startsWith(prefix));
+      if (drawn.length) made.instAuto = drawn.map((a) => ({ ...copyOfIt(a), key: here(a.key) }));
+      made.notes = mine.map((n) => ({ ...n, pitch: root }));
+    } else {
+      const s = from.sample, pad = s.slicing === 'pads' ? s.pads[ch] : null;
+      const set = pad ? null : Midi.sliceSettings(s, ch);
+      const data = pad ? pad.data : Midi.slicePiece(s, ch, grid().bpm);
+      made.instrument = 'Sampler';
+      made.sample = { data, sr: pad ? pad.sr : s.sr, name: label, root: root - Math.round((set && set.semis) || 0), start: 0, end: 1, attack: s.attack ?? 0.002, release: s.release ?? 0.05,
+        gainDb: (s.gainDb || 0) + ((set && set.level) || 0), mode: 'once', slicing: 'off', slices: null, pads: Array(PADS).fill(null) };
+      made.notes = mine.map(({ pat, ...n }) => ({ ...n, pitch: root }));
+    }
+    close();
+    // Nothing is to sound twice: the hits leave this track, and the steps that made them.
+    from.notes = from.notes.filter((n) => n.pitch !== pitch);
+    const old = from.instrument === 'Sampler' ? from.sample.seq : from.kit.seq;
+    if (old) {
+      const seq = { ...old, patterns: old.patterns.map((p, i) => (!old.chain.includes(i) || !p.rows[ch] ? p : { ...p, rows: p.rows.map((r, n) => (n === ch ? { t: 0, a: 0, f: 0 } : { ...r })) })) };
+      if (from.instrument === 'Sampler') from.sample.seq = seq; else from.kit = { ...from.kit, seq };
+    }
+    const at = state.tracks.indexOf(from) + 1;
+    state.tracks.splice(at, 0, made);
+    if (state.reference >= at) state.reference++;
+    notesChanged(from);
+    notesChanged(made);
+    lanes();
+    select(made);
+    showChain();
+    showRoll();
+    status(`${label} is now notes on the track “${made.name}”.`);
+  }
+  const notesButton = (ch) => make('button', { className: 'toNotes', textContent: `Sound ${ch + 1} to MIDI notes`, title: 'Moves this sound’s hits to a track of their own, as notes that repitch it. Undo brings them back.', onclick: () => toNotes(ch) });
+
+  // The header of a drum sound's screen: its sound, and which pattern's version where they differ.
+  function singleHeader(groups) {
+    const seq = kit().seq, owns = seq.patterns.map((p, i) => (p.own ? i : -1)).filter((i) => i >= 0), plain = seq.patterns.findIndex((p) => !p.own);
+    const show_ = (i) => { setKit({ ...kit(), seq: { ...seq, at: i } }); show(); };
+    return [
+      make('strong', { textContent: 'DRUM SOUND' }), make('span', { textContent: track.name }),
+      picker('Change the sound these notes play', 'Sounds…', groups, (name) => {
+        const at = current();
+        if (at) editLayer(0, at, (x) => { if (!x.sample) Object.assign(x, B.sound(name)); });
+        else sounds((k) => { const { layers, off, gone, lid } = k.channels[0]; k.channels[0] = { ...B.sound(name), ...(lid ? { lid } : {}), ...(layers ? { layers } : {}), ...(off ? { off } : {}), ...(gone ? { gone } : {}) }; });
+        hear(0);
+        show();
+      }),
+      make('button', { textContent: 'Vary sound', title: 'A new sound near this one', onclick: () => { editLayer(0, current(), (x) => { if (!x.sample) Object.assign(x, B.vary(x, 0.25)); }); hear(0); show(); } }),
+      ...(owns.length && plain >= 0 ? [make('div', { className: 'seg', title: 'Notes from patterns with sounds of their own play those' },
+        ...[plain, ...owns].map((i) => make('button', { textContent: i === plain ? 'Shared' : `Pattern ${'abcdefghijkl'[i]}`, className: seq.at === i ? 'on' : '', onclick: () => show_(i) })))] : []),
+      slider('Master', kit().master, -36, 12, (v) => sounds((k) => { k.master = v; }), { home: 0, show: (v) => `${v.toFixed(1)} dB` }),
+      make('button', { textContent: 'Close', onclick: close }),
     ];
   }
 
@@ -72,7 +381,7 @@ const BeatUI = (() => {
   function wave() {
     const canvas = panel.querySelector('.beatWave');
     if (!canvas) return;
-    const g = canvas.getContext('2d'), w = canvas.width, h = canvas.height, data = B.cached(kit().channels[chosen], 1, state.sr || 48000, chosen + 1).l;
+    const g = canvas.getContext('2d'), w = canvas.width, h = canvas.height, data = B.cached(chans()[chosen], 1, state.sr || 48000, chosen + 1, grid().bpm).l;
     g.clearRect(0, 0, w, h);
     g.fillStyle = '#ffb454';
     for (let px = 0; px < w; px++) {
@@ -97,34 +406,108 @@ const BeatUI = (() => {
       set.append(...list.map((s) => new Option(s.name, s.name)));
       return set;
     });
-    const newKit = (channels) => { morphing = null; sounds((k) => { k.channels = channels; }); notesChanged(track); show(); };
+    if (single()) return singleHeader(groups);
+    // (A kit of eight leaves any sounds added beyond them as they are.)
+    const newKit = (channels) => { morphing = null; sounds((k) => { k.channels = [...channels, ...k.channels.slice(channels.length)]; }); notesChanged(track); show(); };
+    const add = (name) => {
+      const ch = kit().channels.length;
+      if (ch >= B.MOST) return;
+      sounds((k) => {
+        k.channels.push(B.sound(name));
+        k.mute[ch] = false;
+        k.seq = { ...k.seq, patterns: k.seq.patterns.map((p) => B.widen(p, ch + 1)) };
+      });
+      morphing = null;
+      chosen = ch;
+      notesChanged(track);
+      show();
+      showRoll();
+      hear(ch);
+    };
+    const remove = () => {
+      const gone = chosen;
+      rekey((c, l) => (c === gone ? null : [c > gone ? c - 1 : c, l]));
+      const left = B.without(kit(), track.notes, chosen);
+      morphing = null;
+      track.kit = left.kit;
+      track.notes = left.notes;
+      chosen = Math.min(chosen, left.kit.channels.length - 1);
+      notesChanged(track);
+      show();
+      showRoll();
+    };
     const morph = make('input', { type: 'range', min: 0, max: 1, step: 0.01, value: morphing ? morphing.at : 0, disabled: !morphing });
+    morph.knobDefault = 0;
     morph.oninput = () => { morphing.at = Number(morph.value); sounds((k) => { k.channels = B.morph(morphing.from, morphing.to, morphing.at); }); };
     morph.onchange = () => { show(); hear(chosen); };
     return [
-      make('strong', { textContent: 'EIGHT DRUM' }),
+      make('strong', { textContent: 'DRUM MACHINE' }),
+      picker(kit().channels.length >= B.MOST ? `A kit holds ${B.MOST} sounds` : 'Add another sound to the kit', '+ Add sound…', kit().channels.length >= B.MOST ? [] : groups.map((g) => g.cloneNode(true)), add),
+      ...(kit().channels.length > 1 ? [make('button', { textContent: `Remove sound ${chosen + 1}`, title: 'Takes this sound, its steps and its notes out of the kit', onclick: remove })] : []),
+      notesButton(chosen),
       picker('Load a whole kit', 'Kits…', Object.keys(B.KITS), (name) => newKit(B.KITS[name]())),
-      picker(`Put one sound on channel ${chosen + 1}`, 'Sounds…', groups, (name) => { sounds((k) => { k.channels[chosen] = B.sound(name); }); hear(chosen); show(); }),
-      make('button', { textContent: 'Vary sound', title: 'A new sound near this one', onclick: () => { sounds((k) => { k.channels[chosen] = B.vary(k.channels[chosen], 0.25); }); hear(chosen); show(); } }),
-      make('button', { textContent: 'Randomise kit', onclick: () => newKit(kit().channels.map((c) => B.vary(c, 0.45))) }),
-      picker('Choose a second kit, then slide towards it', 'Morph to…', Object.keys(B.KITS), (name) => { morphing = { from: kit().channels.map((c) => ({ ...c })), to: B.KITS[name](), at: 0, name }; show(); }),
+      // (On a pad with layers, these work on the synth layer shown.)
+      picker(`Put one sound on channel ${chosen + 1}`, 'Sounds…', groups, (name) => {
+        const at = current();
+        if (at) editLayer(chosen, at, (x) => { if (!x.sample) Object.assign(x, B.sound(name)); });
+        else sounds((k) => { const { layers, off, gone, lid } = k.channels[chosen]; k.channels[chosen] = { ...B.sound(name), ...(lid ? { lid } : {}), ...(layers ? { layers } : {}), ...(off ? { off } : {}), ...(gone ? { gone } : {}) }; });
+        hear(chosen);
+        show();
+      }),
+      make('button', { textContent: 'Vary sound', title: 'A new sound near this one', onclick: () => { editLayer(chosen, current(), (x) => { if (!x.sample) Object.assign(x, B.vary(x, 0.25)); }); hear(chosen); show(); } }),
+      make('button', { textContent: 'Randomise kit', onclick: () => newKit(chans().map((c) => B.vary(c, 0.45))) }),
+      picker('Choose a second kit, then slide towards it', 'Morph to…', Object.keys(B.KITS), (name) => { morphing = { from: chans().map((c) => ({ ...c })), to: B.KITS[name](), at: 0, name }; show(); }),
       make('label', { title: morphing ? `This kit ↔ ${morphing.name}` : 'Pick a kit under “Morph to” first' }, 'Morph', morph),
-      slider('Master', kit().master, -36, 12, (v) => sounds((k) => { k.master = v; }), { show: (v) => `${v.toFixed(1)} dB` }),
-      make('button', { textContent: source ? 'Stop' : 'Play', onclick: () => { if (source) stop(); else { state.cursor = 0; play(0); } show(); } }),
-      make('button', { textContent: 'Close', onclick: close }),
+      slider('Master', kit().master, -36, 12, (v) => sounds((k) => { k.master = v; }), { home: 0, show: (v) => `${v.toFixed(1)} dB` }),
+      ...transport('Close'),
     ];
   }
+  const transport = (leave) => [
+    make('button', { className: 'chainPlay', textContent: run ? 'Stop' : 'Play', title: 'Goes round this track’s pattern chain', onclick: playChain }),
+    make('button', { textContent: leave, onclick: close }),
+  ];
 
   function strip() {
-    return kit().channels.map((c, ch) => make('div', { className: `beatCh${ch === chosen ? ' on' : ''}` },
-      make('button', { className: 'name', onclick: () => { chosen = ch; hear(ch); show(); } }, make('b', { textContent: ch + 1 }), c.name),
-      make('button', { textContent: 'M', title: 'Mute this channel', className: kit().mute[ch] ? 'muted' : '', onclick: () => { sounds((k) => { k.mute[ch] = !k.mute[ch]; }); notesChanged(track); show(); } })));
+    const pad = (el, ch) => (sampled() ? el : takesFiles(el, ch));
+    return Array.from({ length: count() }, (_, ch) => pad(make('div', { className: `beatCh${ch === picked() ? ' on' : ''}` },
+      make('button', { className: 'name', onclick: () => { if (sampled()) choose(ch); else { chosen = ch; hear(ch); show(); } } }, make('b', { textContent: ch + 1 }), nameOf(ch)),
+      make('button', { textContent: 'M', title: 'Mute this channel', className: muted(ch) ? 'muted' : '', onclick: () => {
+        if (sampled()) { const mute = (track.sample.mute || []).slice(); mute[ch] = !mute[ch]; track.sample.mute = mute; }
+        else sounds((k) => { k.mute[ch] = !k.mute[ch]; });
+        notesChanged(track);
+        show();
+      } })), ch));
+  }
+
+  // This pattern's steps, accents, fills and length, put over another letter's.
+  const copied = (p) => ({ ...p, rows: p.rows.map((r) => ({ ...r })) });
+  function copyPicker(seq) {
+    const others = [...'abcdefghijkl'].map((name, i) => new Option(`${name}${seq.patterns[i].rows.some((r) => r.t) ? ' (has steps)' : ''}`, String(i))).filter((_, i) => i !== seq.at);
+    // (A pattern with sounds of its own can take them along; else the other keeps whatever it has.)
+    const mine = !sampled() && seq.patterns[seq.at].own;
+    const options = mine ? others.flatMap((o) => [o, new Option(`${o.text[0]}, with these sounds`, `${o.value}+`)]) : others;
+    return picker('Copies this pattern over another, ready to be edited there', 'Copy pattern to…', options, (to) => steps((s) => {
+      const n = parseInt(to, 10), from = s.patterns[s.at], { own, sounds: theirs } = s.patterns[n];
+      s.patterns[n] = { ...copied(from), own, sounds: theirs };
+      if (to.endsWith('+')) Object.assign(s.patterns[n], { own: true, sounds: { ...from.sounds } });
+    }));
+  }
+
+  function ownToggle(seq) {
+    const box = make('input', { type: 'checkbox', checked: !!seq.patterns[seq.at].own });
+    box.onchange = () => { morphing = null; steps((s) => { s.patterns[s.at].own = box.checked; }); };
+    return make('label', { className: 'ownSounds', title: `On: changes to the sounds while pattern ${'abcdefghijkl'[seq.at]} is shown are its own. Off: it uses the shared sounds (its own are kept for later).` }, box, `Own sounds for ${'abcdefghijkl'[seq.at]}`);
   }
 
   function sequencer() {
-    const seq = kit().seq, p = seq.patterns[seq.at];
-    const letters = seq.patterns.map((q, i) => make('button', { textContent: 'abcdefghijkl'[i], className: `${i === seq.at ? 'on' : ''}${q.rows.some((r) => r.t) ? ' used' : ''}`, onclick: () => steps((s) => { s.at = i; }) }));
-    const row = (ch, key, label) => make('div', { className: `beatRow ${key}` }, make('span', { textContent: label }), ...Array.from({ length: 16 }, (_, i) => make('button', {
+    const seq = seqNow(), p = B.widen(seq.patterns[seq.at], count());
+    const letters = seq.patterns.map((q, i) => make('button', { textContent: 'abcdefghijkl'[i], className: `${i === seq.at ? 'on' : ''}${q.rows.some((r) => r.t) ? ' used' : ''}${q.own ? ' own' : ''}`, onclick: () => steps((s) => {
+      // (Playing a chain that is just the pattern shown, it goes with the one picked.)
+      if (run && s.chain.length === 1 && s.chain[0] === s.at) s.chain = [i];
+      s.at = i;
+    }) }));
+    const row = (ch, key, label) => make('div', { className: `beatRow ${key}` },
+      make('span', key === 't' ? { textContent: label, className: 'pick', title: 'Show this sound’s settings, and play it', onclick: () => choose(ch) } : { textContent: label }), ...Array.from({ length: 16 }, (_, i) => make('button', {
       className: `${(p.rows[ch][key] >> i) & 1 ? 'on' : ''}${i >= p.len ? ' past' : ''}${i % 4 === 0 ? ' beat' : ''}`,
       onclick: () => steps((s) => {
         const r = s.patterns[s.at].rows[ch];
@@ -135,6 +518,7 @@ const BeatUI = (() => {
     })));
     const num = (label, value, min, max, set, title) => {
       const input = make('input', { type: 'number', min, max, value, style: 'width:56px' });
+      input.knobDefault = { 'Times ': 4, 'Steps ': 16, 'Fill ×': 4 }[label];
       input.onchange = () => { const v = Math.max(min, Math.min(max, Math.round(Number(input.value)) || min)); steps((s) => set(s, v)); };
       return make('label', { title }, label, input);
     };
@@ -148,36 +532,55 @@ const BeatUI = (() => {
         picker('Put a ready-made groove in this pattern', 'Grooves…', Object.keys(B.PATTERNS), (name) => steps((s) => { s.patterns[s.at] = B.PATTERNS[name](); })),
         make('button', { textContent: 'Alter', title: 'Change a few steps of this pattern', onclick: () => steps((s) => { s.patterns[s.at] = B.alter(s.patterns[s.at]); }) }),
         make('button', { textContent: 'Clear', onclick: () => steps((s) => { s.patterns[s.at] = B.blank(); }) }),
+        copyPicker(seq),
+        ...(sampled() ? [] : [ownToggle(seq)]),
         make('label', { title: 'The patterns played, one after another, by their letters (aabc)' }, 'Chain ', chain),
         num('Times ', seq.loops, 1, 64, (s, v) => { s.loops = v; }, 'How many times round the chain is written to the track'),
         num('Steps ', p.len, 1, 16, (s, v) => { s.patterns[s.at].len = v; }, 'This pattern’s length'),
         make('label', {}, 'Step ', rate),
-        slider('Swing', seq.swing, 0, 1, () => {}, { show: (v) => `${Math.round(v * 100)}%` }),
+        slider('Swing', seq.swing, 0, 1, () => {}, { home: 0, show: (v) => `${Math.round(v * 100)}%` }),
         num('Fill ×', seq.fill, 2, 8, (s, v) => { s.fill = v; }, 'How many quick hits a fill step makes')),
       make('div', { className: 'beatGrid' },
-        ...kit().channels.map((c, ch) => make('div', { className: `beatLine${ch === chosen ? ' on' : ''}` }, row(ch, 't', `${ch + 1} ${c.name}`), ...(ch === chosen ? [row(ch, 'a', 'accent'), row(ch, 'f', 'fill')] : [])))),
+        ...Array.from({ length: count() }, (_, ch) => make('div', { className: `beatLine${ch === picked() ? ' on' : ''}` }, row(ch, 't', `${ch + 1} ${nameOf(ch)}`), ...(ch === picked() ? [row(ch, 'a', 'accent'), row(ch, 'f', 'fill')] : [])))),
     ];
   }
 
   function show() {
     if (!panel || panel.hidden) return;
-    const head = make('div', { className: 'beatHead' }, ...header());
-    const bars = sequencer();
+    const head = make('div', { className: 'beatHead' }, ...(sampled() ? [make('strong', { textContent: 'STEP PADS' }), make('span', { textContent: track.name }), notesButton(picked()), ...transport('Normal pads')] : header()));
+    const bars = single() ? [] : sequencer();
     // (The swing slider only takes effect once let go, or the screen would be remade under the pointer.)
-    const swing = [...bars[0].querySelectorAll('label')].find((l) => l.textContent.startsWith('Swing'))?.querySelector('input');
+    const swing = [...(bars[0]?.querySelectorAll('label') || [])].find((l) => l.textContent.startsWith('Swing'))?.querySelector('input');
     if (swing) swing.onchange = () => steps((s) => { s.swing = Number(swing.value); });
     const top = panel.scrollTop;
-    panel.replaceChildren(head, make('div', { className: 'beatChannels' }, ...strip()), make('canvas', { className: 'beatWave', width: 1000, height: 70 }),
-      make('div', { className: 'beatKnobs' }, ...knobs()), ...bars);
+    const ch = chosen, at = sampled() ? 0 : current(), sound = sampled() ? null : layer();
+    body.replaceChildren(head, ...(single() ? [] : [make('div', { className: 'beatChannels' }, ...strip())]),
+      ...(sampled() ? [] : [make('canvas', { className: 'beatWave', width: 1000, height: 70 }), layerTabs(), make('div', { className: `beatKnobs${sound.sample ? ' one' : ''}` }, ...knobs())]),
+      ...(sound && !sound.sample && sound.mod === 3 ? [PitchUI.editor({
+        get: () => layer().pitchEnv || B.startEnv(layer()),
+        set: (points) => editLayer(ch, at, (x) => { x.pitchEnv = points; }),
+        done: () => { hear(ch); wave(); },
+        bpm: () => grid().bpm, length: () => layer().oD, key: `${track.id}:${ch}:${at}`,
+      })] : []),
+      ...bars);
+    chainRow();
     panel.scrollTop = top;
     shownStep = -1;
-    wave();
+    shown = look();
+    if (!sampled()) wave();
   }
+  // What the strip shows of a sampler, which its device (below) can change.
+  const look = () => (sampled() ? `${picked()}|${Array.from({ length: count() }, (_, i) => nameOf(i)).join('|')}` : '');
+  let shown = '';
 
   // Lights the step being played.
   function follow() {
     if (!panel || panel.hidden) return;
-    const seq = kit().seq, rate = B.RATES[seq.rate][1];
+    if (!state.tracks.includes(track) || (sampled() && !sliced(track)) || !['Eight drum', 'Drum sound', 'Sampler'].includes(track.instrument)) { close(); return; }
+    if (single()) return;
+    keepChain();
+    if (look() !== shown) { show(); return; }
+    const seq = seqNow(), rate = B.RATES[seq.rate][1];
     let step = -1;
     if (source) {
       const { bpm, offset } = grid();
@@ -193,18 +596,51 @@ const BeatUI = (() => {
     for (const row of panel.querySelectorAll('.beatRow')) [...row.querySelectorAll('button')].forEach((b, i) => b.classList.toggle('now', i === step));
   }
 
-  function close() { panel.hidden = true; clearInterval(timer); showChain(); showRoll(); }
+  // ------------------------------------------------------------ the FX chains
+  // Every track's chain and the master's, under the sequencer: the page's own chain strip is brought
+  // up here while the drum machine is open, and put back when it closes.
+  let body, tabs, chains, moved = [], before = null;
+  function chainRow() {
+    const pick = (t) => { devicesTab = false; state.selected = t; if (allEqs) eqPick = t; showSelected(); chainRow(); };
+    tabs.replaceChildren(make('strong', { textContent: 'FX chains' }),
+      ...state.tracks.map((t) => make('button', { textContent: t.name, className: state.selected === t ? 'on' : '', onclick: () => pick(t) })),
+      make('button', { textContent: 'Master', className: state.selected ? '' : 'on', onclick: () => pick(null) }));
+  }
+  function bring() {
+    before = { selected: state.selected, devices: devicesTab };
+    moved = [$('eqPanel'), $('dock')].map((el) => ({ el, mark: el.parentNode.insertBefore(document.createComment('moved'), el) }));
+    chains.append(...moved.map((m) => m.el));
+    document.body.classList.add('beatOpen');
+  }
+  function putBack() {
+    for (const { el, mark } of moved) mark.replaceWith(el);
+    moved = [];
+    document.body.classList.remove('beatOpen');
+    if (before) { state.selected = state.tracks.includes(before.selected) ? before.selected : null; devicesTab = before.devices; before = null; }
+    showSelected();
+  }
+
+  function close() { if (!panel || panel.hidden) return; endChain(); panel.hidden = true; clearInterval(timer); putBack(); }
 
   function open(t) {
     if (!panel) {
-      panel = make('div', { id: 'beatPanel', hidden: true });
+      body = make('div');
+      tabs = make('div', { className: 'beatChains' });
+      chains = make('div');
+      panel = make('div', { id: 'beatPanel', hidden: true }, body, tabs, chains);
       document.body.append(panel);
       window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !panel.hidden) close(); });
     }
+    endChain();
     track = t;
-    soundOf(track);
+    if (!sampled()) soundOf(track);
+    // (The screen may last have shown another kit with more sounds.)
+    if (!sampled()) chosen = Math.min(chosen, kit().channels.length - 1);
     morphing = null;
+    if (panel.hidden) bring();
     panel.hidden = false;
+    select(track);
+    showChain(); // (its button reads the other way now)
     clearInterval(timer);
     timer = setInterval(follow, 40);
     show();
@@ -212,9 +648,16 @@ const BeatUI = (() => {
 
   function device(t, pick) {
     soundOf(t);
-    return make('section', { className: 'device' }, make('div', { className: 'title', textContent: 'Eight drum' }),
+    if (t.instrument === 'Drum sound') {
+      return make('section', { className: 'device' }, make('div', { className: 'title', textContent: 'Drum sound' }),
+        make('div', { className: 'body' }, make('label', {}, 'Sound ', pick), make('button', { textContent: 'Edit the sound', onclick: () => open(t) }),
+          make('small', { textContent: `${t.drum.channels[0].name}, higher or lower with each note: as it was at middle C.` }),
+          ModRack.panel(t, 'instrument', ModRack.ofInstrument(t), [])));
+    }
+    return make('section', { className: 'device' }, make('div', { className: 'title', textContent: 'Drum machine' }),
       make('div', { className: 'body' }, make('label', {}, 'Sound ', pick), make('button', { textContent: 'Open the drum machine', onclick: () => open(t) }),
-        make('small', { textContent: 'Eight synthesised drums and a pattern sequencer, which writes this track’s notes.' })));
+        make('small', { textContent: `${t.kit.channels.length} synthesised drums and a pattern sequencer, which writes this track’s notes. Right-click a drum’s knob to modulate it.` }),
+        ModRack.panel(t, 'instrument', ModRack.ofInstrument(t), [])));
   }
 
   $('addBeat').onclick = () => {
@@ -231,5 +674,5 @@ const BeatUI = (() => {
     open(t);
   };
 
-  return { device, open };
+  return { device, open, close, patFor: (t) => (panel && !panel.hidden && track === t && !sampled() ? kit().seq.at : undefined), showing: (t) => !!panel && !panel.hidden && track === t };
 })();

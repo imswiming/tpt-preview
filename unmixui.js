@@ -231,6 +231,7 @@ const UnmixUI = (() => {
     const show_ = (v) => `${Math.round(v * 100)}%`;
     const input = make('input', { type: 'range', min: 0, max, step: 0.01, title });
     input.value = value;
+    input.knobDefault = max / 2; // levels start at 1 of 2, what counts as what at 0.5 of 1
     const out = make('output', { textContent: show_(value) });
     input.oninput = () => { out.textContent = show_(Number(input.value)); apply(Number(input.value)); };
     const row = make('label', { title }, label, input, out);

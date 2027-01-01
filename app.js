@@ -1204,6 +1204,12 @@ function paintLanes() {
     const track = state.tracks[Number(canvas.dataset.index)];
     if (!Frame.visible(canvas, draw)) return;
     const { g, w, h } = fit(canvas);
+    // A folded instrument track shows its notes instead of its sound.
+    if (track.fold && track.midi) {
+      drawFolded(g, w, h, track);
+      marks(g, w, h, []);
+      return;
+    }
     g.fillStyle = '#30353e';
     g.fillRect(0, h / 2, w, 1);
     // Grey is the original; blue is what you hear in Processed; pink is the difference.
@@ -1276,13 +1282,15 @@ function lanes() {
       b.className = on ? 'on' : '';
       b.onclick = click;
       row.append(b);
+      return b;
     };
+    button(track.fold ? '▸' : '▾', false, () => { track.fold = !track.fold; lanes(); }, track.fold ? 'Unfold this track' : 'Fold this track small').className = 'foldBtn';
     const refresh = () => { lanes(); audioChanged(); };
     button(multi ? 'Ref' : 'Use', index === state.reference, () => { state.reference = index; lanes(); changed(true); },
       multi ? 'Line the other tracks up with this one' : 'Work on this track');
     if (multi) {
-      button('M', track.mute, () => { track.mute = !track.mute; refresh(); }, 'Mute');
-      button('S', track.solo, () => { track.solo = !track.solo; refresh(); }, 'Solo');
+      button('M', track.mute, () => { track.mute = !track.mute; refresh(); }, 'Mute').classList.add('keep');
+      button('S', track.solo, () => { track.solo = !track.solo; refresh(); }, 'Solo').classList.add('keep');
     }
     if (multi && !track.midi && index !== state.reference) {
       button('⇆', false, () => findPositions(index), 'Find positions that change the tone without cancelling');
@@ -1293,6 +1301,7 @@ function lanes() {
     button('✕', false, () => remove(index), 'Remove');
     const gain = document.createElement('input');
     gain.type = 'range';
+    gain.knobDefault = 1;
     gain.min = 0;
     gain.max = 1.5;
     gain.step = 0.05;
@@ -1330,9 +1339,10 @@ function lanes() {
       else draw();
     };
     if (track === state.selected) lane.classList.add('selected');
+    if (track.fold) lane.classList.add('folded');
     head.addEventListener('pointerdown', () => select(track));
     lane.append(head, canvas);
-    if (typeof autoPanel === 'function') lane.append(autoPanel(track, index));
+    if (typeof autoPanel === 'function' && !track.fold) lane.append(autoPanel(track, index));
     return lane;
   }));
   // The master has a lane of its own once it has curves.

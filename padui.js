@@ -150,6 +150,7 @@ const PadUI = (() => {
     [[layers[picked], picked]].forEach(([layer, n]) => {
       const number = (key, label, step, min, max, title, blank) => {
         const input = make('input', { type: 'number', step, min, max, value: layer[key] ?? '', placeholder: blank || '', title });
+        if (!blank) input.knobDefault = 0;
         const take = () => { layer[key] = input.value === '' && blank ? null : Math.max(min, Math.min(max, Number(input.value) || 0)); };
         // (A number half typed reads as empty: it waits.)
         input.oninput = () => { if (input.value !== '') { take(); live(); } };
@@ -182,6 +183,7 @@ const PadUI = (() => {
         const tabs = layer.envs.map((e) => make('button', { textContent: PadMix.TARGETS[e.target].name, className: e === env ? 'on' : '', onclick: () => { openEnv.set(layer.data, e.target); showChain(); } }));
         const info = PadMix.TARGETS[env.target];
         const amount = make('input', { type: 'number', step: 1, min: -48, max: 48, value: env.amount });
+        amount.knobDefault = info.amount;
         const turn = () => { env.amount = Math.max(-48, Math.min(48, Number(amount.value) || 0)); };
         amount.oninput = () => { if (amount.value !== '') { turn(); live(); } };
         amount.onchange = () => { turn(); amount.value = env.amount; remake(); hear(true); };
@@ -195,6 +197,7 @@ const PadUI = (() => {
         const rate = [];
         if (env.loop?.mode === 'hz') {
           const hz = make('input', { type: 'number', min: 0.01, max: 2000, step: 0.1, value: env.loop.hz });
+          hz.knobDefault = 8;
           const spin = () => { env.loop.hz = Math.max(0.01, Math.min(2000, Number(hz.value) || 1)); };
           hz.oninput = () => { if (hz.value !== '') { spin(); live(); } };
           hz.onchange = () => { spin(); hz.value = env.loop.hz; remake(); hear(true); };

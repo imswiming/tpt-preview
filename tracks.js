@@ -76,7 +76,7 @@ function instrumentDevice(track) {
   if (track.instrument === 'Drum synth') return DrumUI.device(track, pick);
   if (track.instrument === 'Slice sequencer') return SliceUI.device(track, pick);
   if (track.instrument === 'Patch synth') return PatchUI.device(track, pick);
-  if (track.instrument === 'Eight drum') return BeatUI.device(track, pick);
+  if (track.instrument === 'Eight drum' || track.instrument === 'Drum sound') return BeatUI.device(track, pick);
   if (track.instrument === 'Resynth') return ResynthUI.device(track, pick);
   if (track.instrument === 'Paint') return PaintUI.device(track, pick);
   if (track.instrument === 'Granular') return CloudUI.device(track, pick);
@@ -168,6 +168,9 @@ function setSlicing(track, how) {
   if (first) Object.assign(sample, { data: first.data, sr: first.sr, name: first.name });
   cut(sample);
   // Rows mean slices or keys, never both, so notes don't carry over between the two.
+  // (Nor do the step pads' steps and mutes.)
+  delete sample.seq;
+  delete sample.mute;
   if (was !== sliced(track)) {
     track.notes = [];
     sample.mode = sliced(track) ? 'once' : 'held';
@@ -325,6 +328,7 @@ function samplerControls(track) {
   const slider = (key, label, min, max, step, show) => {
     const input = make('input', { type: 'range', min, max, step });
     input.value = sample[key];
+    input.knobDefault = emptySampler()[key];
     const output = make('output', { textContent: show(sample[key]) });
     input.oninput = () => { sample[key] = Number(input.value); output.textContent = show(sample[key]); instrumentMoved(track, sliced(track) ? Midi.SLICE_BASE : sample.root); };
     input.onchange = () => { notesChanged(track); audition(track, sliced(track) ? Midi.SLICE_BASE : sample.root); };
@@ -348,6 +352,7 @@ function samplerControls(track) {
       const input = make('input', { type: 'range', min, max, step });
       const shown = () => { const v = get(key); return v === null || v === undefined ? fallback : v; };
       input.value = shown();
+      input.knobDefault = D[key] ?? fallback;
       const output = make('output', { textContent: show(shown()) });
       input.oninput = () => { change(key, Number(input.value)); output.textContent = show(Number(input.value)); instrumentMoved(track, Midi.SLICE_BASE + i); };
       input.onchange = done;
@@ -390,10 +395,10 @@ function samplerControls(track) {
       dial('volDb', 'Volume', -36, 12, 0.5, (v) => `${v} dB`), dial('pan', 'Pan', -1, 1, 0.01, (v) => (v === 0 ? 'C' : v < 0 ? `L${Math.round(-v * 100)}` : `R${Math.round(v * 100)}`))];
   };
   const sensitivity = sample.slicing === 'hits' ? [make('label', { title: 'How easily a hit is found: higher cuts more slices' }, 'Sensitivity ',
-    Object.assign(make('input', { type: 'range', min: 0.05, max: 1, step: 0.01 }), { value: sample.sens ?? 0.6, onchange(e) { sample.sens = Number(e.target.value); sample.per = null; cut(sample); notesChanged(track); showChain(); showRoll(); } }))] : [];
+    Object.assign(make('input', { type: 'range', min: 0.05, max: 1, step: 0.01 }), { knobDefault: 0.6, value: sample.sens ?? 0.6, onchange(e) { sample.sens = Number(e.target.value); sample.per = null; cut(sample); notesChanged(track); showChain(); showRoll(); } }))] : [];
   const about = padded(sample) ? 'Each pad plays its own sound, on its own row of the grid.'
     : sample.slices ? `${sample.name}: ${sample.slices.length - 1} slices, one on each pad and row of the grid.` : sample.name;
-  return [actions, make('small', { textContent: about }), ...(padded(sample) ? [] : [canvas]), ...(sliced(track) ? [drumPads(track)] : []),
+  return [actions, make('small', { textContent: about }), ...(padded(sample) ? [] : [canvas]), ...(sliced(track) ? [make('button', { className: 'stepPads', textContent: BeatUI.showing(track) ? 'Normal pads' : 'Step pads', title: 'The slices as drum machine sounds, with a step sequencer', onclick: () => (BeatUI.showing(track) ? BeatUI.close() : BeatUI.open(track)) }), drumPads(track)] : []),
     make('label', {}, 'Mode ', chop), ...(sliced(track) ? [] : [make('label', {}, 'Root note ', root)]), make('label', {}, 'Plays ', mode),
     slider('attack', 'Attack', 0, 0.5, 0.001, ms), slider('release', 'Release', 0.005, 2, 0.005, ms),
     slider('gainDb', 'Level', -36, 12, 0.5, (v) => `${v} dB`), ...sensitivity, ...perSlice(),
@@ -485,6 +490,7 @@ function effectDevice(track, fx, index) {
     // An effect made before a control existed takes its starting value.
     if (fx.params[key] === undefined) fx.params[key] = start;
     input.value = log ? Math.log(fx.params[key] / min) / Math.log(max / min) : fx.params[key];
+    input.knobDefault = log ? Math.log(start / min) / Math.log(max / min) : start;
     const output = make('output', { textContent: `${fx.params[key]}${unit}` });
     input.oninput = () => {
       fx.params[key] = log ? Number((min * (max / min) ** Number(input.value)).toFixed(step < 1 ? 2 : 0)) : Number(input.value);
@@ -719,8 +725,9 @@ function flangerPad(track, fx) {
 // The frequencies are easier typed than found on a slider.
 function typedControls(body, fx) {
   [...body.querySelectorAll('input[type=range]')].forEach((slider, i) => {
-    const [key, , min, max, step, , unit] = Engine.FX[fx.type].controls[i];
+    const [key, , min, max, step, start, unit] = Engine.FX[fx.type].controls[i];
     const box = make('input', { type: 'number', min, max, step, value: fx.params[key] });
+    box.knobDefault = start;
     box.onchange = () => {
       fx.params[key] = Math.max(min, Math.min(max, Number(box.value) || 0));
       box.value = fx.params[key];
@@ -783,6 +790,7 @@ function vstControls(body, fx) {
     }
     const input = make('input', { type: 'range', min: p.min ?? 0, max: p.max ?? 1, step: p.step || 'any' });
     input.value = value;
+    input.knobDefault = p.default;
     const show = (v) => `${Number(Number(v).toFixed(2))} ${p.unit || ''}`;
     const output = make('output', { textContent: show(value) });
     input.oninput = () => { output.textContent = show(input.value); turn(p.key, Number(input.value)); };
@@ -908,11 +916,13 @@ function showChain() {
 // piano roll. Move a note up or down to retune it, drag its end to stretch it, delete it, copy it. A
 // note that is not touched plays exactly what was recorded.
 const noteSettings = { voices: 4, sensitivity: 0.5, minMs: 80 };
+const NOTE_DEFAULTS = { ...noteSettings };
 
 function notesDevice(track) {
   const slider = (key, label, min, max, step, unit = '') => {
     const input = make('input', { type: 'range', min, max, step, value: noteSettings[key] });
     const out = make('output', { textContent: `${noteSettings[key]}${unit}` });
+    input.knobDefault = NOTE_DEFAULTS[key];
     input.oninput = () => { noteSettings[key] = Number(input.value); out.textContent = `${noteSettings[key]}${unit}`; };
     return make('label', {}, label, input, out);
   };
@@ -1117,6 +1127,7 @@ const soundOf = (track) => (track.instrument === 'Granular' ? (track.granular = 
     : track.instrument === 'Paint' ? (track.paint = track.paint || Paint.fresh())
     : track.instrument === 'Resynth' ? (track.resynth = track.resynth || Resynth.fresh())
     : track.instrument === 'Eight drum' ? (track.kit = track.kit || BeatSynth.fresh())
+    : track.instrument === 'Drum sound' ? (track.drum = track.drum || BeatSynth.single(BeatSynth.fresh(), 0))
     : track.instrument === 'Patch synth' ? (track.patch = track.patch || Modular.PRESETS.synth['Simple saw']()) : track.sample);
 
 const setAudio = (track, audio) => {
@@ -1244,6 +1255,20 @@ function addMidiTrack() {
   select(track);
 }
 
+// A folded track's notes, small: rows of hits for drums, a little piano roll for keys.
+function drawFolded(g, w, h, track) {
+  const { rows, notes } = Midi.foldRows(track.notes, named(track));
+  const each = (h - 2) / rows;
+  g.fillStyle = '#4cc2ff';
+  for (const [start, length, row, velocity] of notes) {
+    const x = xOf(beatsToSample(start), w), end = xOf(beatsToSample(start + length), w);
+    if (end < 0 || x > w) continue;
+    g.globalAlpha = 0.45 + 0.55 * velocity;
+    g.fillRect(x, 1 + row * each, Math.max(2, end - x - 1), Math.max(2, each - 1));
+  }
+  g.globalAlpha = 1;
+}
+
 // ------------------------------------------------------------------ piano roll
 
 const ROW = 14;
@@ -1260,14 +1285,14 @@ function rollPitches(track) {
     return Array.from({ length: high - low + 1 }, (_, i) => high - i);
   }
   if (track.instrument === 'Drum kit') return [...Midi.DRUMS].reverse().map((d) => d.pitch);
-  if (track.instrument === 'Eight drum') return Array.from({ length: 8 }, (_, i) => BeatSynth.BASE + 7 - i);
+  if (track.instrument === 'Eight drum') return Array.from({ length: soundOf(track).channels.length }, (_, i, all) => BeatSynth.BASE + soundOf(track).channels.length - 1 - i);
   if (sliced(track)) return Array.from({ length: padded(track.sample) ? PADS : track.sample.slices.length - 1 }, (_, i) => Midi.SLICE_BASE + i).reverse();
   if (track.instrument === 'Note edit') return Array.from({ length: 72 }, (_, i) => 96 - i);
   return Array.from({ length: 48 }, (_, i) => 83 - i);
 }
 const rowHeight = (track) => (track.instrument === 'Drum kit' ? ROW * 2 : named(track) ? ROW * 1.5 : ROW);
 const rowName = (track, p) => {
-  if (track.instrument === 'Eight drum') return `${p - BeatSynth.BASE + 1} ${soundOf(track).channels[p - BeatSynth.BASE].name}`;
+  if (track.instrument === 'Eight drum') return `${p - BeatSynth.BASE + 1} ${soundOf(track).channels[p - BeatSynth.BASE]?.name || ''}`;
   if (!sliced(track)) return Midi.DRUMS.find((d) => d.pitch === p).name;
   const i = p - Midi.SLICE_BASE;
   return padded(track.sample) ? `${i + 1} ${(track.sample.pads[i]?.name || '').slice(0, 9)}` : `Slice ${i + 1}`;
@@ -1428,8 +1453,10 @@ function noteTimes(track, held, seconds) {
 // That note as a recording.
 function oneNote(track, pitch, held, seconds) {
   const times = noteTimes(track, held, seconds);
-  return Midi.channels([{ pitch, start: 0, length: times.held }], track.instrument, state.sr, 120, 0, times.length, soundOf(track));
+  return Midi.channels([{ pitch, start: 0, length: times.held, ...patOf(track) }], track.instrument, state.sr, 120, 0, times.length, soundOf(track));
 }
+// A key tried while the drum machine shows a pattern is heard as that pattern has it.
+const patOf = (track) => { const pat = typeof BeatUI === 'undefined' ? undefined : BeatUI.patFor(track); return pat === undefined ? {} : { pat }; };
 
 // Plays one note now: in the audio thread if this instrument can be, else worked out here. What is
 // returned lets it go.
@@ -1438,8 +1465,8 @@ function playNote(track, pitch, held, seconds, holding) {
   // (The limits on length are for a note tried out; a held one gets all of it.)
   if (holding) times.length = Math.max(times.length, Math.round(state.sr * seconds));
   const let_go = holding
-    ? Instruments.press(track, { pitch, start: 0, length: LONGEST * 2 }, LONGEST * state.sr) // (beats at 120 a minute)
-    : Instruments.press(track, { pitch, start: 0, length: times.held }, times.length);
+    ? Instruments.press(track, { pitch, start: 0, length: LONGEST * 2, ...patOf(track) }, LONGEST * state.sr) // (beats at 120 a minute)
+    : Instruments.press(track, { pitch, start: 0, length: times.held, ...patOf(track) }, times.length);
   if (let_go) return let_go;
   // A looping painted sound held down goes round till the key comes up, however long that is.
   const painted = holding && track.instrument === 'Paint' ? soundOf(track) : null;
@@ -1464,7 +1491,7 @@ function audition(track, pitch, note) {
     playOnce(Midi.channels([{ ...note, start: 0 }], 'Note edit', state.sr, bpm, 0, Math.round(state.sr * seconds), { ...soundOf(track), keepResidual: false }));
     return;
   }
-  playNote(track, pitch, 0.5, 0.6);
+  playNote(track, pitch, 0.5, track.instrument === 'Drum sound' ? 3 : 0.6);
 }
 
 // The computer keyboard plays every instrument track with its MIDI button on, laid out as in Ableton: the middle row are the
@@ -1475,7 +1502,7 @@ let keyOctave = 4;
 function playKey(track, step) {
   // Drums, slices and pads are rows rather than pitches: the keys run through them in order.
   if (track.instrument === 'Drum kit') return Midi.DRUMS[step] && sound(track, Midi.DRUMS[step].pitch);
-  if (track.instrument === 'Eight drum') return step < 8 ? sound(track, BeatSynth.BASE + step) : null;
+  if (track.instrument === 'Eight drum') return step < soundOf(track).channels.length ? sound(track, BeatSynth.BASE + step) : null;
   if (sliced(track)) {
     const i = step + 12 * (keyOctave - 4), count = padded(track.sample) ? PADS : track.sample.slices.length - 1;
     return i >= 0 && i < count && (!padded(track.sample) || track.sample.pads[i]) ? hitPad(track, i) : null;
@@ -1560,6 +1587,12 @@ function sound(track, pitch) {
   if (track.instrument === 'Drum kit' || track.instrument === 'Eight drum') {
     hitDown(track, pitch, 0.25);
     playNote(track, pitch, 0.8, 1.5);
+    return null;
+  }
+  // (A drum sound is struck too, and rings out however soon the key comes up; lower notes ring longer.)
+  if (track.instrument === 'Drum sound') {
+    hitDown(track, pitch, 0.25);
+    playNote(track, pitch, 0.8, 8);
     return null;
   }
   const written = noteDown(track, pitch);

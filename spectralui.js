@@ -111,6 +111,7 @@ function spectralControls(track) {
   const row = (key, label, min, max, step, show, during) => {
     const input = make('input', { type: 'range', min, max, step });
     input.value = sound[key];
+    input.knobDefault = { position: 0, speed: 1, attack: 0.005, release: 0.08, blur: 0, tilt: 0, gainDb: 0 }[key];
     const output = make('output', { textContent: show(sound[key]) });
     input.oninput = () => { sound[key] = Number(input.value); output.textContent = show(sound[key]); if (during) during(); instrumentMoved(track, during ? undefined : sound.root); };
     input.onchange = () => { settle(); audition(track, sound.root); };

@@ -4,6 +4,9 @@
 
 const PaintWave = (host) => {
   const { P, make, button, choice, slider } = host;
+  // A knob with where double-click puts it back to (the builder's own go by the paint brush's).
+  const homed = (home, row) => { row.querySelector('input').knobDefault = home; return row; };
+  const BRUSH_START = { size: 1, strength: 1, hardness: 0.5 };
   const spec = () => host.spec();
   const rate = () => state.sr || 48000;
   const samples = () => Math.max(64, Math.round(P.length(spec(), grid().bpm) * rate()));
@@ -11,7 +14,7 @@ const PaintWave = (host) => {
 
   let canvas, over, root;
   let tool = 'pencil', chosen = 0, view = [0, 1], linked = true, shapeNote = 57;
-  const brush = { size: 1, strength: 1, hardness: 0.5 };
+  const brush = { ...BRUSH_START };
   // The selection: { kind: 'wave', a, b } in samples, or { kind: 'paint', region } in cells.
   let sel = null, clip = null, keepPitch = true, semis = 2, pasteMode = 'replace';
   // An envelope being drawn over the selection ('pitch' or 'volume'); `session` holds what it started from.
@@ -518,9 +521,9 @@ const PaintWave = (host) => {
       make('label', { title: 'Keep the spectrogram showing the same stretch of time' }, only, ' Zoom spectrogram too'),
       make('small', { className: 'waveInfo' }));
     root.querySelector('.waveBrush').replaceChildren(
-      slider('Size ', brush.size, 1, 200, 1, (v) => (v <= 1 ? 'exact' : `${v} px`), (v) => { brush.size = v; }, 'How wide the brush is on screen; 1 draws exact samples'),
-      slider('Strength ', brush.strength, 0.05, 1, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => { brush.strength = v; }, 'How far towards what you draw each pass goes'),
-      slider('Hardness ', brush.hardness, 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => { brush.hardness = v; }, 'Soft edge to hard edge'),
+      homed(BRUSH_START.size, slider('Size ', brush.size, 1, 200, 1, (v) => (v <= 1 ? 'exact' : `${v} px`), (v) => { brush.size = v; }, 'How wide the brush is on screen; 1 draws exact samples')),
+      homed(BRUSH_START.strength, slider('Strength ', brush.strength, 0.05, 1, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => { brush.strength = v; }, 'How far towards what you draw each pass goes')),
+      homed(BRUSH_START.hardness, slider('Hardness ', brush.hardness, 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => { brush.hardness = v; }, 'Soft edge to hard edge')),
       choice('Shape pitch ', String(shapeNote), notes, (v) => { shapeNote = Number(v); }, 'The pitch the sine, triangle, saw and square brushes paint'));
     const op = (text, name, title) => button(text, title || '', () => operate(name));
     const toggle = (text, kind, title) => button(text, title, () => { envelope = envelope === kind ? null : kind; session = null; marks = null; bar(); }, envelope === kind ? 'on' : '');
@@ -569,7 +572,7 @@ const PaintWave = (host) => {
         button('✕', 'Delete layer', () => change(layers().filter((_, n) => n !== at), Math.max(0, at - 1))),
         button('Clear', 'Remove everything drawn on this layer', () => set(at, { spans: [] }))),
       choice('Blend ', l.mode, MODES, (v) => set(at, { mode: v }), 'Replace what is below, add to it or take from it'),
-      slider('Level ', l.level, 0, 2, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => { setCurrent({ ...current(), level: v }); host.commit(); }, 'How loud this layer\'s drawing is')]));
+      homed(1, slider('Level ', l.level, 0, 2, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => { setCurrent({ ...current(), level: v }); host.commit(); }, 'How loud this layer\'s drawing is'))]));
   }
 
   // Keys for the selection; true if one was used.

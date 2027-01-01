@@ -3,6 +3,18 @@
 // own; they are put back into the page's own units here, so that the rest of the code need not know.
 'use strict';
 
+// A press says nothing of how many came before it (`detail` is 0 on a pointerdown), so a second
+// quick one in the same place is marked here: the graphs take that as a double-click.
+(() => {
+  let last = null;
+  window.addEventListener('pointerdown', (e) => {
+    if (e.button) return;
+    const twice = !!last && !last.twice && e.timeStamp - last.time < 400 && Math.hypot(e.screenX - last.x, e.screenY - last.y) < 8;
+    last = { time: e.timeStamp, x: e.screenX, y: e.screenY, twice };
+    Object.defineProperty(e, 'detail', { value: twice ? 2 : 1 });
+  }, true);
+})();
+
 (() => {
   const Z = 0.9, root = document.documentElement;
   root.style.zoom = Z;

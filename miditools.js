@@ -63,6 +63,7 @@ const MidiTools = (() => {
   const tick = (label, on, set, title) => make('label', { title }, make('input', { type: 'checkbox', checked: on, onchange() { set(this.checked); } }), ` ${label}`);
   const dial = (label, value, min, max, step, show, set, title) => {
     const input = make('input', { type: 'range', min, max, step, value }), out = make('output', { textContent: show(value) });
+    input.knobDefault = { Swing: fresh().motion.swing, Density: fresh().motion.density }[label];
     input.oninput = () => { set(Number(input.value)); out.textContent = show(Number(input.value)); };
     return make('label', { title }, label, input, out);
   };

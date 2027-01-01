@@ -5,7 +5,7 @@
 const Instruments = (() => {
   // A track whose notes can be played as they come. A sound under an instrument with effects of its
   // own (see renderSubs) is still worked into the track's audio first.
-  const recorded = ['Eight drum', 'Sampler', 'Slice sequencer', 'Patch synth', 'Spectral', 'Granular'];
+  const recorded = ['Eight drum', 'Drum sound', 'Sampler', 'Slice sequencer', 'Patch synth', 'Spectral', 'Granular'];
   const plays = (track) => !!(track.midi && Midi.playable(track.instrument) && (!recorded.includes(track.instrument) || soundOf(track)) && !(subsFor(track) && subHasFx(track)) && !BlueNotes.has(track) && !(track.instrument === 'Sampler' && track.sample && track.sample.natural));
 
   // Slices with settings of their own are cut and stretched here, once, rather than in the audio thread.
@@ -47,13 +47,21 @@ const Instruments = (() => {
       return Live.pack({ instrument, bpm, sample: { voice, hits } }, idOf, buffers);
     }
     // The drum machine's hits are made here too; the audio thread only plays them.
-    if (instrument === 'Eight drum') {
-      const kit = soundOf(track), hits = {};
+    if (instrument === 'Eight drum' || instrument === 'Drum sound') {
+      const kit = soundOf(track), hits = {}, rate = sr || state.sr;
+      const links = Midi.linksOf(drive), beat = (60 / bpm) * rate, start = grid().offset * rate;
+      // (Where a hit depends on the note's pattern or on modulators, the player is told enough to name it.)
+      let named = !!links;
       for (const n of notes) {
-        const key = BeatSynth.hitKey(n), ch = n.pitch - BeatSynth.BASE;
-        if (ch >= 0 && ch < 8 && !hits[key]) hits[key] = BeatSynth.cached(kit.channels[ch], Number(key.split(':')[1]), sr || state.sr, ch + 1);
+        // (A drum sound is the one sound at every pitch.)
+        const ch = kit.root !== undefined ? 0 : n.pitch - BeatSynth.BASE;
+        if (ch < 0 || ch >= kit.channels.length) continue;
+        const made = Midi.beatHit(kit, n, links, rate, Midi.timingOf(n, Math.max(0, Math.round(start + n.start * beat)), Math.round(n.length * beat)));
+        const plain = BeatSynth.hitKey(kit.root !== undefined ? { ...n, pitch: BeatSynth.BASE } : n), velocity = Number(plain.split(':')[1]);
+        if (made.key !== plain) named = true;
+        if (!hits[made.key]) hits[made.key] = BeatSynth.cached(made.channel, velocity, rate, kit.seed || ch + 1, bpm);
       }
-      return Live.pack({ instrument, bpm, sample: { hits, mute: kit.mute, master: kit.master, chokes: kit.channels.map((c) => c.choke) } }, idOf, buffers);
+      return Live.pack({ instrument, bpm, sample: { hits, mute: kit.mute, master: kit.master, chokes: kit.channels.map((c) => c.choke), ...(kit.root !== undefined ? { root: kit.root, seed: kit.seed } : {}), ...(named ? { channels: kit.channels, seq: kit.seq } : {}) } }, idOf, buffers);
     }
     if (instrument === 'Sampler') {
       const sample = soundOf(track);
@@ -64,7 +72,7 @@ const Instruments = (() => {
     const preset = Synth.PRESETS[instrument];
     return { instrument, bpm, preset: preset && { ...preset, audio: undefined } };
   }
-  const notesOf = (track) => MidiTools.played(track).map(({ pitch, start, length, fine, velocity, glide }) => ({ pitch, start, length, fine, velocity, glide }));
+  const notesOf = (track) => MidiTools.played(track).map(({ pitch, start, length, fine, velocity, glide, pat }) => ({ pitch, start, length, fine, velocity, glide, ...(pat === undefined ? {} : { pat }) }));
 
   // What the player needs to play a track: see Midi.player. Its recordings go into `buffers`.
   function spec(track, buffers) {

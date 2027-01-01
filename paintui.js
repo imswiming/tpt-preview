@@ -236,8 +236,12 @@ const PaintUI = (() => {
   }
 
   // ------------------------------------------------------------------ controls
+  // Where each knob starts, by its name.
+  const HOMES = { 'Opacity ': 1, 'Loop blend ': 0, 'One pass ': Math.log10(P.fresh().seconds), '× ': 0, 'Level ': 0, 'Width ': P.BRUSH.width, 'Height ': P.BRUSH.height,
+    'Hardness ': P.BRUSH.hardness, 'Strength ': P.BRUSH.strength, 'Harmonics ': P.BRUSH.harmonics, 'Fall-off ': P.BRUSH.falloff };
   const slider = (label, value, min, max, stepBy, text, set, title) => {
     const input = make('input', { type: 'range', min, max, step: stepBy, value }), out = make('output', { textContent: text(value) });
+    input.knobDefault = HOMES[label];
     input.oninput = () => { const v = Number(input.value); out.textContent = text(v); set(v); };
     return make('label', { title: title || '' }, label, input, out);
   };

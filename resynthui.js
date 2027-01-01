@@ -244,8 +244,10 @@ const ResynthUI = (() => {
       ...Object.keys(DEMOS).map((name) => make('button', { textContent: name, onclick: () => take(DEMOS[name](48000), 48000, name) })),
       make('button', { textContent: 'Close', onclick: () => { panel.hidden = true; showChain(); showRoll(); } }));
     if (!s.model) { panel.replaceChildren(head, make('p', { textContent: 'Load a recording (a drum hit, a note, a pad): it is taken apart into moving sine waves and leftover noise, which you can then change.' })); return; }
+    const f = R.fresh(), HOMES = { 'Loop from': f.loopStart, 'Loop length': f.loopMs, Speed: f.speed, Release: f.release, 'Delay time': f.delayMs, 'Reverb size': f.size, Position: f.position };
     const slider = (label, value, min, max, step, text, set, title) => {
       const input = make('input', { type: 'range', min, max, step, value }), out = make('output', { textContent: text(value) });
+      input.knobDefault = HOMES[label];
       input.oninput = () => { const v = Number(input.value); out.textContent = text(v); set(v); };
       input.onchange = hear;
       return make('label', { title }, label, input, out);

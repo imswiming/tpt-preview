@@ -383,5 +383,29 @@ const PatchScope = (() => {
     return probes.map((_, i) => dial.run.probe(i));
   }
 
-  return { sync, clear, now, heard };
+  // With nothing sounding, what would come into those taps: the patch run a moment on a middle C
+  // (an effect's, on its track from `at` seconds), for a spectrum to show before anything is played.
+  function still(open, probes, taps, at = 0) {
+    const sr = state.sr || 48000, audio = open.kind === 'effect' ? open.heard()?.audio : null, from = Math.round(at * sr), patch = open.patch();
+    let done = 0;
+    const env = {
+      sr, over: 1, bpm: grid().bpm || 120, seed: 1,
+      pitch: () => 60, gate: () => 1, velocity: () => 1,
+      left: () => (audio ? audio[0][from + done] || 0 : 0),
+      right: () => (audio ? audio[audio.length - 1][from + done] || 0 : 0),
+      macro: (w) => (patch.macros || [])[w] || 0,
+      time: () => at + done / sr,
+    };
+    const run = Modular.compile(patch, env, new Map(), probes), rings = taps.map(() => new Float32Array(HEARD));
+    for (; done < 2 * HEARD; done++) {
+      run();
+      for (let g = 0; g < taps.length; g++) {
+        let v = 0;
+        for (const i of taps[g]) v += run.probe(i) || 0;
+        rings[g][done % HEARD] = v;
+      }
+    }
+    return rings;
+  }
+  return { sync, clear, now, heard, still };
 })();

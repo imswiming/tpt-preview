@@ -62,6 +62,7 @@ const RidgelineUI = (() => {
       } else {
         const [lo, hi] = R.RANGES[key];
         input = el('input', { type: 'range', min: lo * scale, max: hi * scale, step, value: params[key] * scale, title: `${name} (${kind})` });
+        input.knobDefault = R.fresh()[key] * scale;
         shown = el('output', { textContent: `${input.value} ${kind}` });
         input.oninput = () => { shown.textContent = `${input.value} ${kind}`; set(key, Number(input.value) / scale); };
         input.dataset.autoKey = key;

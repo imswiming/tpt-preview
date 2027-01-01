@@ -788,6 +788,8 @@ function showBand() {
 function showBandMods(band) {
   $('bandMods').replaceChildren(modList(band, bandInfo, state.selected, () => { showBand(); audioChanged(); }));
 }
+// (As a newly added band has them. A band's frequency has no one default.)
+for (const [id, value] of Object.entries({ bandGain: 0, bandQ: 1, bandThreshold: 6, bandAttack: 10, bandRelease: 100, bandDrive: 12, bandLevel: -30, bandRatio: 4, bandSharpness: 5 })) $(id).knobDefault = value;
 for (const [id, key] of [['bandFreq', 'freq'], ['bandGain', 'gain'], ['bandQ', 'q']]) {
   $(id).closest('label').oncontextmenu = (e) => {
     const band = eq.bands[eq.selected];

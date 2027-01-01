@@ -143,6 +143,12 @@
   body.multi .device .only-single { display: none; }
   input[type=range] { accent-color: var(--accent); }
   .lane.selected > .head { box-shadow: inset 3px 0 0 var(--accent); background: #2a2f38; }
+  .lane.folded > .head { flex-direction: row; align-items: center; padding-top: 3px; padding-bottom: 3px; }
+  .lane.folded > .head > :not(.name):not(.row):not(.meter) { display: none; }
+  .lane.folded > .head > .name { flex: 1; min-width: 0; }
+  .lane.folded > .head > .row { flex-wrap: nowrap; }
+  .lane.folded > .head > .row > :not(.foldBtn):not(.keep) { display: none; }
+  .lane.folded > canvas { height: 32px; }
   #dockTabs { flex: none; display: flex; gap: 6px; align-items: center; padding: 3px 8px; background: var(--panel); border-top: 2px solid #000; }
   #dockTabs button { font-size: 12px; padding: 1px 10px; }
   #dockTabs small { color: var(--dim); font-size: 11px; }
@@ -236,6 +242,8 @@
   #patchWorld > * { cursor: auto; }
   #patchCables { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 2; }
   .patchModule.active { outline: 2px solid #fff8; z-index: 5; }
+  .eqDials { display: flex; justify-content: space-around; gap: 6px; }
+  .eqDials label { display: flex; flex-direction: column; align-items: center; }
   .patchModule.many { outline: 2px solid #6aa8ff; z-index: 5; }
   #patchBox { position: absolute; z-index: 20; border: 1px dashed #6aa8ff; background: #6aa8ff22; pointer-events: none; }
   .patchModule > .copies { position: absolute; left: 0; bottom: 100%; margin-bottom: 4px; display: flex; gap: 3px; white-space: nowrap; }
@@ -367,7 +375,20 @@
   .beatCh.on .name { outline: 2px solid #ffb454; }
   .beatCh .muted { background: #e0556a; color: #fff; }
   .beatWave { width: 100%; height: 70px; background: #0c1b1e; border-radius: 6px; }
-  .beatKnobs { display: grid; grid-template-columns: 1.2fr 1.2fr 1.2fr .8fr; gap: 8px; margin: 8px 0; }
+  .beatChains { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 12px 0 4px; }
+  .beatChains strong { color: #6fd3c1; margin-right: 6px; }
+  .beatLayers { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+  .beatLayers strong { color: #6fd3c1; }
+  .beatLayers .layer { display: flex; gap: 1px; }
+  .beatLayers .muted { background: #e0556a; color: #fff; }
+  .beatKnobs.one { grid-template-columns: 1fr; }
+  .beatPitch { background: #1b353a; border-radius: 6px; padding: 6px 8px; margin: 8px 0; }
+  .beatPitch .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0; }
+  .beatPitch canvas { display: block; width: 100%; height: 180px; touch-action: none; cursor: crosshair; }
+  .beatPitch label { display: flex; align-items: center; gap: 4px; margin: 0; }
+  body.beatOpen .modMenu, body.beatOpen .modGhost { z-index: 75; }
+  #beatPanel .letters button.own { outline: 1px dashed #ff6f91; }
+  .beatKnobs { display: grid; grid-template-columns: 1.2fr 1.2fr 1.2fr 1.2fr .8fr; gap: 8px; margin: 8px 0; }
   .beatKnobs section { background: #1b353a; border-radius: 6px; padding: 4px 8px 8px; display: flex; flex-wrap: wrap; gap: 6px 10px; align-content: flex-start; }
   .beatKnobs h4 { width: 100%; margin: 2px 0; color: #6fd3c1; letter-spacing: 1px; text-transform: uppercase; font-size: 11px; }
   .beatKnobs label { display: flex; flex-direction: column; align-items: center; margin: 0; min-width: 62px; }
@@ -378,6 +399,8 @@
   #beatPanel .letters button.used { box-shadow: inset 0 -3px #6fd3c1; }
   .beatRow { display: grid; grid-template-columns: 130px repeat(16, 1fr); gap: 3px; margin-bottom: 3px; align-items: center; }
   .beatRow span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #a9c3c7; }
+  .beatRow span.pick { cursor: pointer; }
+  .beatRow span.pick:hover { color: #ffb454; text-decoration: underline; }
   .beatRow button { height: 20px; padding: 0; border-radius: 10px; background: #254247; }
   .beatRow button.beat { background: #32565c; }
   #beatPanel .beatRow button.on { background: #ffb454; }
@@ -1039,6 +1062,7 @@
 <script src="physsim.js"></script>
 <script src="modular.js"></script>
 <script src="beatsynth.js"></script>
+<script src="beatlib.js"></script>
 <script src="resynth.js"></script>
 <script src="paint.js"></script>
 <script src="midi.js"></script>
@@ -1076,6 +1100,7 @@
 <script src="patchui.js"></script>
 <script src="bluenotes.js"></script>
 <script src="noteslices.js"></script>
+<script src="pitchui.js"></script>
 <script src="beatui.js"></script>
 <script src="resynthui.js"></script>
 <script src="paintwave.js"></script>

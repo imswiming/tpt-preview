@@ -299,7 +299,7 @@
     return (i, out) => {
       const p = x.p, [, kind, many] = FILTERS[p.type];
       const dry = i(0), res = clamp(p.res + i(2) * p.resIn, 0, 1), vary = clamp(p.vary + i(3) * p.varIn, 0, 1);
-      const f = clamp(p.cutoff * 2 ** (i(1) * p.amount), 16, Math.min(x.sr * 0.45, 22000));
+      const f = clamp(p.cutoff * 2 ** (i(1) * p.amount) * x.fm, 16, Math.min(x.sr * 0.45, 22000));
       const v = p.drive > 1 ? Math.tanh(dry * p.drive) : dry * p.drive;
       let y = v;
       if (kind === 'low' || kind === 'high' || kind === 'band' || kind === 'peak' || kind === 'notch' || kind === 'all' || kind === 'morph') {
@@ -443,7 +443,7 @@
       for (let y = 0; y < 16; y++) {
         const a = (s.amp[y] += (s.want[y] - s.amp[y]) * glide);
         const note = 15 - y, f = base * 2 ** ((PENTA[note % 5] + 12 * Math.floor(note / 5)) / 12);
-        s.phase[y] = frac(s.phase[y] + f / x.sr);
+        s.phase[y] = frac(s.phase[y] + (f / x.sr) * x.fm);
         if (a < 1e-4 || f > 18000) continue;
         const v = a * Math.sin(TAU * s.phase[y]) / (1 + note * 0.12);
         l += v * (1 - s.pan[y] * 0.8);
@@ -452,7 +452,8 @@
       out[0] = l * 0.45;
       out[1] = r * 0.45;
       // The whole grid read row by row as one cycle of a wave, crossfaded between generations.
-      s.wp = frac(s.wp + clamp((C4 * 2 ** ((x.pitch() - 60 + p.semi) / 12 + i(2))) / x.sr, 0, 0.49));
+      const d = clamp((C4 * 2 ** ((x.pitch() - 60 + p.semi) / 12 + i(2))) / x.sr, 0, 0.49);
+      s.wp = frac(s.wp + (x.fm === 1 ? d : clamp(d * x.fm, -0.49, 0.49)));
       const at = s.wp * 256, n = at | 0, t = at - n;
       const cell = (rows, k) => ((rows[(k >> 4) & 15] >> (k & 15)) & 1 ? 1 : -1);
       const wavetone = (rows) => cell(rows, n) * (1 - t) + cell(rows, (n + 1) & 255) * t;
@@ -500,7 +501,8 @@
       out[2] = s.pulse > 0 ? 1 : 0;
       if (s.pulse > 0) s.pulse--;
       if (s.done && p.mode === 0) return;
-      s.pos += (1000 / (Math.max(0.05, shapeMs(p, x.bpm)) * x.sr)) * (x.wired(1) ? 2 ** (i(1) * p.amount) : 1);
+      s.pos += (1000 / (Math.max(0.05, shapeMs(p, x.bpm)) * x.sr)) * (x.wired(1) ? 2 ** (i(1) * p.amount) : 1) * x.fm;
+      if (s.pos < 0) s.pos = p.mode === 1 ? frac(s.pos) : 0;
       if (s.pos >= 1) {
         s.pulse = Math.round(x.sr * 0.002);
         if (p.mode === 1) s.pos = frac(s.pos); else { s.pos = 1; s.done = true; }
@@ -514,8 +516,9 @@
   // heard as soon as its output is: `per` steps a beat, in time with the song.
   function ownClock(x, s, i, input, per = 2) {
     if (x.wired(input)) return i(input);
-    s.own = (s.own === undefined ? 0 : s.own + (x.bpm * per) / (60 * x.sr));
-    return s.own % 1 < 0.5 ? 1 : 0;
+    s.own = (s.own === undefined ? 0 : s.own + (x.bpm * per * x.fm) / (60 * x.sr));
+    const at = s.own % 1; // (frequency modulation can run it backwards)
+    return (at < 0 ? at + 1 : at) < 0.5 ? 1 : 0;
   }
   const MODULES = {
     // ------------------------------------------------------------ in and out
@@ -576,8 +579,9 @@
           let l = 0, r = 0;
           for (let n = 0; n < 7; n++) {
             const d = clamp((C4 * 2 ** ((semi + (n - 3) * 0.14 * p.spread) / 12)) / x.sr, 0, 0.49);
+            const step = x.fm === 1 ? d : clamp(d * x.fm, -0.49, 0.49);
             const v = wave(2, s.p[n], d, 0.5);
-            s.p[n] = frac(s.p[n] + d);
+            s.p[n] = frac(s.p[n] + step);
             l += v * (n % 2 ? 0.25 : 0.75);
             r += v * (n % 2 ? 0.75 : 0.25);
           }
@@ -663,8 +667,9 @@
           const wander = (Math.sin(TAU * 0.31 * s.t + x.seed) + Math.sin(TAU * 0.83 * s.t + x.seed * 2)) * 0.06 * p.drift;
           const d = clamp((C4 * 2 ** ((p.semi + wander + i(0) * p.depth + x.pitch() - 60) / 12)) / x.sr, 0, 0.49);
           out[0] = (wave(2, s.p, d, 0.5) * p.saw + wave(3, s.p, d, p.width) * p.pulse + wave(1, s.p, d, 0.5) * p.tri + wave(3, s.sub, d / 2, 0.5) * p.sub) * 0.6;
-          s.p = frac(s.p + d);
-          s.sub = frac(s.sub + d / 2);
+          const step = x.fm === 1 ? d : clamp(d * x.fm, -0.49, 0.49);
+          s.p = frac(s.p + step);
+          s.sub = frac(s.sub + step / 2);
         };
       } },
     // Position is where it is playing: moved (by hand, a cable, a curve, a macro) it jumps there,
@@ -698,7 +703,7 @@
             s.at = Math.min(data.length - 2, slices ? slices[want] : want * (data.length - 1));
             s.gain = p.jumpA > 0 ? 0 : 1;
           }
-          const rate = (sr / x.sr) * 2 ** ((p.semi + i(0) * p.depth + (p.track ? x.pitch() - 60 : 0)) / 12);
+          const rate = (sr / x.sr) * 2 ** ((p.semi + i(0) * p.depth + (p.track ? x.pitch() - 60 : 0)) / 12) * x.fm;
           let v = read(data, s.at) * s.gain;
           if (s.gain < 1) s.gain = p.jumpA > 0 ? Math.min(1, s.gain + 1000 / (p.jumpA * x.sr)) : 1;
           if (s.old >= 0) {
@@ -711,7 +716,9 @@
           p.playhead = s.at < 0 ? p.start : Math.min(1, s.at / data.length);
           if (s.at < 0) return;
           if (s.at >= data.length - 1) { if (p.loop) s.at = p.start * data.length; return; }
-          s.at = Math.max(0, s.at + rate);
+          const next = s.at + rate;
+          // (Run backwards past the beginning, a loop goes round to its end.)
+          s.at = next >= 0 ? next : p.loop ? Math.max(0, data.length - 1 + next) : 0;
         };
       } },
     shape: { name: 'Shape', group: 'LFO and time', inputs: [['trig', 'restart'], ['rate', 'rate'], ['at', 'at']], outputs: ['out', '± out', 'end'],
@@ -729,7 +736,9 @@
           let end = 0;
           if (!s.idle) {
             const step = ((x.wired(1) ? 2 ** (i(1) * p.amount) : 1) * 1000) / ((s.up ? p.rise : p.fall) * x.sr);
-            s.p += s.up ? step : -step;
+            s.p += (s.up ? step : -step) * x.fm;
+            // (Run backwards by frequency modulation, it stops at the end it set out from.)
+            if (s.up && s.p < 0) s.p = 0; else if (!s.up && s.p > 1) s.p = 1;
             if (s.p >= 1) { s.p = 1; s.up = false; } else if (s.p <= 0 && !s.up) { s.p = 0; s.up = true; end = 1; s.idle = !p.loop; }
           }
           out[0] = p.curve >= 0 ? s.p + (s.p * s.p * s.p - s.p) * p.curve : s.p + ((1 - (1 - s.p) ** 3) - s.p) * -p.curve;
@@ -803,6 +812,7 @@
         k('bright', 'Brightness', 0, 1, 0.6), list('track', 'Follows keys', ['No', 'Yes'], 1)],
       make(x, s) {
         s.y1 = s.y1 || new Float64Array(8); s.y2 = s.y2 || new Float64Array(8);
+        s.re = s.re || new Float64Array(8); s.im = s.im || new Float64Array(8);
         return (i, out) => {
           const p = x.p, ratios = BODIES[p.body][1], base = C4 * 2 ** ((p.semi + i(1) * 12 + (p.track ? x.pitch() - 60 : 0)) / 12);
           const v = i(0);
@@ -811,6 +821,15 @@
             const f = base * ratios[m];
             if (f > 20000) break;
             const w = (TAU * f) / x.sr, r = Math.exp(-6.9 / ((p.decay / (1 + m * (1 - p.bright))) * x.sr));
+            if (x.fmOn) {
+              // The same ringing, kept as a turning point: it stays steady however fast it is bent.
+              const turn = clamp(w * x.fm, -3, 3), c = Math.cos(turn), n = Math.sin(turn);
+              const re = r * (c * s.re[m] - n * s.im[m]) + v * p.bright ** (m * 0.35), im = r * (n * s.re[m] + c * s.im[m]);
+              s.re[m] = re;
+              s.im[m] = im;
+              sum += re * n + im * c;
+              continue;
+            }
             const y = 2 * r * Math.cos(w) * s.y1[m] - r * r * s.y2[m] + v * Math.sin(w) * p.bright ** (m * 0.35);
             s.y2[m] = s.y1[m];
             s.y1[m] = y;
@@ -828,7 +847,8 @@
           if (sync > 0.5 && !(s.was > 0.5)) s.p = 0;
           s.was = sync;
           out[0] = s.p;
-          s.p = frac(s.p + clamp((C4 * 2 ** ((x.p.semi + i(0) * x.p.depth + x.pitch() - 60) / 12)) / x.sr, 0, 0.49));
+          const d = clamp((C4 * 2 ** ((x.p.semi + i(0) * x.p.depth + x.pitch() - 60) / 12)) / x.sr, 0, 0.49);
+          s.p = frac(s.p + (x.fm === 1 ? d : clamp(d * x.fm, -0.49, 0.49)));
         };
       } },
     bend: { name: 'Phase bend', group: 'Phase', inputs: [['phase', 'phase'], ['mod', 'mod']], outputs: ['phase'],
@@ -873,8 +893,8 @@
           out[0] = shape === 0 ? Math.sin(TAU * p) : shape === 1 ? 1 - 4 * Math.abs(frac(p + 0.25) - 0.5) : shape === 2 ? 2 * p - 1
             : shape === 3 ? 1 - 2 * p : shape === 4 ? (p < 0.5 ? 1 : -1) : shape === 5 ? hash(x.seed + 3, s.n)
               : hash(x.seed + 3, s.n) * (1 - p) + hash(x.seed + 3, s.n + 1) * p;
-          s.p += (x.p.rate * (x.wired(0) ? 2 ** (i(0) * x.p.amount) : 1)) / x.sr;
-          if (s.p >= 1) { s.p = frac(s.p); s.n++; }
+          s.p += (x.p.rate * (x.wired(0) ? 2 ** (i(0) * x.p.amount) : 1) * x.fm) / x.sr;
+          if (s.p >= 1) { s.p = frac(s.p); s.n++; } else if (s.p < 0) { s.p = frac(s.p); s.n--; }
         };
       } },
     clock: { name: 'Clock', group: 'LFO and time', inputs: [['reset', 'reset']], outputs: ['gate'],
@@ -886,7 +906,7 @@
           if (reset > 0.5 && !(s.was > 0.5)) s.p = 0;
           s.was = reset;
           out[0] = s.p < x.p.width ? 1 : 0;
-          s.p = frac(s.p + x.bpm / 60 / [4, 2, 1, 0.5, 1 / 3, 0.25, 0.125][x.p.per] / x.sr);
+          s.p = frac(s.p + (x.bpm / 60 / [4, 2, 1, 0.5, 1 / 3, 0.25, 0.125][x.p.per] / x.sr) * x.fm);
         };
       } },
     seq: { name: 'Step sequencer', group: 'Data', inputs: [['clock', 'clock'], ['reset', 'reset']], outputs: ['value', 'gate'],
@@ -977,7 +997,7 @@
       make(x, s) {
         s.a = s.a || 0; s.b = s.b || 0;
         return (i, out) => {
-          const p = x.p, f = clamp(p.cutoff * 2 ** (i(1) * p.amount), 16, x.sr * 0.45);
+          const p = x.p, f = clamp(p.cutoff * 2 ** (i(1) * p.amount) * x.fm, 16, x.sr * 0.45);
           const g = Math.tan((Math.PI * f) / x.sr), q = 2 - 1.96 * p.res, a1 = 1 / (1 + g * (g + q));
           const v = i(0), v3 = v - s.b, band = a1 * s.a + a1 * g * v3, low = s.b + g * band;
           s.a = 2 * band - s.a;
@@ -990,7 +1010,7 @@
       make(x, s) {
         s.z = s.z || [0, 0, 0, 0];
         return (i, out) => {
-          const p = x.p, z = s.z, f = clamp(p.cutoff * 2 ** (i(1) * p.amount), 16, x.sr * 0.4);
+          const p = x.p, z = s.z, f = clamp(p.cutoff * 2 ** (i(1) * p.amount) * x.fm, 16, x.sr * 0.4);
           const g = 1 - Math.exp((-TAU * f) / x.sr);
           let v = Math.tanh(i(0) * p.drive - 3.8 * p.res * z[3]);
           for (let n = 0; n < 4; n++) { z[n] += g * (v - z[n]); v = z[n]; }
@@ -1004,7 +1024,7 @@
         s.w = s.w || 0; s.low = s.low || 0;
         return (i, out) => {
           const p = x.p, size = s.buf.length, semi = p.semi + i(1) * 12 + (p.track ? x.pitch() - 60 : 0);
-          const d = clamp(x.sr / (C4 * 2 ** (semi / 12)), 2, size - 2);
+          const d = clamp(x.sr / (C4 * 2 ** (semi / 12) * Math.abs(x.fm)), 2, size - 2);
           let at = s.w - d;
           if (at < 0) at += size;
           const n = Math.floor(at), f = at - n, heard = s.buf[n] * (1 - f) + s.buf[(n + 1) % size] * f;
@@ -1027,8 +1047,8 @@
       make(x, s) {
         s.p = s.p === undefined ? 1 : s.p; s.v = s.v || 0;
         return (i, out) => {
-          s.p += x.p.rate / x.sr;
-          if (s.p >= 1) { s.p = frac(s.p); const q = 2 ** (x.p.bits - 1); s.v = Math.round(i(0) * q) / q; }
+          s.p += (x.p.rate / x.sr) * x.fm;
+          if (s.p >= 1 || s.p < 0) { s.p = frac(s.p); const q = 2 ** (x.p.bits - 1); s.v = Math.round(i(0) * q) / q; }
           out[0] = s.v;
         };
       } },
@@ -1061,7 +1081,7 @@
           s.buf[s.w] = v;
           for (let c = 0; c < 2; c++) out[c] = v * (1 - p.mix / 2) + (read(x.sr * (0.012 + 0.008 * p.depth * Math.sin(TAU * (s.p + c * 0.25)))) * p.mix) / 2;
           s.w = (s.w + 1) % s.buf.length;
-          s.p = frac(s.p + p.rate / x.sr);
+          s.p = frac(s.p + (p.rate / x.sr) * x.fm);
         };
       } },
     mixer: { name: 'Mixer', group: 'Mix and maths', inputs: [['a', '1'], ['b', '2'], ['c', '3'], ['d', '4']], outputs: ['out'],
@@ -1143,14 +1163,21 @@
   // The graph equaliser: its fixed bands (not the spectral or compressing ones), all swept together.
   const EQ_START = [{ type: 'lowshelf', freq: 120, gain: 0, q: 0.71, slope: 12 }, { type: 'bell', freq: 1000, gain: 0, q: 1, slope: 12 }, { type: 'highshelf', freq: 6000, gain: 0, q: 0.71, slope: 12 }];
   function graphEq(x, s) {
-    let bands = null, sweep = null, sections = [];
+    let bands = null, sweep = null, sections = [], shifted = '';
     s.z = s.z || [[], []];
     return fine(x, s, () => x.moving || x.wired(2), (i, from, to) => {
       const now = x.p.bands || EQ_START, moved = x.wired(2) ? Math.round(i(2) * x.p.sweep * 96) / 96 : 0;
-      if (now !== bands || moved !== sweep) {
+      // Each node's own shifts, for cables, in small steps.
+      const shifts = now.slice(0, 12).map((b, n) => [Math.round((x.p[`f${n + 1}`] || 0) * 96) / 96, Math.round((x.p[`q${n + 1}`] || 0) * 48) / 48, Math.round((x.p[`l${n + 1}`] || 0) * 10) / 10]);
+      const key = shifts.join();
+      if (now !== bands || moved !== sweep || key !== shifted) {
         bands = now;
         sweep = moved;
-        sections = bands.flatMap((b) => dsp().eqSections({ ...b, freq: clamp(b.freq * 2 ** moved, 10, x.sr * 0.45) }, x.sr));
+        shifted = key;
+        sections = bands.flatMap((b, n) => {
+          const [f, q, l] = shifts[n] || [0, 0, 0];
+          return dsp().eqSections({ ...b, freq: clamp(b.freq * 2 ** (moved + f), 10, x.sr * 0.45), q: (b.q || 1) * 2 ** q, gain: (b.gain || 0) + l }, x.sr);
+        });
       }
       for (let c = 0; c < 2; c++) {
         to[c].set(from[c]);
@@ -1167,7 +1194,8 @@
     });
   }
   MODULES.fx_graph = { name: 'Equalizer (graph)', group: 'App effects', inputs: [['left', 'left'], ['right', 'right'], ['sweep', 'sweep']], outputs: ['left', 'right'],
-    params: [k('sweep', 'Sweep in × oct', -5, 5, 2)], make: graphEq };
+    params: [k('sweep', 'Sweep in × oct', -5, 5, 2),
+      ...Array.from({ length: 12 }, (_, n) => [k(`f${n + 1}`, `${n + 1}: freq shift (oct)`, -4, 4, 0), k(`q${n + 1}`, `${n + 1}: Q shift (oct)`, -4, 4, 0), k(`l${n + 1}`, `${n + 1}: level shift (dB)`, -24, 24, 0)].map((c) => ({ ...c, node: n }))).flat()], make: graphEq };
 
   // A bank of resonators drawn as an equaliser: each node listens at its own frequency and width, and
   // sends how loud it is ringing as a signal of its own, to turn knobs with.
@@ -2420,7 +2448,7 @@
         if (now > 0.5 && !(reset > 0.5)) { state.phase = 0; state.was = 0; }
         reset = now;
         const gate = state.phase < 0.5 ? 1 : 0;
-        state.phase = frac(state.phase + (x.p.sync ? x.bpm / 60 / BEATS[x.p.beats][1] : x.p.rate) / x.sr);
+        state.phase = frac(state.phase + ((x.p.sync ? x.bpm / 60 / BEATS[x.p.beats][1] : x.p.rate) / x.sr) * x.fm);
         return tick((n) => (n === 0 ? gate : i(n)), out);
       };
     };
@@ -2590,7 +2618,10 @@
         const p = x.p, kind = Math.round(p.sim);
         const push = i(0), struck = i(1);
         if (kind === 1 || kind === 2) {
+          const rate = p.rate;
+          p.rate = rate * Math.abs(x.fm);
           sim.step(p, 1 / x.sr, push, struck);
+          p.rate = rate;
           for (let d = 0; d < 4; d++) out[d] = sim.out[d];
           return;
         }
@@ -2757,6 +2788,25 @@
         tick(read, raw);
         const gain = x.p.amp ?? 1;
         for (let i = 0; i < raw.length; i++) out[i] = skip[i] ? raw[i] : raw[i] * gain;
+      };
+    };
+  }
+  // Every module with a frequency or a speed of its own has an "FM" socket, as the oscillators do:
+  // linear, worked every sample, the speed times (1 + signal × amount), through zero. Nothing plugged
+  // in leaves it exactly as it was. (The socket is the last one, so older cables still fit.)
+  const FMS = ['swarm', 'union', 'sampler', 'phasor', 'lfo', 'shape', 'slope', 'clock', 'triggers', 'euclid', 'chance', 'arp', 'seq', 'pitchseq',
+    'random', 'filter', 'ladder', 'multi', 'comb', 'resonator', 'chorus', 'crush', 'life', 'physics'];
+  for (const type of FMS) {
+    const def = MODULES[type], make = def.make, at = def.inputs.length;
+    def.inputs = [...def.inputs, ['fm', 'FM']];
+    def.params = [...def.params, k('lin', 'FM in ×', 0, 16, 1)];
+    def.make = (x, state) => {
+      x.fm = 1;
+      const tick = make(x, state);
+      return (i, out) => {
+        x.fmOn = x.wired(at);
+        x.fm = x.fmOn ? 1 + i(at) * x.p.lin : 1;
+        tick(i, out);
       };
     };
   }

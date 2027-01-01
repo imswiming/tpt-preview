@@ -86,7 +86,9 @@ const ResBankUI = (() => {
 
     // The chosen node's settings.
     function fill() {
-      if (picked && root.isConnected) setTimeout(() => picked(kept.picked), 0); // (after the press is over)
+      // (Telling of another node redraws the whole panel, so it waits until the press is over: done
+      // while dragging, the graph under the pointer was taken away and the node flew off it.)
+      if (picked && root.isConnected && !kept.pressing) setTimeout(() => picked(kept.picked), 0);
       const b = get()[kept.picked];
       if (!b) { panel.replaceChildren(node('small', { textContent: 'Double-click the graph to add a resonator.' })); return; }
       const pick = (value, entries, change) => {
@@ -100,6 +102,8 @@ const ResBankUI = (() => {
       const dial = (label, now, lo, hi, log, text, change) => {
         const out = node('output', { textContent: text(now) });
         const input = node('input', { type: 'range', min: 0, max: 1, step: 0.001, value: log ? Math.log(now / lo) / Math.log(hi / lo) : (now - lo) / (hi - lo) });
+        const home = { Freq: [150, 500, 1600, 5000][kept.picked], Level: 0, Q: 8 }[label];
+        if (home !== undefined) input.knobDefault = log ? Math.log(home / lo) / Math.log(hi / lo) : (home - lo) / (hi - lo);
         input.oninput = () => { const t = Number(input.value), v = log ? lo * (hi / lo) ** t : lo + (hi - lo) * t; out.textContent = text(v); change(v); };
         return node('label', {}, label, input, out);
       };
@@ -133,17 +137,29 @@ const ResBankUI = (() => {
       }
       if (n < 0) return;
       kept.picked = n;
+      kept.pressing = true;
       fill();
       draw();
+      let dragging = false;
       const move = (e) => {
         const [px, py] = point(e);
+        // (A click that wavers is not a drag, and a graph no longer on the page says nothing.)
+        dragging = dragging || Math.hypot(px - x, py - y) > 3;
+        if (!dragging || !canvas.isConnected) return;
         // At the top or bottom edge the graph takes in another 12 dB.
         if ((py < 4 || py > canvas.height - 4) && kept.range < 48 && performance.now() - (kept.widened || 0) > 400) { kept.range += 12; kept.widened = performance.now(); }
         alter({ freq: F(px), gain: clip(DB(py), -48, 48) });
       };
-      const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); fill(); };
+      const up = () => {
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', up);
+        window.removeEventListener('pointercancel', up);
+        kept.pressing = false;
+        fill();
+      };
       window.addEventListener('pointermove', move);
       window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', up);
     };
     canvas.onwheel = (e) => {
       if (e.ctrlKey) return;

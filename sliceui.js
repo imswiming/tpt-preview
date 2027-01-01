@@ -125,6 +125,7 @@ const SliceUI = (() => {
       new ResizeObserver(redraw).observe(canvas);
       const dial = (label, value, min, max, step, show, set, title) => {
         const input = make('input', { type: 'range', min, max, step, value }), out = make('output', { textContent: show(value) });
+        input.knobDefault = { 'Shift all': 0, Fade: fresh().fadeMs, Level: fresh().gainDb }[label] ?? (/length/i.test(label) ? 150 : undefined);
         input.oninput = () => { set(Number(input.value)); out.textContent = show(Number(input.value)); redraw(); };
         return make('label', { title }, label, input, out);
       };

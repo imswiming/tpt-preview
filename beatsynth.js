@@ -4,12 +4,42 @@
 (function beatSynthModule(root) {
   'use strict';
 
-  const TAU = 2 * Math.PI, BASE = 36, OVER = 4;
+  const TAU = 2 * Math.PI, BASE = 36, OVER = 4, MOST = 32; // (a kit starts with eight sounds and takes up to MOST)
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-  const WAVES = ['Sine', 'Triangle', 'Saw'], MODS = ['Falling', 'Wobble', 'Random'], FILTERS = ['Low-pass', 'Band-pass', 'High-pass'], ENVS = ['Curved', 'Straight', 'Bursts'];
+  const WAVES = ['Sine', 'Triangle', 'Saw'], MODS = ['Falling', 'Wobble', 'Random', 'Envelope'], FILTERS = ['Low-pass', 'Band-pass', 'High-pass'], ENVS = ['Curved', 'Straight', 'Bursts'];
 
   const PLAIN = { wave: 0, freq: 110, mod: 0, modAmt: 0, modRate: 60, oA: 0, oD: 300, filt: 0, nFreq: 6000, nQ: 0.7, stereo: 0, nEnv: 0, nA: 0, nD: 200,
-    mix: 0, dist: 0, eqF: 1000, eqG: 0, level: 0, pan: 0, choke: 0, vOsc: 0.5, vNoise: 0.5, vMod: 0 };
+    mix: 0, dist: 0, eqF: 1000, eqG: 0, level: 0, pan: 0, choke: 0, vOsc: 0.5, vNoise: 0.5, vMod: 0, pitchEnv: 0,
+    fm: 0, fmMode: 0, fmRatio: 2, fmHz: 200, fmA: 0, fmD: 300, fmWave: 0, fmFb: 0, fmFrom: 0, fmFromAmt: 3,
+    // Starting late, and over again: `wait` ms before it sounds, `reps` times `gap` ms apart, getting
+    // louder (`swell` above 0) or quieter (below) on the way. Rolls, ratchets, flams and rattles.
+    wait: 0, reps: 1, gap: 60, swell: 0 };
+
+  // -------------------------------------------------------------- a drawn pitch
+  // `pitchEnv` is the points of a curve, [ms, semitones, bend, lfo], each starting the stretch up to
+  // the next one (the last holds its pitch). An `lfo` swings about the stretch's line: { depth (st),
+  // shape (an index of LFO_SHAPES), rate (Hz), beats (a note value instead, 0 for Hz) }.
+  const LFO_SHAPES = ['Sine', 'Saw up', 'Saw down', 'Triangle', 'Square'];
+  const bend = (x, c) => (x <= 0 ? 0 : x >= 1 ? 1 : !c || Math.abs(c) < 1e-3 ? x : Math.expm1(6 * c * x) / Math.expm1(6 * c));
+  function swing(shape, p) {
+    const u = p - Math.floor(p);
+    return shape === 1 ? 2 * u - 1 : shape === 2 ? 1 - 2 * u : shape === 3 ? 1 - 4 * Math.abs(((u + 0.25) % 1) - 0.5) : shape === 4 ? (u < 0.5 ? 1 : -1) : Math.sin(TAU * u);
+  }
+  // Where the curve starts from for a sound that has none: its falling pitch, drawn.
+  const startEnv = (c) => [[0, c.modAmt || 24, -0.5], [Math.max(5, Math.round(c.modRate || 60)), 0, 0]];
+  // Semitones `ms` into a hit.
+  function pitchAt(points, ms, bpm = 120) {
+    let i = points.length - 1;
+    while (i > 0 && points[i][0] > ms) i--;
+    const a = points[i], b = points[i + 1];
+    let v = a[1];
+    if (b && ms > a[0]) v += (b[1] - a[1]) * bend((ms - a[0]) / Math.max(1e-6, b[0] - a[0]), a[2]);
+    const l = a[3];
+    if (l && ms >= a[0]) v += l.depth * swing(l.shape, ((ms - a[0]) / 1000) * (l.beats ? bpm / (60 * l.beats) : l.rate));
+    return v;
+  }
+  // Whether a sound's pitch moves in time with the BPM.
+  const synced = (c) => (c.mod === 3 && !!c.pitchEnv && c.pitchEnv.some((p) => p[3] && p[3].beats)) || !!(c.layers && c.layers.some((l) => !l.sample && synced(l)));
 
   // -------------------------------------------------------------------- one hit
   // Halves the rate twice over, without what was above the new ceiling folding back.
@@ -48,7 +78,91 @@
   const seconds = (c) => clamp(Math.max(c.mix < 1 ? (c.oA + c.oD) / 1000 : 0, c.mix > 0 ? (c.nA * (c.nEnv === 2 ? 3 : 1) + c.nD) / 1000 : 0) + 0.01, 0.02, 4);
 
   // The two sides of one hit of a channel, struck at `velocity` (0 to 1).
-  function hit(channel, velocity, sr, seed = 1) {
+  // -------------------------------------------------------------- layers
+  // A pad can hold several sounds at once. Its own settings are the first; `layers` are the rest:
+  // synth ones (the same settings) and samples ({ sample: true, name, data, rate, tune (st),
+  // start (0 to 1), attack and decay (ms, decay 0 for all of it), level (dB), pan }). `off` mutes
+  // one, and `gone` says the first has been deleted.
+  const SAMPLE = { sample: true, tune: 0, start: 0, attack: 0, decay: 0, level: 0, pan: 0 };
+  function sampleHit(layer, velocity, sr) {
+    const c = { ...SAMPLE, ...layer }, data = c.data || new Float32Array(0), soft = 1 - clamp(velocity, 0, 1);
+    const from = clamp(c.start, 0, 1) * data.length, step = (c.rate / sr) * 2 ** (c.tune / 12);
+    const whole = Math.max(0, Math.floor((data.length - from) / step));
+    const long = Math.max(1, Math.min(whole, 10 * sr, c.decay > 0 ? Math.round(((c.attack + c.decay) / 1000 + 0.01) * sr) : Infinity));
+    const L = new Float32Array(long), R = new Float32Array(long), gain = 10 ** (c.level / 20) * (1 - 0.5 * soft);
+    const left = Math.min(1, 1 - c.pan), right = Math.min(1, 1 + c.pan), fade = Math.round(0.004 * sr);
+    for (let i = 0; i < long; i++) {
+      const at = from + i * step, j = Math.floor(at), a = data[j] || 0, t = i / sr;
+      const shape = c.decay > 0 ? envelope(0, t, c.attack, c.decay) : Math.min(1, c.attack > 0 ? (t * 1000) / c.attack : 1);
+      const v = (a + ((data[j + 1] ?? a) - a) * (at - j)) * shape * gain * Math.min(1, (long - i) / fade);
+      L[i] = v * left;
+      R[i] = v * right;
+    }
+    return { l: L, r: R };
+  }
+  const layered = (c) => !!((c.layers && c.layers.length) || c.off || c.gone);
+  function hit(channel, velocity, sr, seed = 1, bpm = 120) {
+    if (!layered(channel)) return synthHit(channel, velocity, sr, seed, bpm);
+    const all = [channel, ...(channel.layers || [])], sources = all.filter((l) => !l.sample && !l.gone); // (a muted layer still modulates)
+    const parts = all.map((l, i) => (l.off || l.gone ? null
+      : l.sample ? sampleHit(l, velocity, sr) : synthHit(l, velocity, sr, seed + i * 101, bpm, sources))).filter(Boolean);
+    const long = parts.reduce((n, p) => Math.max(n, p.l.length), 1), l = new Float32Array(long), r = new Float32Array(long);
+    for (const p of parts) for (let i = 0; i < p.l.length; i++) { l[i] += p.l[i]; r[i] += p.r[i]; }
+    return { l, r };
+  }
+
+  const wave = (kind, p) => {
+    const u = p - Math.floor(p);
+    return kind === 0 ? Math.sin(TAU * u) : kind === 1 ? 1 - 4 * Math.abs(((u + 0.25) % 1) - 0.5) : 2 * ((u + 0.5) % 1) - 1;
+  };
+  // A layer's oscillator, `long` samples' worth at OVER times the rate. It can be frequency
+  // modulated (by moving its phase) by an oscillator of its own (`fm`) and by another layer's
+  // (`fmFrom`, that layer's `lid`), which is worked out at the same rate, sample for sample.
+  function oscillate(c, velocity, sr, bpm, long, next, sources, seen, over = OVER) {
+    const soft = 1 - clamp(velocity, 0, 1), env = c.mod === 3 ? c.pitchEnv || startEnv(c) : null, envGain = 1 - c.vMod * soft;
+    const fast = sr * over, raw = new Float32Array(long * over), amount = c.modAmt * (1 - c.vMod * soft);
+    const source = c.fmFrom ? sources.find((l) => l.lid === c.fmFrom && !seen.has(l)) : null;
+    let from = null;
+    if (source) {
+      let random = 17;
+      const own = () => ((random = (random * 48271) % 2147483647) / 2147483647) * 2 - 1;
+      from = oscillate({ ...PLAIN, ...source }, velocity, sr, bpm, long, own, sources, new Set([...seen, source]));
+    }
+    let phase = 0, wobble = 0, target = 0, every = 0, modPhase = 0, last = 0;
+    for (let i = 0; i < raw.length; i++) {
+      const t = i / fast;
+      let semis = 0;
+      if (env) semis = envGain * pitchAt(env, t * 1000, bpm);
+      else if (c.mod === 0) semis = amount * Math.exp((-t / Math.max(0.001, c.modRate / 1000)) * 3);
+      else if (c.mod === 1) semis = amount * Math.sin(TAU * c.modRate * t);
+      else { if (i >= every) { target = next(); every += fast / Math.max(1, c.modRate); } wobble += (target - wobble) * Math.min(1, (TAU * c.modRate) / fast); semis = amount * wobble; }
+      const step = clamp((semis ? c.freq * 2 ** (semis / 12) : c.freq) / fast, 0, 0.49);
+      const p = phase;
+      let shift = from ? (c.fmFromAmt * from[i]) / TAU : 0;
+      if (c.fm > 0) {
+        // (Its own feedback goes round smoothed over two samples, or it breaks into noise.)
+        const m = wave(c.fmWave, modPhase + (c.fmFb * 1.2 * last) / TAU);
+        last = (last + m) / 2;
+        shift += (c.fm * m * envelope(0, t, c.fmA, c.fmD)) / TAU;
+        modPhase = (modPhase + (c.fmMode ? clamp(c.fmHz / fast, 0, 0.49) : Math.min(0.49, step * c.fmRatio))) % 1;
+      }
+      raw[i] = wave(c.wave, p + shift) * envelope(0, t, c.oA, c.oD);
+      phase = (p + step) % 1;
+    }
+    return raw;
+  }
+
+  // A sine that nothing modulates but a slow change of pitch has nothing to fold back, so it can be
+  // made at the ordinary rate (several times quicker, and the same to hear).
+  function plainSine(c, sr) {
+    if (c.wave !== 0 || c.fm > 0 || c.fmFrom) return false;
+    let up = Math.abs(c.modAmt);
+    if (c.mod === 3) up = Math.max(0, ...(c.pitchEnv || startEnv(c)).map((p) => p[1] + (p[3] ? Math.abs(p[3].depth) : 0)));
+    else if (c.mod === 1 && c.modAmt && c.modRate > 40) return false;
+    return c.freq * 2 ** (up / 12) < sr * 0.4;
+  }
+
+  function synthHit(channel, velocity, sr, seed, bpm, sources = []) {
     const c = { ...PLAIN, ...channel }, soft = 1 - clamp(velocity, 0, 1);
     const long = Math.round(seconds(c) * sr), L = new Float32Array(long), R = new Float32Array(long);
     const oscGain = Math.cos((c.mix * Math.PI) / 2) * (1 - c.vOsc * soft), noiseGain = Math.sin((c.mix * Math.PI) / 2) * (1 - c.vNoise * soft);
@@ -56,21 +170,8 @@
     const next = () => ((random = (random * 48271) % 2147483647) / 2147483647) * 2 - 1;
 
     if (c.mix < 0.999) {
-      const fast = sr * OVER, raw = new Float32Array(long * OVER), amount = c.modAmt * (1 - c.vMod * soft);
-      let phase = 0, wobble = 0, target = 0, every = 0;
-      for (let i = 0; i < raw.length; i++) {
-        const t = i / fast;
-        let semis = 0;
-        if (c.mod === 0) semis = amount * Math.exp((-t / Math.max(0.001, c.modRate / 1000)) * 3);
-        else if (c.mod === 1) semis = amount * Math.sin(TAU * c.modRate * t);
-        else { if (i >= every) { target = next(); every += fast / Math.max(1, c.modRate); } wobble += (target - wobble) * Math.min(1, (TAU * c.modRate) / fast); semis = amount * wobble; }
-        const step = clamp((c.freq * 2 ** (semis / 12)) / fast, 0, 0.49);
-        const p = phase;
-        let v = c.wave === 0 ? Math.sin(TAU * p) : c.wave === 1 ? 1 - 4 * Math.abs(((p + 0.25) % 1) - 0.5) : 2 * ((p + 0.5) % 1) - 1;
-        raw[i] = v * envelope(0, t, c.oA, c.oD);
-        phase = (p + step) % 1;
-      }
-      const made = lower(raw);
+      const made = plainSine(c, sr) ? oscillate(c, velocity, sr, bpm, long, next, sources, new Set([channel]), 1)
+        : lower(oscillate(c, velocity, sr, bpm, long, next, sources, new Set([channel])));
       for (let i = 0; i < long; i++) L[i] = R[i] = made[i] * oscGain;
     }
 
@@ -105,17 +206,39 @@
         data[i] = y * gain * side[s] * Math.min(1, (long - i) / fade);
       }
     });
-    return { l: L, r: R };
+    return repeated(c, { l: L, r: R }, sr);
+  }
+
+  // A hit put off and gone over again, as `wait`, `reps`, `gap` and `swell` say (8 s at most).
+  function repeated(c, one, sr) {
+    const times = Math.round(clamp(c.reps, 1, 64)), start = Math.round((clamp(c.wait, 0, 2000) / 1000) * sr);
+    if (times === 1 && !start) return one;
+    const every = Math.round((clamp(c.gap, 1, 2000) / 1000) * sr), n = one.l.length;
+    const long = Math.min(8 * sr, start + (times - 1) * every + n), l = new Float32Array(long), r = new Float32Array(long), fade = Math.round(0.004 * sr);
+    for (let k = 0; k < times; k++) {
+      const u = times > 1 ? k / (times - 1) : 1, g = c.swell >= 0 ? 1 - c.swell * (1 - u) : 1 + c.swell * u, at = start + k * every;
+      for (let i = 0; i < n && at + i < long; i++) {
+        const v = g * Math.min(1, (long - at - i) / fade);
+        l[at + i] += v * one.l[i];
+        r[at + i] += v * one.r[i];
+      }
+    }
+    return { l, r };
   }
 
   // Hits already made, by what they were made from.
   const made = new Map();
-  function cached(channel, velocity, sr, seed) {
-    const key = `${sr}|${velocity}|${seed}|${Object.keys(PLAIN).map((k) => channel[k]).join(',')}`;
+  // (A layer's recording is told apart by which one it is.)
+  const serials = new WeakMap();
+  let serial = 0;
+  const serialOf = (data) => { if (!serials.has(data)) serials.set(data, ++serial); return serials.get(data); };
+  function cached(channel, velocity, sr, seed, bpm = 120) {
+    const extra = layered(channel) ? JSON.stringify([channel.off, channel.gone, channel.lid, channel.layers], (k, v) => (ArrayBuffer.isView(v) ? `~${serialOf(v)}` : v)) : '';
+    const key = `${sr}|${velocity}|${seed}|${synced(channel) ? bpm : ''}|${Object.keys(PLAIN).map((k) => (k === 'pitchEnv' ? JSON.stringify(channel[k]) : channel[k])).join(',')}|${extra}`;
     let found = made.get(key);
     if (!found) {
       if (made.size > 160) made.delete(made.keys().next().value);
-      made.set(key, (found = hit(channel, velocity, sr, seed)));
+      made.set(key, (found = hit(channel, velocity, sr, seed, bpm)));
     }
     return found;
   }
@@ -181,7 +304,9 @@
     ['Impact', { freq: 34, modAmt: 24, modRate: 200, oD: 2200, mix: 0.45, nFreq: 700, nD: 1500, stereo: 1, dist: 0.4 }], ['Air', { mix: 1, filt: 0, nFreq: 900, nA: 250, nD: 700, stereo: 1 }],
   ]);
 
-  const sound = (name) => { for (const list of Object.values(SOUNDS)) { const found = list.find((s) => s.name === name); if (found) return { ...found }; } return { ...PLAIN, name }; };
+  // A copy of a sound, its layers and drawn pitch its own, so that changing it leaves the list alone.
+  const copy = (s) => ({ ...s, ...(s.pitchEnv ? { pitchEnv: JSON.parse(JSON.stringify(s.pitchEnv)) } : {}), ...(s.layers ? { layers: s.layers.map((l) => (l.sample ? { ...l } : copy(l))) } : {}) });
+  const sound = (name) => { for (const list of Object.values(SOUNDS)) { const found = list.find((s) => s.name === name); if (found) return copy(found); } return { ...PLAIN, name }; };
   // Kits: kick, snare, closed hat, open hat, clap, tom, percussion, effect.
   const KITS = Object.fromEntries(Object.entries({
     'Starter': 'Deep kick|Tight snare|Closed hat|Open hat|Room clap|Low tom|Rimshot|Blip',
@@ -260,7 +385,7 @@
           p.rows.forEach((row, ch) => {
             if (!((row.t >> i) & 1)) return;
             const many = (row.f >> i) & 1 ? seq.fill : 1;
-            for (let n = 0; n < many; n++) out.push({ pitch: BASE + ch, start: start + (n * rate) / many, length: (rate / many) * 0.9, velocity: (row.a >> i) & 1 ? 1 : 0.7 });
+            for (let n = 0; n < many; n++) out.push({ pitch: BASE + ch, start: start + (n * rate) / many, length: (rate / many) * 0.9, velocity: (row.a >> i) & 1 ? 1 : 0.7, pat: which });
           });
         }
         at += p.len * rate;
@@ -269,14 +394,17 @@
     return out;
   }
 
-  // Part way from one set of eight sounds to another. What can't be part way changes in the middle.
-  const RATIO = new Set(['freq', 'modRate', 'nFreq', 'nQ', 'eqF', 'oD', 'nD']), PICKED = new Set(['wave', 'mod', 'filt', 'stereo', 'nEnv', 'choke']);
+  // Part way from one set of sounds to another. What can't be part way changes in the middle.
+  const RATIO = new Set(['freq', 'modRate', 'nFreq', 'nQ', 'eqF', 'oD', 'nD']), PICKED = new Set(['wave', 'mod', 'filt', 'stereo', 'nEnv', 'choke', 'pitchEnv', 'fmMode', 'fmWave', 'fmFrom', 'reps']);
   const morph = (from, to, u) => from.map((a, ch) => {
-    const b = to[ch], out = { ...a, name: u < 0.5 ? a.name : b.name };
+    const b = to[ch] || a, out = { ...a, name: u < 0.5 ? a.name : b.name };
     for (const k of Object.keys(PLAIN)) {
       const x = a[k] ?? PLAIN[k], y = b[k] ?? PLAIN[k];
       out[k] = PICKED.has(k) ? (u < 0.5 ? x : y) : RATIO.has(k) ? x * (y / x) ** u : x + (y - x) * u;
     }
+    // (Its other layers can't be slid between: they go with the nearer kit.)
+    const near = u < 0.5 ? a : b;
+    for (const k of ['layers', 'off', 'gone']) if (near[k] !== undefined) out[k] = near[k]; else delete out[k];
     return out;
   });
 
@@ -293,7 +421,7 @@
   }
   // Some steps of a pattern changed: hits added, taken away and accented.
   function alter(p, rnd = Math.random) {
-    const out = { len: p.len, rows: p.rows.map((r) => ({ ...r })) };
+    const out = { ...p, rows: p.rows.map((r) => ({ ...r })) };
     const used = out.rows.map((r, i) => (r.t ? i : -1)).filter((i) => i >= 0);
     const some = used.length ? used : [0, 1, 2];
     for (let n = 0; n < 5; n++) {
@@ -303,7 +431,36 @@
     return out;
   }
 
-  const api = { BASE, WAVES, MODS, FILTERS, ENVS, PLAIN, SOUNDS, KITS, PATTERNS, RATES, sound, hit, cached, hitKey, seconds, blank, pattern, fresh, notes, morph, vary, alter };
+  // ------------------------------------------------------ a pattern's own sounds
+  // A pattern with `own` on keeps changes to its sounds to itself, in `sounds` ({ channel: sound }).
+  // Notes say which pattern made them (`pat`), so each is played with that pattern's.
+  const ownSound = (seq, ch, pat) => { const p = seq && seq.patterns[pat]; return (p && p.own && p.sounds && p.sounds[ch]) || null; };
+
+  // Every pattern with a row for each of `many` sounds.
+  const widen = (p, many) => (p.rows.length >= many ? p : { ...p, rows: [...p.rows, ...Array.from({ length: many - p.rows.length }, blankRow)] });
+  // The kit without sound `ch`, and the notes with it gone: those above move down one.
+  function without(kit, notes, ch) {
+    const keep = (list) => list.filter((_, i) => i !== ch);
+    return {
+      kit: { ...kit, channels: keep(kit.channels), mute: keep(kit.channels.map((_, i) => !!kit.mute[i])), seq: { ...kit.seq, patterns: kit.seq.patterns.map((p) => ({ ...p, rows: keep(widen(p, kit.channels.length).rows),
+        ...(p.sounds ? { sounds: Object.fromEntries(Object.entries(p.sounds).filter(([n]) => Number(n) !== ch).map(([n, s]) => [Number(n) > ch ? n - 1 : n, s])) } : {}) })) } },
+      notes: notes.filter((n) => n.pitch !== BASE + ch).map((n) => (n.pitch > BASE + ch && n.pitch < BASE + MOST ? { ...n, pitch: n.pitch - 1 } : n)),
+    };
+  }
+
+  // ------------------------------------------------------- one sound, played by pitch
+  // Sound `ch` of a kit as an instrument of its own (the 'Drum sound' instrument): as it is at `root`,
+  // higher and shorter or lower and longer with the note. It keeps its number as the noise's seed, so
+  // that it sounds at the root just as it did in the kit, and what each pattern changed in it.
+  function single(kit, ch, root = 60) {
+    const alone = (s) => ({ ...copy(s), choke: 0 });
+    const from = kit.seq.patterns;
+    const patterns = from.map((p) => ({ ...blank(), ...(p.own ? { own: true, sounds: p.sounds && p.sounds[ch] ? { 0: alone(p.sounds[ch]) } : {} } : {}) }));
+    const plain = patterns.findIndex((p) => !p.own);
+    return { root, seed: ch + 1, channels: [alone(kit.channels[ch])], mute: [false], master: kit.master || 0, seq: { ...kit.seq, patterns, at: Math.max(0, plain), chain: [0] } };
+  }
+
+  const api = { single, addSounds: add, ownSound, LFO_SHAPES, startEnv, pitchAt, synced, MOST, widen, without, BASE, WAVES, MODS, FILTERS, ENVS, PLAIN, SAMPLE, SOUNDS, KITS, PATTERNS, RATES, sound, hit, cached, hitKey, seconds, blank, pattern, fresh, notes, morph, vary, alter };
   api.source = String(beatSynthModule);
   if (typeof module !== 'undefined') module.exports = api;
   else root.BeatSynth = api;

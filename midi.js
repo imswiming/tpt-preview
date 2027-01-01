@@ -15,7 +15,7 @@
   ];
   const WAVES = ['Sine', 'Triangle', 'Saw', 'Square'];
   const Beat = () => root.BeatSynth || require('./beatsynth.js');
-  const instruments = () => ['Drum kit', 'Drum synth', 'Eight drum', 'Resynth', 'Paint', 'Sampler', 'Slice sequencer', 'Patch synth', 'Spectral', 'Granular', ...WAVES, ...Object.keys(Synth().PRESETS)];
+  const instruments = () => ['Drum kit', 'Drum synth', 'Eight drum', 'Drum sound', 'Resynth', 'Paint', 'Sampler', 'Slice sequencer', 'Patch synth', 'Spectral', 'Granular', ...WAVES, ...Object.keys(Synth().PRESETS)];
   const hzOf = (pitch) => 440 * 2 ** ((pitch - 69) / 12);
 
   // The same "random" numbers every time, so a render never changes by itself.
@@ -117,6 +117,15 @@
   const TIMES = [T('attack', 'Attack', 0, 1, ' s', 'note'), T('release', 'Release', 0.005, 2, ' s', 'note', true)];
   function targets(instrument, sample) {
     if (instrument === 'Note edit') return [];
+    if (instrument === 'Eight drum' || instrument === 'Drum sound') {
+      const list = [];
+      ((sample && sample.channels) || []).forEach((channel, ch) => [channel, ...(channel.layers || [])].forEach((part, i) => {
+        for (const [key, label, lo, hi, unit, log] of part.sample ? DRUM_SAMPLE : DRUM_SYNTH) {
+          list.push(T(`drum:${ch}:${i}:${key}`, `${ch + 1} ${channel.name}${i ? `, layer ${i + 1}` : ''}: ${label}`, lo, hi, unit, 'hit', log));
+        }
+      }));
+      return list;
+    }
     const common = [PITCH, LEVEL];
     if (instrument === 'Sampler') return [...common, ...TIMES];
     if (instrument === 'Spectral') {
@@ -573,6 +582,8 @@
   // sample: { data, sr, root (the note it sounds at), start and end (0 to 1), attack and release (s),
   //           gainDb, mode: 'held' (stops with the note) | 'once' (plays through) | 'loop' }
   function samplerVoice(c, at, held, pitch, sample, gl) {
+    // (A muted slice or pad makes no sound.)
+    if (sample.mute && sample.mute[pitch - SLICE_BASE] && (sample.slices || sample.slicing === 'pads')) return null;
     const sr = c.sr;
     let { data, root = 60, start = 0, end = 1, attack = 0.002, release = 0.05, gainDb = 0, mode = 'held' } = sample;
     if (sample.slicing === 'pads') { // each note has a sound of its own, at its own speed
@@ -678,14 +689,69 @@
     return out.right ? [out, out.right] : [out];
   }
 
+  // The drum machine's settings that modulators can move: [key, label, lowest, highest, unit, log].
+  const DRUM_SYNTH = [['freq', 'Frequency', 20, 20000, ' Hz', true], ['modAmt', 'Pitch moves by', -96, 96, ' st'], ['modRate', 'Pitch time or rate', 1, 2000, '', true], ['oA', 'Attack', 0, 1500, ' ms'], ['oD', 'Decay', 10, 3000, ' ms', true],
+    ['nFreq', 'Noise filter', 40, 18000, ' Hz', true], ['nQ', 'Noise Q', 0.3, 30, '', true], ['nA', 'Noise attack', 0, 1500, ' ms'], ['nD', 'Noise decay', 5, 3000, ' ms', true],
+    ['mix', 'Oscillator to noise', 0, 1, ''], ['dist', 'Distortion', 0, 1, ''], ['eqF', 'EQ frequency', 30, 16000, ' Hz', true], ['eqG', 'EQ gain', -24, 24, ' dB'], ['level', 'Level', -36, 12, ' dB'], ['pan', 'Pan', -1, 1, ''],
+    ['fm', 'FM amount', 0, 20, ''], ['fmRatio', 'FM ratio', 0.25, 16, ''], ['fmHz', 'FM modulator', 1, 8000, ' Hz', true], ['fmA', 'FM attack', 0, 1500, ' ms'], ['fmD', 'FM decay', 5, 5000, ' ms', true], ['fmFb', 'FM feedback', 0, 1, ''], ['fmFromAmt', 'FM from layer', 0, 20, '']];
+  const DRUM_SAMPLE = [['tune', 'Tune', -36, 36, ' st'], ['start', 'Start', 0, 0.99, ''], ['attack', 'Attack', 0, 1500, ' ms'], ['decay', 'Decay', 0, 5000, ' ms'], ['level', 'Level', -36, 12, ' dB'], ['pan', 'Pan', -1, 1, '']];
+
+  // Which sound a drum machine note plays, and the name its hit is known by: its pattern's own where
+  // that has one, with modulated settings moved (in steps of a 64th of the range, as drumVariant).
+  // A 'Drum sound' (one with a `root`) has one sound for every pitch: it is made as it is, and the
+  // note only sets how fast it is read.
+  const asHit = (sample, n) => (sample && sample.root !== undefined ? { ...n, pitch: Beat().BASE } : n);
+
+  function beatHit(sample, note, links, sr, timing) {
+    const B = Beat(), n = asHit(sample, note), ch = n.pitch - B.BASE, own = B.ownSound(sample.seq, ch, n.pat);
+    let channel = own || (sample.channels && sample.channels[ch]), key = own ? `${B.hitKey(n)}:p${n.pat}` : B.hitKey(n);
+    const wanted = links && channel ? Object.values(links).filter((l) => l.key.startsWith(`drum:${ch}:`)) : [];
+    if (wanted.length) {
+      const DSP = Dsp(), tag = [];
+      channel = { ...channel, ...(channel.layers ? { layers: channel.layers.map((l) => ({ ...l })) } : {}) };
+      for (const link of wanted) {
+        const [, , i, k] = link.key.split(':');
+        const part = Number(i) ? channel.layers && channel.layers[i - 1] : channel;
+        if (!part) continue;
+        const base = part[k] ?? link.base;
+        const u = Math.round(DSP.along(link, Math.min(link.hi, Math.max(link.lo, once(link, base, sr, timing)))) * 64);
+        part[k] = DSP.back(link, u / 64);
+        tag.push(`${link.key}=${u}`);
+      }
+      key += `|${tag.join(',')}`;
+    }
+    return { key, channel };
+  }
+
   // One hit of the drum machine. A channel in the choke group is cut off by the next one of the group.
-  function beatVoice(c, at, n, sample) {
-    const B = Beat(), ch = n.pitch - B.BASE, key = B.hitKey(n);
-    if (!sample || ch < 0 || ch > 7 || (sample.mute && sample.mute[ch])) return null;
-    const hit = (sample.hits && sample.hits[key]) || (sample.channels && B.cached(sample.channels[ch], Number(key.split(':')[1]), c.sr, ch + 1));
+  // Reading a hit at another speed: a windowed sinc, its cut-off brought down when reading faster so
+  // that nothing folds back.
+  const ZEROS = 8, FINE = 512;
+  let sincTable = null;
+  function between(data, at, cut) {
+    if (!sincTable) {
+      sincTable = new Float32Array(ZEROS * FINE + 2);
+      for (let i = 0; i <= ZEROS * FINE; i++) {
+        const x = (Math.PI * i) / FINE;
+        sincTable[i] = (i ? Math.sin(x) / x : 1) * (0.5 + 0.5 * Math.cos(x / ZEROS));
+      }
+    }
+    const half = ZEROS / cut, last = Math.min(data.length - 1, Math.floor(at + half));
+    let sum = 0;
+    for (let k = Math.max(0, Math.ceil(at - half)); k <= last; k++) sum += data[k] * sincTable[Math.round(Math.abs(k - at) * cut * FINE)];
+    return sum * cut;
+  }
+
+  function beatVoice(c, at, note, sample) {
+    const B = Beat(), n = asHit(sample, note), ch = n.pitch - B.BASE, key = B.hitKey(n);
+    const speed = sample && sample.root !== undefined ? 2 ** ((note.pitch + (note.fine || 0) / 100 - sample.root) / 12) : 1;
+    if (!sample || ch < 0 || ch >= Beat().MOST || (sample.mute && sample.mute[ch])) return null;
+    const made = beatHit(sample, note, c.links, c.sr, timingOf(note, at, Math.round(note.length * (60 / c.bpm) * c.sr)));
+    const hit = (sample.hits && sample.hits[made.key]) || (made.channel && B.cached(made.channel, Number(key.split(':')[1]), c.sr, sample.seed || ch + 1, c.bpm));
     if (!hit) return null;
     const choke = sample.chokes || sample.channels.map((x) => x.choke);
-    let end = at + hit.l.length;
+    const whole = speed === 1 ? hit.l.length : Math.ceil(hit.l.length / speed), cut = Math.min(1, 1 / speed);
+    let end = at + whole;
     if (choke[ch]) {
       for (const o of c.notes) {
         const other = o.pitch - B.BASE;
@@ -697,8 +763,9 @@
       at, from: at, to: Math.min(c.length, end),
       run(out, R, origin, a, b) {
         for (let i = a, j = at + a - origin; i < b; i++, j++) {
-          const g = gain * (long < hit.l.length ? Math.min(1, (long - i) / fade) : 1);
-          if (R) { out[j] += g * hit.l[i]; R[j] += g * hit.r[i]; } else out[j] += g * (hit.l[i] + hit.r[i]) * 0.5;
+          const g = gain * (long < whole ? Math.min(1, (long - i) / fade) : 1);
+          const l = speed === 1 ? hit.l[i] : between(hit.l, i * speed, cut), r = speed === 1 ? hit.r[i] : between(hit.r, i * speed, cut);
+          if (R) { out[j] += g * l; R[j] += g * r; } else out[j] += g * (l + r) * 0.5;
         }
       },
     };
@@ -752,10 +819,10 @@
     };
   }
 
-  const twoSided = (instrument, sample) => instrument === 'Eight drum' || !!sample && ((instrument === 'Sampler' && hasPan(sample)) || (instrument === 'Patch synth' && Modular().stereo(sample)));
+  const twoSided = (instrument, sample) => instrument === 'Eight drum' || instrument === 'Drum sound' || !!sample && ((instrument === 'Sampler' && hasPan(sample)) || (instrument === 'Patch synth' && Modular().stereo(sample)));
 
   // Which instruments can be played a note at a time, as live voices.
-  const playable = (instrument) => ['Eight drum', 'Sampler', 'Slice sequencer', 'Patch synth', 'Spectral', 'Granular', 'Drum kit', 'Drum synth'].includes(instrument) || WAVES.includes(instrument) || !!Synth().PRESETS[instrument];
+  const playable = (instrument) => ['Eight drum', 'Drum sound', 'Sampler', 'Slice sequencer', 'Patch synth', 'Spectral', 'Granular', 'Drum kit', 'Drum synth'].includes(instrument) || WAVES.includes(instrument) || !!Synth().PRESETS[instrument];
 
   // The voice of one note, or null when it makes no sound. `c` is what all the notes share.
   function voiceOfNote(c, n) {
@@ -787,7 +854,7 @@
       for (const [key, fallback] of keys) if (links[key]) out[key] = taken(key, of[key] ?? fallback);
       return out;
     };
-    if (instrument === 'Eight drum') return beatVoice(c, at, n, sample);
+    if (instrument === 'Eight drum' || instrument === 'Drum sound') return beatVoice(c, at, n, sample);
     if (instrument === 'Paint') return sample ? paintVoice(c, at, held, n, sample) : null;
     if (instrument === 'Resynth' || (instrument === 'Sampler' && sample && sample.natural && !n.parts)) return sample ? resynthVoice(c, at, held, n, sample) : null;
     if (instrument === 'Sampler' && n.parts) return partsVoice(c, at, n, (sample && sample.gainDb) || 0);
@@ -880,7 +947,16 @@
     return out;
   }
 
-  const api = { targets, linksOf, timingOf, drumHit, drumSemis, drumHitKey, player, playable, slicePiece, hasPan, glideOf, DRUMS, SLICE_BASE, instruments, slicesFor, render, channels, work, SLICE_DEFAULTS, sliceSettings };
+  // A folded track's picture: each note as [start, length, row, velocity], rows counted from the top.
+  // Drum hits and slices have a row each for those used; keys keep their distances apart.
+  function foldRows(notes, named) {
+    const used = [...new Set(notes.map((n) => n.pitch))].sort((a, b) => b - a);
+    const top = used.length ? used[0] : 0, span = used.length ? top - used[used.length - 1] + 1 : 1;
+    const rows = named ? Math.max(1, used.length) : Math.max(12, span), over = named ? 0 : Math.floor((rows - span) / 2);
+    return { rows, notes: notes.map((n) => [n.start, n.length, named ? used.indexOf(n.pitch) : top - n.pitch + over, n.velocity === undefined ? 1 : n.velocity]) };
+  }
+
+  const api = { foldRows, beatHit, targets, linksOf, timingOf, drumHit, drumSemis, drumHitKey, player, playable, slicePiece, hasPan, glideOf, DRUMS, SLICE_BASE, instruments, slicesFor, render, channels, work, SLICE_DEFAULTS, sliceSettings };
   api.source = String(midiModule); // for the audio thread
   if (typeof module !== 'undefined') module.exports = api;
   else root.Midi = api;
