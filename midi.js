@@ -38,8 +38,10 @@
   // shapes the loudness; any other key is a setting of the instrument (see targets below). Every
   // modulator is timed from the note: an envelope opens with it and closes when it ends.
   const linksOf = (drive) => (drive && drive.length ? Object.fromEntries(drive.map((l) => [l.key, l])) : null);
-  // A value worked out every 32 samples of the note, and straight between.
-  function eased(f) {
+  // A value worked out every 32 samples of the note, and straight between; every sample when `fine`
+  // (a modulator at audio rate).
+  function eased(f, fine = false) {
+    if (fine) return f;
     let k = -1, a = 0, b = 0;
     return (i) => {
       const at = i >> 5;
@@ -55,8 +57,9 @@
   // The loudness of a note: depth 1 makes it follow the modulator, -1 turns that upside down.
   const levelOf = (link, sr, voice) => eased((i) => link.parts.reduce((g, p) => {
     const u = Dsp().windowed(p.from, Dsp().sourceValue(p.src, voice.start + i, sr, voice));
-    return g * Math.max(0, p.depth >= 0 ? 1 + p.depth * (u - 1) : 1 + p.depth * u);
-  }, 1));
+    const by = Math.max(0, p.depth >= 0 ? 1 + p.depth * (u - 1) : 1 + p.depth * u);
+    return g * (1 + (by - 1) * Dsp().lfoFade(p.src, voice.start + i, sr, voice));
+  }, 1), Dsp().fastLink(link));
   // A setting taken once for a whole note: an envelope as it is at the top of its attack and hold (or
   // as far as it has got when the note ends), the others as they are when the note starts.
   function once(link, base, sr, voice) {
@@ -72,11 +75,11 @@
     return DSP.back(link, Math.min(1, Math.max(0, DSP.along(link, Math.min(link.hi, Math.max(link.lo, base))) + add)));
   }
   // A setting that moves while the note sounds.
-  const moving = (link, base, sr, voice) => eased((i) => Dsp().linkValue(link, base, voice.start + i, sr, voice));
+  const moving = (link, base, sr, voice) => eased((i) => Dsp().linkValue(link, base, voice.start + i, sr, voice), Dsp().fastLink(link));
   // The note's pitch over time, in semitones: its glide and what modulates it. Null when neither.
   function bendOf(gl, link, sr, voice) {
     if (!gl && !link) return null;
-    const mod = link && eased((i) => sum(link, voice.start + i, sr, voice));
+    const mod = link && eased((i) => sum(link, voice.start + i, sr, voice), Dsp().fastLink(link));
     const bend = (i) => (gl ? glideAt(gl, i, sr) : 0) + (mod ? mod(i) : 0);
     bend.low = (gl ? Math.min(0, gl.semis) : 0) + (link ? link.parts.reduce((v, p) => v + Math.min(0, p.offset || 0, (p.offset || 0) + p.depth), 0) : 0);
     return bend;

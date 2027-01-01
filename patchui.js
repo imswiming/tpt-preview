@@ -125,7 +125,7 @@ const PatchUI = (() => {
       if (knob) { const [id, key] = knob.dataset.knob.split(':'); lastKnob = { id, key }; }
       if (e.target.closest('.copies, .assignDots')) return; // (a dot is for dragging: selecting then would shift the canvas under it)
       // (Taking hold of a module by its name lets go of any cable, so Delete and M are about the module.)
-      if (chosenCable && e.target.closest('.patchModule > .name')) select(null);
+      if ((chosenCable || chosenOutput) && e.target.closest('.patchModule > .name')) select(null);
       // (Pressing a module outside the box lets the boxed ones go.)
       if (hit && !many.has(hit) && many.size) { many.clear(); markMany(); }
       if (hit ? hit !== active : empty(e) && active && !e.shiftKey) { active = hit || null; marked(); }
@@ -178,6 +178,12 @@ const PatchUI = (() => {
         e.preventDefault();
         e.stopImmediatePropagation();
         muteChosen();
+        return;
+      }
+      if (chosenOutput && !chosenCable && !typing && e.key === 'Escape' && !menu) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        select(null);
         return;
       }
       if (chosenCable && !typing && (e.key === 'Delete' || e.key === 'Backspace' || (e.key === 'Escape' && !menu))) {
@@ -319,6 +325,7 @@ const PatchUI = (() => {
       patch.assign = (patch.assign || []).filter((a) => patch.modules.some((m) => m.id === a.from) && patch.modules.some((m) => m.id === a.to?.[0]));
       chosen = null;
       chosenCable = null;
+      chosenOutput = null;
       open.set(patch);
       open.changed();
       show();
@@ -529,7 +536,7 @@ const PatchUI = (() => {
       onto = grip ? grip.cable : null;
       // The cable it would go into is picked out.
       for (const el of cables.querySelectorAll('.over')) el.classList.remove('over');
-      grip?.previousSibling.classList.add('over');
+      if (grip) grip.previousSibling.classList.add('over'); // (a module that can't go into a cable has none)
     };
     const up = () => {
       window.removeEventListener('pointermove', move);
@@ -661,10 +668,18 @@ const PatchUI = (() => {
         const box = world.getBoundingClientRect();
         line.setAttribute('d', curve(centre(el), [ev.clientX - box.left, ev.clientY - box.top], out));
       };
+      const began = [e.clientX, e.clientY];
       const up = (ev) => {
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
         line.remove();
+        // A click on an output, not a drag: what comes out of it goes on the scope, cabled or not.
+        if (out && Math.hypot(ev.clientX - began[0], ev.clientY - began[1]) < 5) {
+          chosenCable = null;
+          chosenOutput = [id, i];
+          scope();
+          return;
+        }
         const over = under_(ev.clientX, ev.clientY, '.port');
         const onKnob = out && under_(ev.clientX, ev.clientY, '[data-knob]');
         if (!over && onKnob) {
@@ -696,9 +711,10 @@ const PatchUI = (() => {
   };
 
   // ---- the selected cable, shown on the scope
-  let chosenCable = null;
+  let chosenCable = null, chosenOutput = null; // (an output socket shown on the scope: [module id, output])
   const cableKey = (c) => JSON.stringify([c.from, c.to]);
   function select(cable) {
+    chosenOutput = null;
     chosenCable = cable ? cableKey(cable) : null;
     wires();
   }
@@ -789,7 +805,14 @@ const PatchUI = (() => {
     const patch = open.patch(), c = chosenCable && patch.cables.find((x) => cableKey(x) === chosenCable);
     // (Shutting a scope lets go of the cable it was showing, or it would come straight back.)
     const closed = (from) => { const on = open.patch().cables.find((x) => cableKey(x) === chosenCable); if (on && on.from[0] === from[0] && on.from[1] === from[1]) select(null); };
-    if (!c) { chosenCable = null; PatchScope.sync(panel, open, null, '', closed); return; }
+    if (!c) {
+      chosenCable = null;
+      const from = chosenOutput && patch.modules.find((m) => m.id === chosenOutput[0]);
+      if (!from) { chosenOutput = null; PatchScope.sync(panel, open, null, '', closed); return; }
+      const shut = (was) => { if (chosenOutput && was[0] === chosenOutput[0] && was[1] === chosenOutput[1]) select(null); };
+      PatchScope.sync(panel, open, { from: chosenOutput.slice(), to: [from.id, null] }, `${MODULES[from.type].name} · ${MODULES[from.type].outputs[chosenOutput[1]]}`, shut);
+      return;
+    }
     const a = patch.modules.find((m) => m.id === c.from[0]), b = patch.modules.find((m) => m.id === c.to[0]);
     const into = typeof c.to[1] === 'string' ? MODULES[b.type].params.find((k) => k.key === c.to[1])?.label : MODULES[b.type].inputs[c.to[1]]?.[1];
     // A pitch can be sent on as itself, as a frequency or as a period.
@@ -2180,6 +2203,7 @@ const PatchUI = (() => {
     picked = null;
     many.clear();
     chosenCable = null;
+    chosenOutput = null;
     PatchScope.clear();
     panel.hidden = false;
     show();

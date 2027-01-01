@@ -882,17 +882,35 @@
 
     // ------------------------------------------------------------ time and data
     lfo: { name: 'LFO', group: 'LFO and time', inputs: [['rate', 'rate'], ['reset', 'reset']], outputs: ['out'],
-      params: [list('shape', 'Shape', LFO_SHAPES), k('rate', 'Rate', 0.02, 2000, 2, hz, true), amount('Rate in ×', 0, 6)],
+      // (The fades run from the note's start, or a reset, to its being let go; an effect's from the
+      // start of the song. "Runs for" ends it after that long.)
+      params: [list('shape', 'Shape', LFO_SHAPES), k('rate', 'Rate', 0.02, 5000, 2, hz, true), amount('Rate in ×', 0, 6),
+        k('fadeIn', 'Fade in', 0, 20000, 0, (v) => `${Math.round(v)}`), k('fadeOut', 'Fade out', 0, 20000, 0, (v) => `${Math.round(v)}`), k('runFor', 'Runs for', 0, 60000, 0, (v) => (v ? `${Math.round(v)}` : 'no end')),
+        list('fadeBeats', 'Fades in', ['ms', 'beats'])],
       make(x, s) {
-        s.p = s.p || 0; s.n = s.n || 0;
+        s.p = s.p || 0; s.n = s.n || 0; s.t = s.t || 0; s.off = s.off || 0;
+        const faded = () => {
+          const p = x.p;
+          if (!(p.fadeIn > 0 || p.fadeOut > 0 || p.runFor > 0)) return 1;
+          // (Beats: the three are read as beats, on the same knobs.)
+          const unit = p.fadeBeats ? (60 / (x.bpm || 120)) * x.sr : x.sr / 1000;
+          const since = x.song && !s.reset ? x.time() * x.sr : s.t, out = p.fadeOut * unit;
+          let g = p.fadeIn > 0 ? Math.min(1, since / (p.fadeIn * unit)) : 1;
+          if (p.runFor > 0) { const left = p.runFor * unit - since; g *= out > 0 ? clamp(left / out, 0, 1) : left > 0 ? 1 : 0; }
+          if (s.off > 0 && out > 0) g *= Math.max(0, 1 - s.off / out);
+          return g;
+        };
         return (i, out) => {
           const reset = i(1);
-          if (reset > 0.5 && !(s.was > 0.5)) s.p = 0;
+          if (reset > 0.5 && !(s.was > 0.5)) { s.p = 0; s.t = 0; s.off = 0; s.reset = true; }
           s.was = reset;
           const p = s.p, shape = x.p.shape;
           out[0] = shape === 0 ? Math.sin(TAU * p) : shape === 1 ? 1 - 4 * Math.abs(frac(p + 0.25) - 0.5) : shape === 2 ? 2 * p - 1
             : shape === 3 ? 1 - 2 * p : shape === 4 ? (p < 0.5 ? 1 : -1) : shape === 5 ? hash(x.seed + 3, s.n)
               : hash(x.seed + 3, s.n) * (1 - p) + hash(x.seed + 3, s.n + 1) * p;
+          out[0] *= faded();
+          s.t++;
+          if (x.gate && x.gate() < 0.5) s.off++; else s.off = 0;
           s.p += (x.p.rate * (x.wired(0) ? 2 ** (i(0) * x.p.amount) : 1) * x.fm) / x.sr;
           if (s.p >= 1) { s.p = frac(s.p); s.n++; } else if (s.p < 0) { s.p = frac(s.p); s.n--; }
         };
@@ -1860,7 +1878,7 @@
       const x = {
         p: { ...defaults(MODULES[m.type] ? m.type : 'loop'), ...m.params },
         get sr() { return env.sr; }, get over() { return env.over || 1; }, sample: () => (patch.sample && patch.sample.data && patch.sample.data.length > 1 ? patch.sample : defaultSample()), get bpm() { return env.bpm; }, time: () => (env.time ? env.time() : 0), get seed() { return env.seed + m.seed * 101; },
-        pitch: () => (keyed && m.type !== 'midi' && m.type !== 'note' ? 60 : env.pitch()), gate: () => env.gate(), velocity: () => env.velocity(), left: () => env.left(), right: () => env.right(), macro: (w) => env.macro(w),
+        get song() { return !!env.song; }, pitch: () => (keyed && m.type !== 'midi' && m.type !== 'note' ? 60 : env.pitch()), gate: () => env.gate(), velocity: () => env.velocity(), left: () => env.left(), right: () => env.right(), macro: (w) => env.macro(w),
         wired: (i) => wires[i].length > 0,
         emit: (l, r) => { left += l; right += r; },
       };
@@ -2161,15 +2179,22 @@
     const velocity = n.velocity === undefined ? 1 : n.velocity, pitch = n.pitch + (n.fine || 0) / 100;
     const key = `${patch.id}:${n.pitch}:${n.start}:${c.sr}`;
     let done = 0, run = null, low = null, k = 0;
+    // (What modulators know of this note: an envelope or a retriggered LFO follows it.)
+    const note = { start: at, held, pitch, velocity };
+    const bent = c.links && c.links.pitch;
+    let bend = 0;
     const env = {
       sr: c.sr * over, over, bpm: c.bpm, seed: (n.pitch * 977 + Math.round(n.start * 96)) | 0,
-      pitch: () => pitch, gate: () => (k < held * over ? 1 : 0), velocity: () => velocity, left: () => 0, right: () => 0,
+      pitch: () => pitch + bend, gate: () => (k < held * over ? 1 : 0), velocity: () => velocity, left: () => 0, right: () => 0,
       macro: (w) => (patch.macros || [])[w] || 0,
       time: () => (at + k / over) / c.sr,
     };
     const turns = Object.values(c.links || {}).filter((l) => l.key.startsWith('knob:'));
+    // (Every 64 samples; every sample where something in it moves at audio rate.)
+    const every = over * ([...turns, ...(bent ? [bent] : [])].some((l) => dsp().fastLink(l)) ? 1 : 64);
     const fast = () => {
-      if (turns.length && k % (64 * over) === 0) env.knobs = Object.fromEntries(turns.map((l) => [l.key, dsp().linkValue(l, l.base, at + k / over, c.sr)]));
+      if (turns.length && k % every === 0) env.knobs = Object.fromEntries(turns.map((l) => [l.key, dsp().linkValue(l, l.base, at + Math.floor(k / over), c.sr, note)]));
+      if (bent && k % every === 0) bend = bent.parts.reduce((sum, p) => sum + dsp().partValue(p, at + Math.floor(k / over), c.sr, note), 0);
       const s = run(); low.push(s[0], s[1]); k++;
     };
     const start = (a) => {
@@ -2221,7 +2246,7 @@
     let clock = 0; // samples into the song: counted, unless the player says
     const env = {
       sr: sr * 4, over: 4, bpm: 120, seed: 1,
-      pitch: () => 60, gate: () => 1, velocity: () => 1,
+      song: true, pitch: () => 60, gate: () => 1, velocity: () => 1,
       // (The input climbs from the sample before to this one.)
       left: () => al + ((bl - al) * (f + 1)) / over, right: () => ar + ((br - ar) * (f + 1)) / over,
       macro: (m) => (last ? last[`m${m + 1}`] || 0 : 0),

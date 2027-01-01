@@ -20,7 +20,7 @@ const ModRack = (() => {
     pitch: { name: 'NOTE', title: 'Note pitch', colour: '#ffcd28' }, vel: { name: 'VEL', title: 'Note velocity', colour: '#ff8fd0' } };
   const DEFAULTS = {
     env: () => ({ a: 5, h: 0, d: 400, s: 0.5, r: 300, ca: -0.35, cd: -0.6, cr: -0.6, trigger: 'auto', sens: 0.5, gate: 120 }),
-    lfo: () => ({ shape: 0, points: null, rateHz: 2, beats: 1, beatsCustom: 1, phase: 0, retrig: 'off', sens: 0.5 }),
+    lfo: () => ({ shape: 0, points: null, rateHz: 2, beats: 1, beatsCustom: 1, phase: 0, retrig: 'off', sens: 0.5, fadeIn: 0, fadeOut: 0, runFor: 0, fadeBeats: 0 }),
     follow: () => ({ source: 'self', attack: 10, release: 150, gain: 0 }),
     pitch: () => ({ source: 'self', lowNote: 36, highNote: 84, glide: 0 }),
     vel: () => ({ source: 'self', glide: 0 }),
@@ -123,7 +123,7 @@ const ModRack = (() => {
   // A link with `where: 'mod'` puts a modulator on a setting of another one (`fx` is its id). These
   // are the settings read as the song goes, with ranges as the compiled data has them (`scale`).
   const MOD_KEYS = {
-    lfo: [['rateHz', 'rate', 0.02, 40, 2], ['beatsCustom', 'beats', 0.0625, 32, 1], ['phase', 'phase', 0, 360, 0]],
+    lfo: [['rateHz', 'rate', 0.02, 5000, 2], ['beatsCustom', 'beats', 0.0625, 32, 1], ['phase', 'phase', 0, 360, 0]],
     env: [['a', 'attack', 0, 10000, 5, 0.001], ['h', 'hold', 0, 10000, 0, 0.001], ['d', 'decay', 1, 10000, 400, 0.001], ['s', 'sustain', 0, 1, 0.5], ['r', 'release', 1, 10000, 300, 0.001]],
     follow: [], pitch: [['glide', 'glide', 0, 500, 0], ['lowNote', 'low note', 0, 127, 36], ['highNote', 'high note', 0, 127, 84]], vel: [['glide', 'glide', 0, 500, 0]],
   };
@@ -180,6 +180,7 @@ const ModRack = (() => {
         type: 'lfo', shape: m.shape, points: m.points && m.points.map((p) => p.slice()).sort((a, b) => a[0] - b[0]),
         rateHz: m.rateHz, beats: m.beats, beatsCustom: m.beatsCustom, bpm, phase: m.phase, trig: how ? triggers(holder, how, m) : null,
       };
+      for (const k of ['fadeIn', 'fadeOut', 'runFor', 'fadeBeats']) if (m[k]) src[k] = m[k];
     }
     if (mods) src.mods = mods;
     if (m.amp !== undefined && m.amp !== 1) src.amp = m.amp;
@@ -463,15 +464,18 @@ const ModRack = (() => {
     const [, name, lo, hi, start] = k;
     return target(el, { holder, where: 'mod', fx: m, key, device: drawing, label: `${nameOf(holder, m)} ${name}`, lo, hi, log: lo > 0 && hi / lo >= 50, base: () => m[key] ?? start });
   }
-  function knob(holder, m, key, label, min, max, step, show) {
-    const input = make('input', { type: 'range', min, max, step, value: m[key] });
-    input.knobDefault = DEFAULTS[m.type]?.()[key];
-    const out = make('output', { textContent: show(m[key]) });
-    input.oninput = () => { m[key] = Number(input.value); out.textContent = show(m[key]); changed(holder, false); };
+  // (`log`: the travel goes by ratio, so the low end of a wide range stays fine to set.)
+  function knob(holder, m, key, label, min, max, step, show, log = false) {
+    const at = (v) => (log ? Math.log(Math.max(min, v) / min) / Math.log(max / min) : v), of = (x) => (log ? Number((min * (max / min) ** x).toPrecision(3)) : Number(x));
+    const input = make('input', { type: 'range', min: log ? 0 : min, max: log ? 1 : max, step: log ? 0.001 : step, value: at(m[key] ?? 0) });
+    const usual = DEFAULTS[m.type]?.()[key];
+    input.knobDefault = usual === undefined ? usual : at(usual);
+    const out = make('output', { textContent: show(m[key] ?? 0) });
+    input.oninput = () => { m[key] = of(input.value); out.textContent = show(m[key]); changed(holder, false); };
     input.onchange = () => changed(holder, true);
     const el = make('label', { className: 'modKnob' }, out, input, make('span', { textContent: label }));
     movable(holder, m, key, el);
-    return { el, set() { input.value = m[key]; out.textContent = show(m[key]); } };
+    return { el, set() { input.value = at(m[key]); out.textContent = show(m[key]); } };
   }
   const time = (v) => (v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${Math.round(v)} ms`);
   const pick = (holder, m, key, entries, after) => {
@@ -660,9 +664,9 @@ const ModRack = (() => {
     return [view.canvas, CurveView.buttons(m, whole, () => view.paint()), make('div', { className: 'modKnobs' }, ...knobs.map((k) => k.el)), row];
   }
   function number(holder, m, key, min, max, step, show) {
-    const input = make('input', { type: 'range', min, max, step, value: m[key] });
+    const input = make('input', { type: 'range', min, max, step, value: m[key] ?? 0 });
     input.knobDefault = DEFAULTS[m.type]?.()[key];
-    const out = make('output', { textContent: show(m[key]) });
+    const out = make('output', { textContent: show(m[key] ?? 0) });
     input.oninput = () => { m[key] = Number(input.value); out.textContent = show(m[key]); };
     input.onchange = () => changed(holder);
     return make('span', { className: 'modNumber' }, input, out);
@@ -762,14 +766,19 @@ const ModRack = (() => {
       view.paint();
     };
     const knobs = [
-      ...(m.beats ? [] : [knob(holder, m, 'rateHz', 'RATE', 0.02, 40, 0.01, (v) => `${v} Hz`)]),
+      ...(m.beats ? [] : [knob(holder, m, 'rateHz', 'RATE', 0.02, 5000, 0.01, (v) => `${v} Hz`, true)]),
       ...(m.beats < 0 ? [knob(holder, m, 'beatsCustom', 'BEATS', 0.0625, 32, 0.0625, (v) => `${v}`)] : []),
       knob(holder, m, 'phase', 'PHASE', 0, 360, 1, (v) => `${v}°`),
     ];
+    // Fades: from the note or hit when it retriggers (out once that is let go), else from the start.
+    const beats = !!m.fadeBeats, long = (v) => `${v} ${beats ? 'b' : 'ms'}`, most = beats ? 64 : 20000, by = beats ? 0.25 : 10;
+    knobs.push(knob(holder, m, 'fadeIn', 'FADE IN', 0, most, by, long), knob(holder, m, 'fadeOut', 'FADE OUT', 0, most, by, long),
+      knob(holder, m, 'runFor', 'RUNS FOR', 0, beats ? 256 : 120000, beats ? 1 : 100, (v) => (v ? long(v) : 'no end')));
     return [view.canvas, make('div', { className: 'modKnobs' }, ...knobs.map((k) => k.el)),
       make('div', { className: 'modOptions' }, make('label', {}, 'Shape ', preset), make('label', {}, 'Speed ', pick(holder, m, 'beats', BEAT_LENGTHS, showChain)),
         make('label', { title: 'Start the cycle again at each note or hit, rather than running with the song' }, 'Retrigger ',
-          pick(holder, m, 'retrig', [['off', 'off'], ['notes', 'at each note'], ['hits', 'at each hit']], showChain)))];
+          pick(holder, m, 'retrig', [['off', 'off'], ['notes', 'at each note'], ['hits', 'at each hit']], showChain)),
+        make('button', { textContent: m.fadeBeats ? 'Fades in beats' : 'Fades in ms', title: 'Time the fades in milliseconds or in beats', onclick: () => { Object.assign(m, { fadeBeats: m.fadeBeats ? 0 : 1, fadeIn: 0, fadeOut: 0, runFor: 0 }); changed(holder); showChain(); } }))];
   }
 
   // ------------------------------------------------------------ the follower

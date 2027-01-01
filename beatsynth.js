@@ -9,7 +9,7 @@
   const WAVES = ['Sine', 'Triangle', 'Saw'], MODS = ['Falling', 'Wobble', 'Random', 'Envelope'], FILTERS = ['Low-pass', 'Band-pass', 'High-pass'], ENVS = ['Curved', 'Straight', 'Bursts'];
 
   const PLAIN = { wave: 0, freq: 110, mod: 0, modAmt: 0, modRate: 60, oA: 0, oD: 300, filt: 0, nFreq: 6000, nQ: 0.7, stereo: 0, nEnv: 0, nA: 0, nD: 200,
-    mix: 0, dist: 0, eqF: 1000, eqG: 0, level: 0, pan: 0, choke: 0, vOsc: 0.5, vNoise: 0.5, vMod: 0, pitchEnv: 0,
+    mix: 0, dist: 0, eqF: 1000, eqG: 0, level: 0, pan: 0, choke: 0, vOsc: 0.5, vNoise: 0.5, vMod: 0, pitchEnv: 0, envs: 0,
     fm: 0, fmMode: 0, fmRatio: 2, fmHz: 200, fmA: 0, fmD: 300, fmWave: 0, fmFb: 0, fmFrom: 0, fmFromAmt: 3,
     // Starting late, and over again: `wait` ms before it sounds, `reps` times `gap` ms apart, getting
     // louder (`swell` above 0) or quieter (below) on the way. Rolls, ratchets, flams and rattles.
@@ -19,27 +19,33 @@
   // `pitchEnv` is the points of a curve, [ms, semitones, bend, lfo], each starting the stretch up to
   // the next one (the last holds its pitch). An `lfo` swings about the stretch's line: { depth (st),
   // shape (an index of LFO_SHAPES), rate (Hz), beats (a note value instead, 0 for Hz) }.
-  const LFO_SHAPES = ['Sine', 'Saw up', 'Saw down', 'Triangle', 'Square'];
-  const bend = (x, c) => (x <= 0 ? 0 : x >= 1 ? 1 : !c || Math.abs(c) < 1e-3 ? x : Math.expm1(6 * c * x) / Math.expm1(6 * c));
-  function swing(shape, p) {
-    const u = p - Math.floor(p);
-    return shape === 1 ? 2 * u - 1 : shape === 2 ? 1 - 2 * u : shape === 3 ? 1 - 4 * Math.abs(((u + 0.25) % 1) - 0.5) : shape === 4 ? (u < 0.5 ? 1 : -1) : Math.sin(TAU * u);
-  }
+  // (How a curve is read is dsp.js's `curves`, the same for every drawn curve there is.)
+  const C = (root.DSP || require('./dsp.js')).curves;
+  const { SHAPES: LFO_SHAPES, clean, brush, run: lfoRun, at: curveAt } = C;
   // Where the curve starts from for a sound that has none: its falling pitch, drawn.
   const startEnv = (c) => [[0, c.modAmt || 24, -0.5], [Math.max(5, Math.round(c.modRate || 60)), 0, 0]];
-  // Semitones `ms` into a hit.
-  function pitchAt(points, ms, bpm = 120) {
-    let i = points.length - 1;
-    while (i > 0 && points[i][0] > ms) i--;
-    const a = points[i], b = points[i + 1];
-    let v = a[1];
-    if (b && ms > a[0]) v += (b[1] - a[1]) * bend((ms - a[0]) / Math.max(1e-6, b[0] - a[0]), a[2]);
-    const l = a[3];
-    if (l && ms >= a[0]) v += l.depth * swing(l.shape, ((ms - a[0]) / 1000) * (l.beats ? bpm / (60 * l.beats) : l.rate));
-    return v;
+  // The other settings that can be drawn over a hit (pitch is `pitchEnv`). A curve is points as the
+  // pitch's are, its values added to the knob (0 leaves it as set): channel.envs = { amp: points, ... }.
+  // (`reach`: how far the drawing area shows to start with; `most`: the furthest a value can be.)
+  const ENV_TARGETS = [
+    { key: 'amp', name: 'Amplitude', unit: 'dB', reach: 24, most: 60, depth: 6 },
+    { key: 'noise', name: 'Noise level', unit: 'dB', reach: 24, most: 60, depth: 6 },
+    { key: 'fm', name: 'FM amount', unit: '', reach: 10, most: 20, depth: 3 },
+    { key: 'filter', name: 'Filter freq', unit: 'oct', reach: 4, most: 8, depth: 1 },
+    { key: 'res', name: 'Filter Q', unit: 'oct', reach: 4, most: 5, depth: 1 },
+    { key: 'drive', name: 'Distortion', unit: '', reach: 1, most: 1, depth: 0.3 },
+    { key: 'pan', name: 'Pan', unit: '', reach: 1, most: 2, depth: 0.7 },
+  ];
+  // A layer with its drawn curves made sound.
+  function cleaned(c) {
+    const envs = c.envs && Object.fromEntries(Object.entries(c.envs).map(([k, v]) => [k, clean(v)]));
+    return { ...c, ...(c.pitchEnv ? { pitchEnv: clean(c.pitchEnv) } : {}), ...(envs ? { envs } : {}) };
   }
+  // Semitones `ms` into a hit. (`end`, ms: where the hit stops, for a last stretch's fade out.)
+  const pitchAt = (points, ms, bpm = 120, end = undefined) => curveAt(points, ms, bpm, end);
   // Whether a sound's pitch moves in time with the BPM.
-  const synced = (c) => (c.mod === 3 && !!c.pitchEnv && c.pitchEnv.some((p) => p[3] && p[3].beats)) || !!(c.layers && c.layers.some((l) => !l.sample && synced(l)));
+  const timed = (points) => !!points && points.some((p) => p[3] && (p[3].beats || (p[3].fadeBeats && (p[3].fadeIn || p[3].fadeOut))));
+  const synced = (c) => (c.mod === 3 && timed(c.pitchEnv)) || Object.values(c.envs || {}).some(timed) || !!(c.layers && c.layers.some((l) => !l.sample && synced(l)));
 
   // -------------------------------------------------------------------- one hit
   // Halves the rate twice over, without what was above the new ceiling folding back.
@@ -126,24 +132,26 @@
     if (source) {
       let random = 17;
       const own = () => ((random = (random * 48271) % 2147483647) / 2147483647) * 2 - 1;
-      from = oscillate({ ...PLAIN, ...source }, velocity, sr, bpm, long, own, sources, new Set([...seen, source]));
+      from = oscillate(cleaned({ ...PLAIN, ...source }), velocity, sr, bpm, long, own, sources, new Set([...seen, source]));
     }
     let phase = 0, wobble = 0, target = 0, every = 0, modPhase = 0, last = 0;
+    const fmEnv = c.envs && c.envs.fm;
     for (let i = 0; i < raw.length; i++) {
       const t = i / fast;
       let semis = 0;
-      if (env) semis = envGain * pitchAt(env, t * 1000, bpm);
+      if (env) semis = envGain * pitchAt(env, t * 1000, bpm, (long * 1000) / sr);
       else if (c.mod === 0) semis = amount * Math.exp((-t / Math.max(0.001, c.modRate / 1000)) * 3);
       else if (c.mod === 1) semis = amount * Math.sin(TAU * c.modRate * t);
       else { if (i >= every) { target = next(); every += fast / Math.max(1, c.modRate); } wobble += (target - wobble) * Math.min(1, (TAU * c.modRate) / fast); semis = amount * wobble; }
       const step = clamp((semis ? c.freq * 2 ** (semis / 12) : c.freq) / fast, 0, 0.49);
       const p = phase;
       let shift = from ? (c.fmFromAmt * from[i]) / TAU : 0;
-      if (c.fm > 0) {
+      if (c.fm > 0 || fmEnv) {
+        const amount = fmEnv ? clamp(c.fm + pitchAt(fmEnv, t * 1000, bpm, (long * 1000) / sr), 0, 20) : c.fm;
         // (Its own feedback goes round smoothed over two samples, or it breaks into noise.)
         const m = wave(c.fmWave, modPhase + (c.fmFb * 1.2 * last) / TAU);
         last = (last + m) / 2;
-        shift += (c.fm * m * envelope(0, t, c.fmA, c.fmD)) / TAU;
+        shift += (amount * m * envelope(0, t, c.fmA, c.fmD)) / TAU;
         modPhase = (modPhase + (c.fmMode ? clamp(c.fmHz / fast, 0, 0.49) : Math.min(0.49, step * c.fmRatio))) % 1;
       }
       raw[i] = wave(c.wave, p + shift) * envelope(0, t, c.oA, c.oD);
@@ -155,7 +163,7 @@
   // A sine that nothing modulates but a slow change of pitch has nothing to fold back, so it can be
   // made at the ordinary rate (several times quicker, and the same to hear).
   function plainSine(c, sr) {
-    if (c.wave !== 0 || c.fm > 0 || c.fmFrom) return false;
+    if (c.wave !== 0 || c.fm > 0 || c.fmFrom || (c.envs && c.envs.fm)) return false;
     let up = Math.abs(c.modAmt);
     if (c.mod === 3) up = Math.max(0, ...(c.pitchEnv || startEnv(c)).map((p) => p[1] + (p[3] ? Math.abs(p[3].depth) : 0)));
     else if (c.mod === 1 && c.modAmt && c.modRate > 40) return false;
@@ -163,11 +171,17 @@
   }
 
   function synthHit(channel, velocity, sr, seed, bpm, sources = []) {
-    const c = { ...PLAIN, ...channel }, soft = 1 - clamp(velocity, 0, 1);
+    const c = cleaned({ ...PLAIN, ...channel }), soft = 1 - clamp(velocity, 0, 1);
     const long = Math.round(seconds(c) * sr), L = new Float32Array(long), R = new Float32Array(long);
     const oscGain = Math.cos((c.mix * Math.PI) / 2) * (1 - c.vOsc * soft), noiseGain = Math.sin((c.mix * Math.PI) / 2) * (1 - c.vNoise * soft);
     let random = seed * 7919 + Math.round(c.freq * 13) + 17;
     const next = () => ((random = (random * 48271) % 2147483647) / 2147483647) * 2 - 1;
+    // A drawn curve's value at sample i, or null where the setting has none.
+    const ms = (long * 1000) / sr;
+    const drawn = (key) => {
+      const points = c.envs && c.envs[key];
+      return points ? (i) => pitchAt(points, (i * 1000) / sr, bpm, ms) : null;
+    };
 
     if (c.mix < 0.999) {
       const made = plainSine(c, sr) ? oscillate(c, velocity, sr, bpm, long, next, sources, new Set([channel]), 1)
@@ -180,13 +194,22 @@
       // Louder when narrow, as a ringing filter is, but not without limit.
       const makeUp = c.filt === 1 ? Math.min(6, Math.sqrt(c.nQ) + 1) : 1;
       const sides = c.stereo ? [L, R] : [L];
+      const loud = drawn('noise'), cut = drawn('filter'), ring = drawn('res');
       for (let side = 0; side < sides.length; side++) {
         let z1 = 0, z2 = 0;
+        let g2 = g, q2 = q, a2 = a1, up = makeUp;
         for (let i = 0; i < long; i++) {
-          const x = next(), v3 = x - z2, band = a1 * z1 + a1 * g * v3, low = z2 + g * band;
+          if (cut || ring) {
+            const Q = clamp(ring ? c.nQ * 2 ** ring(i) : c.nQ, 0.3, 30);
+            g2 = Math.tan((Math.PI * clamp(cut ? c.nFreq * 2 ** cut(i) : c.nFreq, 10, sr * 0.45)) / sr);
+            q2 = 1 / Q;
+            a2 = 1 / (1 + g2 * (g2 + q2));
+            if (c.filt === 1) up = Math.min(6, Math.sqrt(Q) + 1);
+          }
+          const x = next(), v3 = x - z2, band = a2 * z1 + a2 * g2 * v3, low = z2 + g2 * band;
           z1 = 2 * band - z1;
           z2 = 2 * low - z2;
-          const y = (c.filt === 0 ? low : c.filt === 1 ? band * q * makeUp : x - q * band - low) * envelope(c.nEnv, i / sr, c.nA, c.nD) * noiseGain;
+          const y = (c.filt === 0 ? low : c.filt === 1 ? band * q2 * up : x - q2 * band - low) * envelope(c.nEnv, i / sr, c.nA, c.nD) * (loud ? noiseGain * 10 ** (loud(i) / 20) : noiseGain);
           sides[side][i] += y;
           if (!c.stereo) R[i] += y;
         }
@@ -198,12 +221,19 @@
     const w = (TAU * clamp(c.eqF, 20, sr * 0.45)) / sr, amp = 10 ** (c.eqG / 40), alpha = Math.sin(w) / 1.8;
     const a0 = 1 + alpha / amp, b0 = (1 + alpha * amp) / a0, b1 = (-2 * Math.cos(w)) / a0, b2 = (1 - alpha * amp) / a0, a2 = (1 - alpha / amp) / a0;
     const gain = 0.55 * 10 ** (c.level / 20), side = [Math.min(1, 1 - c.pan), Math.min(1, 1 + c.pan)], fade = Math.round(0.004 * sr);
+    const amped = drawn('amp'), panned = drawn('pan'), driven = drawn('drive');
+    const at = (v, i) => {
+      if (!driven) return shape(v);
+      const by = 1 + clamp(c.dist + driven(i), 0, 1) ** 2 * 40;
+      return by > 1.001 ? Math.tanh(v * by) / Math.tanh(by) : v;
+    };
     [L, R].forEach((data, s) => {
       let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
       for (let i = 0; i < long; i++) {
-        const x = shape(data[i]), y = b0 * x + b1 * x1 + b2 * x2 - b1 * y1 - a2 * y2;
+        const x = at(data[i], i), y = b0 * x + b1 * x1 + b2 * x2 - b1 * y1 - a2 * y2;
         x2 = x1; x1 = x; y2 = y1; y1 = y;
-        data[i] = y * gain * side[s] * Math.min(1, (long - i) / fade);
+        const across = panned ? clamp(s ? 1 + c.pan + panned(i) : 1 - c.pan - panned(i), 0, 1) : side[s];
+        data[i] = y * gain * across * (amped ? 10 ** (amped(i) / 20) : 1) * Math.min(1, (long - i) / fade);
       }
     });
     return repeated(c, { l: L, r: R }, sr);
@@ -234,7 +264,7 @@
   const serialOf = (data) => { if (!serials.has(data)) serials.set(data, ++serial); return serials.get(data); };
   function cached(channel, velocity, sr, seed, bpm = 120) {
     const extra = layered(channel) ? JSON.stringify([channel.off, channel.gone, channel.lid, channel.layers], (k, v) => (ArrayBuffer.isView(v) ? `~${serialOf(v)}` : v)) : '';
-    const key = `${sr}|${velocity}|${seed}|${synced(channel) ? bpm : ''}|${Object.keys(PLAIN).map((k) => (k === 'pitchEnv' ? JSON.stringify(channel[k]) : channel[k])).join(',')}|${extra}`;
+    const key = `${sr}|${velocity}|${seed}|${synced(channel) ? bpm : ''}|${Object.keys(PLAIN).map((k) => (k === 'pitchEnv' || k === 'envs' ? JSON.stringify(channel[k]) : channel[k])).join(',')}|${extra}`;
     let found = made.get(key);
     if (!found) {
       if (made.size > 160) made.delete(made.keys().next().value);
@@ -305,7 +335,7 @@
   ]);
 
   // A copy of a sound, its layers and drawn pitch its own, so that changing it leaves the list alone.
-  const copy = (s) => ({ ...s, ...(s.pitchEnv ? { pitchEnv: JSON.parse(JSON.stringify(s.pitchEnv)) } : {}), ...(s.layers ? { layers: s.layers.map((l) => (l.sample ? { ...l } : copy(l))) } : {}) });
+  const copy = (s) => ({ ...s, ...(s.pitchEnv ? { pitchEnv: JSON.parse(JSON.stringify(s.pitchEnv)) } : {}), ...(s.envs ? { envs: JSON.parse(JSON.stringify(s.envs)) } : {}), ...(s.layers ? { layers: s.layers.map((l) => (l.sample ? { ...l } : copy(l))) } : {}) });
   const sound = (name) => { for (const list of Object.values(SOUNDS)) { const found = list.find((s) => s.name === name); if (found) return copy(found); } return { ...PLAIN, name }; };
   // Kits: kick, snare, closed hat, open hat, clap, tom, percussion, effect.
   const KITS = Object.fromEntries(Object.entries({
@@ -395,7 +425,7 @@
   }
 
   // Part way from one set of sounds to another. What can't be part way changes in the middle.
-  const RATIO = new Set(['freq', 'modRate', 'nFreq', 'nQ', 'eqF', 'oD', 'nD']), PICKED = new Set(['wave', 'mod', 'filt', 'stereo', 'nEnv', 'choke', 'pitchEnv', 'fmMode', 'fmWave', 'fmFrom', 'reps']);
+  const RATIO = new Set(['freq', 'modRate', 'nFreq', 'nQ', 'eqF', 'oD', 'nD']), PICKED = new Set(['wave', 'mod', 'filt', 'stereo', 'nEnv', 'choke', 'pitchEnv', 'envs', 'fmMode', 'fmWave', 'fmFrom', 'reps']);
   const morph = (from, to, u) => from.map((a, ch) => {
     const b = to[ch] || a, out = { ...a, name: u < 0.5 ? a.name : b.name };
     for (const k of Object.keys(PLAIN)) {
@@ -460,7 +490,7 @@
     return { root, seed: ch + 1, channels: [alone(kit.channels[ch])], mute: [false], master: kit.master || 0, seq: { ...kit.seq, patterns, at: Math.max(0, plain), chain: [0] } };
   }
 
-  const api = { single, addSounds: add, ownSound, LFO_SHAPES, startEnv, pitchAt, synced, MOST, widen, without, BASE, WAVES, MODS, FILTERS, ENVS, PLAIN, SAMPLE, SOUNDS, KITS, PATTERNS, RATES, sound, hit, cached, hitKey, seconds, blank, pattern, fresh, notes, morph, vary, alter };
+  const api = { single, addSounds: add, ownSound, LFO_SHAPES, ENV_TARGETS, brush, clean, startEnv, pitchAt, lfoRun, seconds, synced, MOST, widen, without, BASE, WAVES, MODS, FILTERS, ENVS, PLAIN, SAMPLE, SOUNDS, KITS, PATTERNS, RATES, sound, hit, cached, hitKey, seconds, blank, pattern, fresh, notes, morph, vary, alter };
   api.source = String(beatSynthModule);
   if (typeof module !== 'undefined') module.exports = api;
   else root.BeatSynth = api;

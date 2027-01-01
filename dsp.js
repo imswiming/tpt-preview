@@ -2605,6 +2605,106 @@
     return track.length > 1 ? out : [out[0]];
   }
 
+  // ------------------------------------------------------------- drawn curves
+  // Every drawn curve there is (a drum layer's, a modulator's, a patch module's, an instrument's) is
+  // points [t, value, bend, lfo?], each starting the stretch up to the next one (the last holds). An
+  // `lfo` swings about the stretch's line: { depth, shape (an index of SHAPES), rate (Hz), beats (a
+  // note value instead, 0 for Hz), fadeIn, fadeOut (ms, or beats with fadeBeats), cont }. `t` is in
+  // whatever the owner counts in: `per` says how many ms one of it is. With `wrap` the curve is one
+  // cycle that long (in t), its last stretch running round to the first point.
+  const curves = (() => {
+    const SHAPES = ['Sine', 'Saw up', 'Saw down', 'Triangle', 'Square'];
+    const bend = (x, c) => (x <= 0 ? 0 : x >= 1 ? 1 : !c || Math.abs(c) < 1e-3 ? x : Math.expm1(6 * c * x) / Math.expm1(6 * c));
+    function wave(shape, p) {
+      const u = p - Math.floor(p);
+      return shape === 1 ? 2 * u - 1 : shape === 2 ? 1 - 2 * u : shape === 3 ? 1 - 4 * Math.abs(((u + 0.25) % 1) - 0.5) : shape === 4 ? (u < 0.5 ? 1 : -1) : Math.sin(TAU * u);
+    }
+    const num = (v) => typeof v === 'number' && Number.isFinite(v);
+    const ok = (p) => num(p[0]) && num(p[1]) && num(p[2] || 0) && (!p[3] || (num(p[3].depth) && num(p[3].rate || 0) && num(p[3].beats || 0)));
+    // Points as they can be worked with: a value that is no number is 0, a point with no time is
+    // dropped, and an LFO with no swing of its own is none. (A list already sound is given back as is.)
+    function clean(points) {
+      if (!Array.isArray(points) || (points.length && points.every(ok))) return points;
+      const out = points.filter((p) => p && num(p[0])).map((p) => {
+        const q = [p[0], num(p[1]) ? p[1] : 0, num(p[2]) ? p[2] : 0], l = p[3];
+        if (l && num(l.depth)) q.push({ ...l, rate: num(l.rate) ? l.rate : 30, beats: num(l.beats) ? l.beats : 0 });
+        return q;
+      });
+      return out.length ? out : [[0, 0, 0]];
+    }
+    // The curve tools: `ms` and `r` are the brush's middle and reach.
+    const near = (d, r) => (Math.abs(d) < r ? 1 - (d / r) ** 2 : 0);
+    const brush = {
+      // Points under the brush go (the first stays): the curve joins across.
+      erase: (points, ms, r) => points.filter((p, i) => !i || Math.abs(p[0] - ms) > r),
+      // Points under the brush move toward the middle of their neighbours.
+      smooth: (points, ms, r, strength = 0.5) => points.map((p, i) => {
+        const a = points[i - 1], b = points[i + 1], w = a && b ? near(p[0] - ms, r) * strength : 0;
+        return w ? [p[0], p[1] + w * ((a[1] + b[1]) / 2 - p[1]), ...p.slice(2)] : p;
+      }),
+      // Points under the brush (as it was pressed) are pushed by (dms, dv), less toward its edge.
+      nudge: (before, ms, r, dms, dv) => {
+        const out = before.map((p, i) => {
+          const w = near(p[0] - ms, r);
+          return w ? [i ? Math.max(0, p[0] + w * dms) : p[0], p[1] + w * dv, ...p.slice(2)] : p;
+        });
+        // (Pushed points don't pass one another.)
+        for (let i = 1; i < out.length; i++) if (out[i][0] < out[i - 1][0]) out[i] = [out[i - 1][0], ...out[i].slice(1)];
+        return out;
+      },
+    };
+    // A stretch with `cont` carries on the LFO of the one before it (one LFO over several stretches,
+    // as when a point is added to it): the run it belongs to is [first, last].
+    function run(points, i) {
+      let first = i, last = i;
+      while (first > 0 && points[first][3].cont && points[first - 1][3]) first--;
+      while (points[last + 1] && points[last + 1][3] && points[last + 1][3].cont) last++;
+      return [first, last];
+    }
+    const hz = (l, bpm) => (l.beats ? bpm / (60 * l.beats) : l.rate);
+    // An LFO's swing at `t`, on stretch `i`: its phase adds up over its run, and it fades in from
+    // where the run starts and out to where it ends (`end`, where the last stretch has no end).
+    function swing(points, i, t, bpm = 120, end = undefined, per = 1) {
+      const l = points[i][3];
+      if (!l || !l.depth) return 0; // (no swing, whatever else it says)
+      const [first, last] = run(points, i);
+      let cycles = (((t - points[i][0]) * per) / 1000) * hz(l, bpm);
+      for (let j = first; j < i; j++) cycles += (((points[j + 1][0] - points[j][0]) * per) / 1000) * hz(points[j][3], bpm);
+      const head = points[first][3], tail = points[last][3], unit = (k) => (k.fadeBeats ? 60000 / bpm : 1) / per;
+      let gain = 1;
+      if (head.fadeIn > 0) gain = Math.min(1, (t - points[first][0]) / (head.fadeIn * unit(head)));
+      const stop = points[last + 1] ? points[last + 1][0] : end;
+      if (tail.fadeOut > 0 && stop !== undefined) gain *= Math.max(0, Math.min(1, (stop - t) / (tail.fadeOut * unit(tail))));
+      return l.depth * gain * wave(l.shape, cycles);
+    }
+    // The stretch `t` is on.
+    function stretch(points, t) {
+      let i = points.length - 1;
+      while (i > 0 && points[i][0] > t) i--;
+      return i;
+    }
+    // The stretch's own line, without any LFO on it.
+    function line(points, i, t, wrap = 0) {
+      const a = points[i];
+      let b = points[i + 1];
+      if (!b && wrap) b = [points[0][0] + wrap, points[0][1]];
+      if (!b || t <= a[0]) return a[1];
+      return a[1] + (b[1] - a[1]) * bend((t - a[0]) / Math.max(1e-6, b[0] - a[0]), a[2]);
+    }
+    function at(points, t, bpm = 120, end = undefined, per = 1, wrap = 0) {
+      // (Before the first point of a cycle is the far end of the stretch that runs round from the last.)
+      if (wrap && t < points[0][0]) t += wrap;
+      const i = stretch(points, t), a = points[i];
+      let v = line(points, i, t, wrap);
+      if (a[3] && t >= a[0]) v += swing(points, i, t, bpm, end === undefined && wrap ? wrap : end, per);
+      return v;
+    }
+    const drawn = (points) => !!points && points.some((p) => p[3]);
+    // The fastest LFO drawn on it, in Hz.
+    const fastest = (points, bpm = 120) => (points || []).reduce((m, p) => (p[3] ? Math.max(m, hz(p[3], bpm)) : m), 0);
+    return { SHAPES, bend, wave, clean, brush, run, swing, line, at, drawn, fastest };
+  })();
+
   // ------------------------------------------------------------- modulation curves
   // A curve is points [sample, 0..1], in order; it holds its first and last value outside them and
   // is a straight line between.
@@ -2780,22 +2880,38 @@
 
   // Settings moved by hits are worked in blocks this short: they move in milliseconds.
   const HIT_BLOCK = 32;
-  const quick = (mods) => !!mods && mods.some((m) => (m.kind === 'hits' || m.kind === 'pitch' || m.kind === 'vel' || quick(m.mods)) && m.on !== false);
+  // (An LFO at audio rate, or one whose rate is moved that far, needs the finer steps too.)
+  const FAST_HZ = 40;
+  const audioRate = (m) => (m.rateHz > FAST_HZ && !m.beats) || (m.mods || []).some((x) => x.key === 'rateHz' && x.hi > FAST_HZ);
+  const quick = (mods) => !!mods && mods.some((m) => (m.kind === 'hits' || m.kind === 'pitch' || m.kind === 'vel' || quick(m.mods)
+    || ((m.kind === undefined || m.kind === 'lfo') && audioRate(m))) && m.on !== false);
+  // Whether a note's setting has something in it that must be worked out at every sample.
+  const fastLink = (l) => l.parts.some((p) => p.src.type === 'lfo' && audioRate(p.src));
   // ------------------------------------------------- modulators on modulators
   // A modulator (or a compiled source) may carry `mods` of its own: they move its settings at each
   // moment it is read. A moved rate is added up from the start of the song (every RATE_STEP samples),
   // so the cycle runs on smoothly, and comes out the same wherever it is asked from.
   const RATE_STEP = 8, RATE_MARK = 512;
   const rateKept = new WeakMap(); // the mods list -> { text, marks (cycles at each mark), at, sum }
-  function cyclesMoved(m, at, sr) {
+  // For one note's LFO (`voice`) it is added up from that note's start, with what follows the note
+  // (an envelope on its rate) following this one.
+  function cyclesMoved(m, at, sr, voice) {
+    const from = voice ? voice.start : 0;
+    at -= from;
     const rate = (t) => {
-      const p = { ...m, ...modValues(m.mods, t, sr, m), mods: null, phase: 0, turned: null };
+      const p = { ...m, ...modValues(m.mods, from + t, sr, m, voice), mods: null, phase: 0, turned: null };
       return lfoCycles(p, 1, sr); // cycles a sample
     };
     if (at <= 0) return at * rate(0);
     const text = JSON.stringify([sr, m.rateHz, m.beats, m.beatsCustom, m.bpm, m.mods], (k, v) => (ArrayBuffer.isView(v) ? v.length : v));
-    let kept = rateKept.get(m.mods);
-    if (!kept || kept.text !== text) rateKept.set(m.mods, (kept = { text, marks: [0], at: 0, sum: 0 }));
+    let notes = rateKept.get(m.mods);
+    if (!notes || notes.text !== text) rateKept.set(m.mods, (notes = { text, of: new Map() }));
+    const note = voice ? `${voice.start}:${voice.held}:${voice.pitch}:${voice.velocity}` : '';
+    let kept = notes.of.get(note);
+    if (!kept) {
+      if (notes.of.size > 128) notes.of.clear();
+      notes.of.set(note, (kept = { marks: [0], at: 0, sum: 0 }));
+    }
     const step = Math.floor(at / RATE_STEP), mark = Math.min(Math.floor(step / RATE_MARK), kept.marks.length - 1);
     let k = mark * RATE_MARK, sum = kept.marks[mark];
     if (kept.at <= step && kept.at > k) { k = kept.at; sum = kept.sum; }
@@ -2811,7 +2927,8 @@
   function moved(m, at, sr, voice) {
     if (!m.mods || !m.mods.length) return m;
     const set = modValues(m.mods, at, sr, m, voice), p = { ...m, ...set, mods: null };
-    if ('rateHz' in set || 'beatsCustom' in set) p.turned = (t) => cyclesMoved(m, t, sr);
+    // (A retriggered LFO counts its cycles from the note; a free one from the start of the song.)
+    if ('rateHz' in set || 'beatsCustom' in set) p.turned = (t) => cyclesMoved(m, t, sr, m.trig ? voice : undefined);
     return p;
   }
   const lfoCycles = (m, at, sr) => {
@@ -2939,6 +3056,29 @@
     return b[0] - a[0] < 1e-9 ? b[1] : a[1] + (b[1] - a[1]) * bendAt((p - a[0]) / (b[0] - a[0]), a[2]);
   }
 
+  // An LFO's fades: how much of its swing there is (0 to 1). `since` samples after it started, and
+  // `let_` samples after its note was let go (null: it has no note). `fadeIn`, `fadeOut` and `runFor`
+  // are ms, or beats with `fadeBeats`; `runFor` above 0 ends it that long after it starts.
+  const hasFade = (m) => m.fadeIn > 0 || m.fadeOut > 0 || m.runFor > 0;
+  function fadeGain(m, since, sr, let_ = null) {
+    const unit = m.fadeBeats ? (60 / (m.bpm || 120)) * sr : sr / 1000, out = (m.fadeOut || 0) * unit;
+    let g = m.fadeIn > 0 ? Math.min(1, Math.max(0, since / (m.fadeIn * unit))) : 1;
+    if (m.runFor > 0) { const left = m.runFor * unit - since; g *= out > 0 ? Math.min(1, Math.max(0, left / out)) : left > 0 ? 1 : 0; }
+    if (let_ !== null && let_ > 0 && out > 0) g *= Math.max(0, 1 - let_ / out);
+    return g;
+  }
+  // The fades of a track's LFO: from the note or hit that set it off (and out once that is let go),
+  // else from the start of the song.
+  function lfoFade(m, at, sr, voice) {
+    if (!m || m.type !== 'lfo' || !hasFade(m)) return 1;
+    let since = at, let_ = null;
+    if (m.trig) {
+      if (voice) { since = at - voice.start; let_ = since - voice.held; }
+      else { const k = triggerAt(m.trig, at); if (k >= 0) { since = at - m.trig[2 * k]; let_ = at - m.trig[2 * k + 1]; } }
+    }
+    return fadeGain(m, since, sr, let_);
+  }
+
   // What a modulator says (0..1) at sample `at` of the song. `voice` is a note being played,
   // { start, held } in samples, with its pitch and velocity: envelopes (and retriggered LFOs) then
   // follow that note alone.
@@ -2980,7 +3120,7 @@
   // A signal stretched from the window `from`, [low, high], onto 0..1.
   const windowed = (from, u) => (from && from[1] !== from[0] ? Math.min(1, Math.max(0, (u - from[0]) / (from[1] - from[0]))) : u);
   // What one assignment adds: `offset` of the range, and `depth` more as its modulator rises.
-  const partValue = (p, at, sr, voice) => (p.offset || 0) + p.depth * windowed(p.from, sourceValue(p.src, at, sr, voice));
+  const partValue = (p, at, sr, voice) => ((p.offset || 0) + p.depth * windowed(p.from, sourceValue(p.src, at, sr, voice))) * lfoFade(p.src, at, sr, voice);
   // A step sequencer on a setting: `values` (0..1) for `steps` steps, a note value each (`beats`) or
   // `rateHz` steps a second, sliding between them over `glide` ms.
   function seqAt(m, at, sr) {
@@ -3101,6 +3241,11 @@
       }
       if (m.invert) u = 1 - u;
       let x = m.log && m.min > 0 && m.max > 0 ? m.min * (m.max / m.min) ** u : m.min + u * (m.max - m.min); // frequencies move by ratio
+      // An LFO that fades, from the start of the song: faded out it leaves the setting where it was.
+      if ((m.kind === undefined || m.kind === 'lfo') && hasFade(m)) {
+        const g = fadeGain(m, at, sr), rest = out[m.key] ?? (now && now[m.key]) ?? (m.log && m.min > 0 ? Math.sqrt(m.min * m.max) : (m.min + m.max) / 2);
+        if (g < 1) x = m.log && rest > 0 && x > 0 ? rest * (x / rest) ** g : rest + (x - rest) * g;
+      }
       if (m.step && m.kind !== 'hits' && m.kind !== 'pitch' && m.kind !== 'vel') x = Math.round(x / m.step) * m.step; // (a fast move in steps would buzz)
       out[m.key] = Math.min(Math.max(m.min, m.max), Math.max(Math.min(m.min, m.max), x));
     }
@@ -4457,7 +4602,7 @@
     return v.buffer;
   }
 
-  const api = { bankSections, bankLevels, seqAt, seqHits, windowed, partValue, modSignal, noteSteps, pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, transientDrive, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, REVERB_MODES, REVERB_PRESETS, REVERB_START, reverbUpgrade, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, withCurves, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, moved, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, shiftTones, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
+  const api = { curves, bankSections, bankLevels, seqAt, seqHits, windowed, partValue, modSignal, noteSteps, pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, transientDrive, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, REVERB_MODES, REVERB_PRESETS, REVERB_START, reverbUpgrade, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, withCurves, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, fastLink, fadeGain, lfoFade, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, moved, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, shiftTones, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
   api.source = String(dspModule); // for the background worker
   if (typeof module !== 'undefined') module.exports = api;
   else root.DSP = api;

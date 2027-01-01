@@ -366,7 +366,7 @@
       if (links) {
         for (const key in links) if (PARAMS[key]) v[key] = E.DSP.linkValue(links[key], v[key], from, sr, timing);
         if (links.pitch) bent = links.pitch.parts.reduce((s, p) => s + E.DSP.partValue(p, from, sr, timing), 0);
-        if (links.level) level *= links.level.parts.reduce((g, p) => { const u = E.DSP.windowed(p.from, E.DSP.sourceValue(p.src, from + count / 2, sr, timing)); return g * Math.max(0, p.depth >= 0 ? 1 + p.depth * (u - 1) : 1 + p.depth * u); }, 1);
+        if (links.level) level *= links.level.parts.reduce((g, p) => { const u = E.DSP.windowed(p.from, E.DSP.sourceValue(p.src, from + count / 2, sr, timing)); return g * (1 + (Math.max(0, p.depth >= 0 ? 1 + p.depth * (u - 1) : 1 + p.depth * u) - 1) * E.DSP.lfoFade(p.src, from + count / 2, sr, timing)); }, 1);
         v.gTune += bent * 100; v.o1Tune += bent; v.o2Tune += bent;
       }
 

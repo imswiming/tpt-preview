@@ -165,6 +165,31 @@ const BeatUI = (() => {
       else { c.layers = c.layers.map((l, n) => (n === i - 1 ? { ...l } : l)); change(c.layers[i - 1]); }
     });
   }
+  // The drawn curves of a synth layer: which one is on show is picked in a row of buttons (a dot on
+  // those that have a curve). Pitch is there when its pitch moves by an envelope.
+  let curveShown = 'pitch';
+  function envelopes(ch, at, sound) {
+    const targets = [{ key: 'pitch', name: 'Pitch' }, ...B.ENV_TARGETS], shown = curveShown;
+    const drawn = (key) => (key === 'pitch' ? sound.mod === 3 : !!(layer().envs && layer().envs[key]));
+    const pick = make('div', { className: 'bar' }, make('strong', { textContent: 'Curves' }), make('div', { className: 'seg' },
+      ...targets.map((t) => make('button', { textContent: `${t.name}${drawn(t.key) ? ' •' : ''}`, className: t.key === shown ? 'on' : '', onclick: () => { curveShown = t.key; show(); } }))));
+    const target = targets.find((t) => t.key === shown);
+    // The pitch follows a drawn curve only when its "Pitch moves" is set to Envelope.
+    if (shown === 'pitch' && sound.mod !== 3) {
+      return [pick, make('div', { className: 'bar' }, make('button', { textContent: 'Draw the pitch envelope', title: 'Sets Pitch moves to Envelope, in place of what moves it now',
+        onclick: () => { editLayer(ch, at, (x) => { x.mod = 3; if (!x.pitchEnv) x.pitchEnv = B.startEnv(layer()); }); hear(ch); show(); } }))];
+    }
+    const shared = { done: () => { hear(ch); wave(); }, bpm: () => grid().bpm, length: () => B.seconds(layer()) * 1000, key: `${track.id}:${ch}:${at}:${shown}` };
+    if (shown === 'pitch') {
+      return [pick, PitchUI.editor({ ...shared, get: () => layer().pitchEnv || B.startEnv(layer()), set: (points) => editLayer(ch, at, (x) => { x.pitchEnv = points; }) })];
+    }
+    const put = (points) => editLayer(ch, at, (x) => {
+      const envs = { ...x.envs };
+      if (points) envs[shown] = points; else delete envs[shown];
+      if (Object.keys(envs).length) x.envs = envs; else delete x.envs;
+    });
+    return [pick, PitchUI.editor({ ...shared, target, get: () => (layer().envs && layer().envs[shown]) || [[0, 0, 0]], set: put, reset: () => put(null) })];
+  }
   // The sound as a whole is changed, and the screen made again.
   function relayer(ch, change) {
     sounds((k) => { k.channels[ch] = change(k.channels[ch]); });
@@ -400,7 +425,9 @@ const BeatUI = (() => {
     return select;
   };
 
+  let addUnder = null; // the "+" under the step grid: the same list as "+ Add sound…"
   function header() {
+    addUnder = null;
     const groups = Object.entries(B.SOUNDS).map(([category, list]) => {
       const set = make('optgroup', { label: category });
       set.append(...list.map((s) => new Option(s.name, s.name)));
@@ -424,6 +451,7 @@ const BeatUI = (() => {
       showRoll();
       hear(ch);
     };
+    if (kit().channels.length < B.MOST) addUnder = () => picker('Add another sound to the kit', '+', groups.map((g) => g.cloneNode(true)), add);
     const remove = () => {
       const gone = chosen;
       rekey((c, l) => (c === gone ? null : [c > gone ? c - 1 : c, l]));
@@ -542,6 +570,7 @@ const BeatUI = (() => {
         num('Fill ×', seq.fill, 2, 8, (s, v) => { s.fill = v; }, 'How many quick hits a fill step makes')),
       make('div', { className: 'beatGrid' },
         ...Array.from({ length: count() }, (_, ch) => make('div', { className: `beatLine${ch === picked() ? ' on' : ''}` }, row(ch, 't', `${ch + 1} ${nameOf(ch)}`), ...(ch === picked() ? [row(ch, 'a', 'accent'), row(ch, 'f', 'fill')] : [])))),
+      ...(!sampled() && addUnder ? [make('div', { className: 'bar', style: 'justify-content:flex-end' }, addUnder())] : []),
     ];
   }
 
@@ -556,12 +585,7 @@ const BeatUI = (() => {
     const ch = chosen, at = sampled() ? 0 : current(), sound = sampled() ? null : layer();
     body.replaceChildren(head, ...(single() ? [] : [make('div', { className: 'beatChannels' }, ...strip())]),
       ...(sampled() ? [] : [make('canvas', { className: 'beatWave', width: 1000, height: 70 }), layerTabs(), make('div', { className: `beatKnobs${sound.sample ? ' one' : ''}` }, ...knobs())]),
-      ...(sound && !sound.sample && sound.mod === 3 ? [PitchUI.editor({
-        get: () => layer().pitchEnv || B.startEnv(layer()),
-        set: (points) => editLayer(ch, at, (x) => { x.pitchEnv = points; }),
-        done: () => { hear(ch); wave(); },
-        bpm: () => grid().bpm, length: () => layer().oD, key: `${track.id}:${ch}:${at}`,
-      })] : []),
+      ...(sound && !sound.sample ? envelopes(ch, at, sound) : []),
       ...bars);
     chainRow();
     panel.scrollTop = top;
@@ -597,14 +621,25 @@ const BeatUI = (() => {
   }
 
   // ------------------------------------------------------------ the FX chains
-  // Every track's chain and the master's, under the sequencer: the page's own chain strip is brought
-  // up here while the drum machine is open, and put back when it closes.
-  let body, tabs, chains, moved = [], before = null;
+  // The drum machine's own chain, under the sequencer: the page's chain strip is brought up here
+  // while the drum machine is open, and put back when it closes.
+  let body, tabs, chains, moved = [], before = null, shownSound = '';
   function chainRow() {
-    const pick = (t) => { devicesTab = false; state.selected = t; if (allEqs) eqPick = t; showSelected(); chainRow(); };
-    tabs.replaceChildren(make('strong', { textContent: 'FX chains' }),
-      ...state.tracks.map((t) => make('button', { textContent: t.name, className: state.selected === t ? 'on' : '', onclick: () => pick(t) })),
-      make('button', { textContent: 'Master', className: state.selected ? '' : 'on', onclick: () => pick(null) }));
+    // The sound clicked in the pattern: its own chain stands beside the whole machine's.
+    const key = subsFor(track) ? subEntries(track)[chosen] : undefined;
+    tabs.replaceChildren(make('strong', { textContent: 'FX chain' }), make('small', { textContent: key === undefined ? track.name : `${track.name} · ${subLabel(track, key)}` }));
+    const moved_ = state.selected !== track, picked = `${track.id}:${key}:${key === undefined ? '' : subLabel(track, key)}`;
+    if (moved_) {
+      devicesTab = false;
+      state.selected = track;
+      if (allEqs) eqPick = track;
+    }
+    // (Only when another sound is clicked: one picked in the chain's own list stays.)
+    // (A sound swapped for another in its row, or renamed, remakes the strip too: its name is in `picked`.)
+    if (key !== undefined && shownSound !== picked) { if (shownSound.split(':')[1] !== String(key) || shownSound.split(':')[0] !== String(track.id)) track.subSel = key; }
+    else if (!moved_) return;
+    shownSound = picked;
+    showSelected();
   }
   function bring() {
     before = { selected: state.selected, devices: devicesTab };
@@ -637,6 +672,7 @@ const BeatUI = (() => {
     // (The screen may last have shown another kit with more sounds.)
     if (!sampled()) chosen = Math.min(chosen, kit().channels.length - 1);
     morphing = null;
+    shownSound = '';
     if (panel.hidden) bring();
     panel.hidden = false;
     select(track);

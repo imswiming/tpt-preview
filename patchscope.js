@@ -124,7 +124,9 @@ const PatchScope = (() => {
 
   // The samples to draw, and what they are of.
   function read() {
-    const patch = open.patch(), sr = state.sr || 48000, over = span > 0.5 ? 1 : patch.quality === 1 || patch.quality === 2 ? patch.quality : 4;
+    const patch = open.patch(), sr = state.sr || 48000, playing = open.kind === 'effect' ? !!source : noteTime(open.track()) !== null;
+    // (While it plays it is worked at 1x: a quarter of the work, for what is only a picture.)
+    const over = playing || span > 0.5 ? 1 : patch.quality === 1 || patch.quality === 2 ? patch.quality : 4;
     let time = null, pitch = 60;
     if (open.kind === 'effect') time = source ? position() / sr : null;
     else {
@@ -146,6 +148,8 @@ const PatchScope = (() => {
     } else if (!live && data) return null; // nothing has moved
     made = patch;
     const goal = live ? Math.round((time - (open.kind === 'effect' ? run.begin : 0)) * run.rate) : length;
+    // (Far behind, on a patch too heavy to keep up with, it jumps on: only a window of it is drawn.)
+    if (live && goal - run.done > length * 2) run.done = goal - length;
     // (No more than a moment's work a frame: after a long gap it catches up over the next ones.)
     advance(run, Math.min(goal, run.done + Math.max(length, 250000)));
     const n = Math.min(length, run.done), ring = run.ring;
@@ -288,11 +292,17 @@ const PatchScope = (() => {
   }
 
   me.box = box;
+    let after = 0;
     me.tick = () => {
+      const began = performance.now();
+      if (began < after) return;
       try {
         const next = read();
         if (next) { data = next; draw(); }
       } catch (e) { console.error(e); info.textContent = 'This signal could not be worked out.'; }
+      // A scope that is slow to work out is drawn less often, so the rest stays quick.
+      const done = performance.now();
+      after = done + (done - began) * 3;
     };
     me.named = (label) => { title.textContent = label; };
     return me;
@@ -355,6 +365,8 @@ const PatchScope = (() => {
     const time = effect ? (source ? position() / sr : null) : noteTime(open.track());
     if (time === null || !probes.length) { dial = null; return null; }
     const patch = open.patch(), pitch = effect ? 60 : notePitch(open.track()) ?? 60, key = `${pitch} ${probes}`;
+    const began = performance.now();
+    if (dial && dial.open === open && dial.key === key && dial.patch === patch && began < dial.after) return dial.last;
     let goal = Math.round((time - (effect ? dial?.begin ?? time : 0)) * sr);
     if (!dial || dial.open !== open || dial.key !== key || goal < dial.done - sr / 20 || (effect && goal - dial.done > sr * 2)) {
       const d = (dial = { open, key, patch: null, done: 0, states: new Map(), begin: effect ? time : 0 });
@@ -380,7 +392,9 @@ const PatchScope = (() => {
         (dial.rings[g] || (dial.rings[g] = new Float32Array(HEARD)))[dial.done % HEARD] = v;
       }
     }
-    return probes.map((_, i) => dial.run.probe(i));
+    const ended = performance.now();
+    dial.after = ended + (ended - began) * 3;
+    return (dial.last = probes.map((_, i) => dial.run.probe(i)));
   }
 
   // With nothing sounding, what would come into those taps: the patch run a moment on a middle C

@@ -12,7 +12,7 @@ const PITCH_DEFAULTS = { source: 'self', shift: 0, glide: 0, lowNote: 36, highNo
 const VEL_DEFAULTS = { source: 'self', shift: 0, glide: 0, lowNote: 0, highNote: 1 };
 const BANK_DEFAULTS = { source: 'self', node: 0, attack: 3, release: 120, amount: 4, bands: [150, 500, 1600, 5000].map((freq) => ({ type: 'bell', freq, gain: 0, q: 8, slope: 12, on: true })) };
 const PHYS_DEFAULTS = { sim: 0, deep: 0, rate: 1, force: 0.5, stiff: 0.5, damp: 0.2, pos: 0.7, strike: 0.3, extra: 0.5, touch: 0, mute: 0, count: 5, every: 1.5, drive: 1, out: 0, restart: 0, source: 'self' };
-const KIND_DEFAULTS = { physics: PHYS_DEFAULTS, resbank: BANK_DEFAULTS, env: ENV_DEFAULTS, hits: HIT_DEFAULTS, pitch: PITCH_DEFAULTS, vel: VEL_DEFAULTS, lfo: { shape: 0, rateHz: 1, beats: 0, phase: 0 },
+const KIND_DEFAULTS = { physics: PHYS_DEFAULTS, resbank: BANK_DEFAULTS, env: ENV_DEFAULTS, hits: HIT_DEFAULTS, pitch: PITCH_DEFAULTS, vel: VEL_DEFAULTS, lfo: { shape: 0, rateHz: 1, beats: 0, phase: 0, fadeIn: 0, fadeOut: 0, runFor: 0, fadeBeats: 0 },
   seq: { steps: 8, values: [0, 0.58, 0.25, 0.83, 0, 1, 0.42, 0.58, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5], trig: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], beats: 0.25, rateHz: 8, phase: 0, glide: 0 } };
 const KIND_NAMES = { env: 'Envelope follower', hits: 'Transient', pitch: 'Pitch', vel: 'Velocity', lfo: 'LFO', seq: 'Step sequencer', resbank: 'Resonator bank', physics: 'Physics simulation' };
 
@@ -328,11 +328,14 @@ function modList(fx, info, track, refresh) {
   const other = state.tracks.filter((t) => t !== track);
   for (const m of mods) {
     const [, lo, hi, step, unit] = info(m.key), own = {};
-    const dial = (label, key, min, max, stepBy, show, title) => {
-      const input = make('input', { type: 'range', min, max, step: stepBy, value: m[key] ?? min });
-      const out = make('output', { textContent: show(Number(input.value)) });
-      input.knobDefault = { amp: 1, ...KIND_DEFAULTS[m.kind || 'lfo'] }[key];
-      input.oninput = () => { m[key] = Number(input.value); out.textContent = show(m[key]); audioChanged(); };
+    const dial = (label, key, min, max, stepBy, show, title, log = false) => {
+      // (`log`: the travel goes by ratio, so slow rates stay fine to set.)
+      const at = (v) => (log ? Math.log(Math.max(min, v) / min) / Math.log(max / min) : v), of = (x) => (log ? Number((min * (max / min) ** x).toPrecision(3)) : Number(x));
+      const input = make('input', { type: 'range', min: log ? 0 : min, max: log ? 1 : max, step: log ? 0.001 : stepBy, value: at(m[key] ?? min) });
+      const out = make('output', { textContent: show(m[key] ?? min) });
+      const usual = { amp: 1, ...KIND_DEFAULTS[m.kind || 'lfo'] }[key];
+      input.knobDefault = usual === undefined ? usual : at(usual);
+      input.oninput = () => { m[key] = of(input.value); out.textContent = show(m[key]); audioChanged(); };
       const box = make('label', { title }, label, input, out);
       // A setting read as the song goes can be modulated in its turn.
       if ((MOVED_KEYS[m.kind || 'lfo'] || []).includes(key) || key === 'amp') {
@@ -442,8 +445,13 @@ function modList(fx, info, track, refresh) {
       row.append(make('label', {}, 'Shape ', pick('shape', DSP.MOD_SHAPES.map((n, i) => [i, n]))),
         make('label', {}, 'Speed ', pick('beats', BEAT_LENGTHS, () => { refresh(); })),
         ...(m.beats < 0 ? [dial('Beats', 'beatsCustom', 0.0625, 32, 0.0625, (v) => `${v} beat${v === 1 ? '' : 's'} a cycle`, 'Length of one cycle in beats at the project BPM: any fraction')] : []),
-        ...(m.beats ? [] : [dial('Rate', 'rateHz', 0.02, 20, 0.01, (v) => `${v} Hz`, 'Cycles a second')]),
+        ...(m.beats ? [] : [dial('Rate', 'rateHz', 0.02, 5000, 0.01, (v) => `${v} Hz`, 'Cycles a second', true)]),
         dial('Phase', 'phase', 0, 360, 1, (v) => `${v}°`, 'Where in its cycle it starts'));
+      const beats = !!m.fadeBeats, long = (v) => `${v} ${beats ? 'beats' : 'ms'}`, most = beats ? 64 : 20000, by = beats ? 0.25 : 10;
+      row.append(dial('Fade in', 'fadeIn', 0, most, by, long, 'Its swing grows from nothing, from the start of the song'),
+        dial('Runs for', 'runFor', 0, beats ? 256 : 120000, beats ? 1 : 100, (v) => (v ? long(v) : 'no end'), 'How long after the start of the song it stops; 0 never does'),
+        dial('Fade out', 'fadeOut', 0, most, by, long, 'Its swing dies away into the end set by “Runs for” (without one there is nothing to fade into)'),
+        make('label', {}, 'Fades in ', pick('fadeBeats', [[0, 'ms'], [1, 'beats']], () => { m.fadeIn = m.fadeOut = m.runFor = 0; refresh(); })));
     } else if (tuned) {
       const note = (v) => `${Harmony.NAMES[v % 12]}${Math.floor(v / 12) - 1}`;
       row.append(make('label', { title: 'An instrument gives its notes; a recording is listened to for its pitch' }, 'Pitch of ', pick('source', [['self', 'This track'], ...other.map((t) => [t.id, t.name])])),

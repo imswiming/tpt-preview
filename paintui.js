@@ -53,7 +53,42 @@ const PaintUI = (() => {
         }
       }
       g.putImageData(img, 0, 0);
+      realLater();
     });
+  }
+  // The real thing, beside the painting: the spectrogram of the sound as it is made, through the
+  // track's effects, on the same pitch and time scale and in the same colours.
+  let realOn = true, realBox = null, realCanvas = null, realTimer = null;
+  function realLater() {
+    clearTimeout(realTimer);
+    if (realOn) realTimer = setTimeout(() => { try { real(); } catch (e) { console.error(e); realBox.dataset.note = 'Could not be worked out.'; } }, 250);
+  }
+  function real() {
+    if (!panel || panel.hidden || !realOn) return;
+    const s = spec(), sr = state.sr || 48000, bpm = grid().bpm, L = Math.round(P.length(s, bpm) * sr);
+    const own = P.bounded(s) ? P.loopBuffer(s, sr, bpm) : null;
+    let sound = (own ? own.data : wav.soundFor(L)).slice(0, L);
+    const chain = chainOf(track).filter((f) => f.on && Engine.FX[f.type] && f.type !== 'vst' && f.type !== 'duck');
+    if (chain.length) sound = Engine.applyChain(DSP, [sound], sr, chain, [])[0];
+    const N = 4096, level = 10 ** ((s.gainDb || 0) / 20), g = realCanvas.getContext('2d'), img = g.createImageData(W, H);
+    const re = new Float64Array(N), im = new Float64Array(N), mag = new Float32Array(N / 2);
+    for (let x = 0; x < W; x++) {
+      const from = Math.round(((x + 0.5) / W) * L) - N / 2;
+      for (let i = 0; i < N; i++) { re[i] = (sound[from + i] || 0) * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N)); im[i] = 0; }
+      DSP.fft(re, im);
+      for (let k = 0; k < mag.length; k++) mag[k] = (Math.hypot(re[k], im[k]) * 4 * level) / N;
+      for (let y = 0; y < H; y++) {
+        // The stretch of the spectrum this row stands for: its loudest, or between two of them.
+        const row = H - 1 - y, a = (P.hzOfRow(row - 0.5) * N) / sr, b = (P.hzOfRow(row + 0.5) * N) / sr;
+        let v = 0;
+        if (b - a < 1) { const at = Math.min(mag.length - 2, (a + b) / 2), k = Math.floor(at); v = mag[k] + (mag[k + 1] - mag[k]) * (at - k); }
+        else for (let k = Math.ceil(a); k < b && k < mag.length; k++) v = Math.max(v, mag[k]);
+        const c = COLOURS[Math.round(Math.max(0, Math.min(1, 1 + (20 * Math.log10(v + 1e-9)) / 60)) * 255)], o = (y * W + x) * 4;
+        img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2]; img.data[o + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    realBox.dataset.note = chain.length ? 'Real sound, with the track’s effects' : 'Real sound';
   }
   // Where the loop's marks are on the canvas (0 to 1): its bounds, the bound it wraps at and how far
   // the blend reaches from there.
@@ -137,6 +172,8 @@ const PaintUI = (() => {
   function place([va, vb]) {
     canvas.style.width = `${100 / (vb - va)}%`;
     canvas.style.left = `${(-va / (vb - va)) * 100}%`;
+    realCanvas.style.width = canvas.style.width;
+    realCanvas.style.left = canvas.style.left;
   }
   // A playing loop picks a change up while the pointer is still down.
   const hearNow = () => { if (player && player.loop) start(true); };
@@ -319,6 +356,7 @@ const PaintUI = (() => {
       choice('Root ', String(s.root), Array.from({ length: 73 }, (_, i) => [String(24 + i), noteName2(24 + i)]), (v) => commit({ root: Number(v) }), 'The note that plays the canvas as painted'),
       slider('Level ', s.gainDb, -24, 24, 0.5, (v) => `${v} dB`, (v) => commit({ gainDb: v })),
       button('Undo', 'Ctrl+Z', () => step(undo, redo)), button('Redo', 'Ctrl+Y', () => step(redo, undo)),
+      button('Real view', 'Show the spectrogram of the sound itself beside the painting', () => { realOn = !realOn; realBox.hidden = !realOn; show(); }, realOn ? 'on' : ''),
       button('Close', 'Esc', close));
     if (player) panel.querySelector('.playPaint').textContent = '■ Stop';
     const only = make('input', { type: 'checkbox', checked: alone });
@@ -345,11 +383,14 @@ const PaintUI = (() => {
     if (!panel) {
       canvas = make('canvas', { width: W, height: H, className: 'paintCanvas' });
       over = make('canvas', { className: 'paintOver' });
+      realCanvas = make('canvas', { width: W, height: H, className: 'paintCanvas' });
+      realBox = make('div', { className: 'paintStage paintReal' }, realCanvas);
+      realBox.dataset.note = 'Real sound';
       wav = PaintWave({ P, make, button, choice, slider, spec, commit: () => commit({}), remember, place, picture, show, hear: hearNow,
         set: (next) => { track.paint = next; }, data: () => current().data, visible: () => current().visible, tool: () => tool,
         setData: (data) => { track.paint = { ...spec(), layers: spec().layers.map((l, n) => (n === chosen ? { ...l, data } : l)) }; } });
       panel = make('div', { id: 'paintPanel', hidden: true }, make('div', { className: 'paintHead beatHead' }), make('div', { className: 'paintBrush' }),
-        make('div', { className: 'paintBody' }, make('div', { className: 'paintTools' }), make('div', { className: 'paintMain' }, make('div', { className: 'paintStage' }, canvas, over), wav.mount()), make('div', { className: 'paintSide' })));
+        make('div', { className: 'paintBody' }, make('div', { className: 'paintTools' }), make('div', { className: 'paintMain' }, make('div', { className: 'paintViews' }, make('div', { className: 'paintStage' }, canvas, over), realBox), wav.mount()), make('div', { className: 'paintSide' })));
       document.body.append(panel);
       wire();
       window.addEventListener('keydown', (e) => {
