@@ -279,6 +279,23 @@ function drumPads(track) {
   return grid;
 }
 
+// A loudness envelope drawn in place of an instrument's attack (and hold, decay, sustain), in the editor
+// every drawn curve has. `get`/`set` are the points ([ms, 0..1, bend, lfo]; undefined takes it away),
+// `derived` what the knobs make now, to start from, and `release` how its release is read and set.
+function drawnEnvelope({ title, key, get, set, derived, release, moved, done }) {
+  if (!get()) return make('button', { className: 'sampleLoad drawEnvelope', textContent: 'Draw the envelope', title: `${title}: drawn, in place of the attack knobs (they can be had back)`, onclick: () => { set(derived()); done(); showChain(); } });
+  const points = () => (get() || derived()).map(([ms, v, c, l]) => (l ? [ms, v, c || 0, l] : [ms, v, c || 0]));
+  let stretched = false;
+  const curve = PitchUI.editor({
+    target: PitchUI.LEVEL, title: title.toUpperCase(), compact: true, key, bpm: () => grid().bpm, longest: 60000,
+    get: points, set: (next) => { set(next); moved(); },
+    done: () => { done(); if (stretched) { stretched = false; showChain(); } },
+    reset: () => { set(undefined); done(); showChain(); },
+    tail: { ms: release.ms, set: (v) => { release.set(v); stretched = true; moved(); }, bend: () => 0, setBend: () => {} },
+  });
+  return make('div', { className: 'drawn drawnEnvelope' }, curve, make('small', { textContent: 'Reset goes back to the knobs.' }));
+}
+
 function samplerControls(track) {
   const file = make('input', { type: 'file', accept: 'audio/*,.wav', hidden: true, multiple: true });
   file.onchange = async () => { for (const f of padded(track.sample || {}) ? file.files : [file.files[0]]) await loadSample(track, f); };
@@ -382,6 +399,19 @@ function samplerControls(track) {
       } });
     const reset = make('button', { textContent: 'Reset this slice', onclick: () => { if (sample.per) delete sample.per[i]; notesChanged(track); showChain(); } });
     const st = (v) => `${v > 0 ? '+' : ''}${v}`;
+    const note = () => Midi.SLICE_BASE + i;
+    const drawn = drawnEnvelope({
+      title: `Slice ${i + 1} envelope`, key: `sampler:${track.id}:${i}`,
+      get: () => ((sample.per || [])[i] || {}).env, set: (v) => { if (v) mine().env = v; else delete mine().env; },
+      derived: () => {
+        const a = Math.max(1, (get('attack') ?? sample.attack ?? 0.002) * 1000), h = a + get('hold') * 1000, d = get('decay') * 1000, out = [[0, 0, 0], [a, 1, 0]];
+        if (h > a) out.push([h, 1, 0]);
+        out.push([h + Math.max(1, d), get('sustain'), 0]);
+        return out;
+      },
+      release: { ms: () => (get('release') ?? sample.release ?? 0.05) * 1000, set: (v) => change('release', Math.min(2, Math.max(0.005, v / 1000))) },
+      moved: () => instrumentMoved(track, note()), done,
+    });
     return [make('div', { className: 'actions' }, randomise, reset),
       make('small', { textContent: `Slice ${i + 1}: click a pad to choose another.` }),
       dial('semis', 'Pitch', -24, 24, 1, (v) => `${st(v)} st`), dial('fine', 'Fine tune', -100, 100, 1, (v) => `${st(v)} ct`),
@@ -392,16 +422,27 @@ function samplerControls(track) {
       dial('attack', 'Attack', 0, 0.5, 0.001, ms, sample.attack ?? 0.002), dial('hold', 'Hold', 0, 1, 0.005, ms), dial('decay', 'Decay', 0, 2, 0.005, ms),
       dial('sustain', 'Sustain', 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`), dial('release', 'Release', 0.005, 2, 0.005, ms, sample.release ?? 0.05),
       dial('highpass', 'High-pass', 20, 4000, 1, (v) => `${v} Hz`), dial('lowpass', 'Low-pass', 200, 20000, 1, (v) => `${v} Hz`),
-      dial('volDb', 'Volume', -36, 12, 0.5, (v) => `${v} dB`), dial('pan', 'Pan', -1, 1, 0.01, (v) => (v === 0 ? 'C' : v < 0 ? `L${Math.round(-v * 100)}` : `R${Math.round(v * 100)}`))];
+      dial('volDb', 'Volume', -36, 12, 0.5, (v) => `${v} dB`), dial('pan', 'Pan', -1, 1, 0.01, (v) => (v === 0 ? 'C' : v < 0 ? `L${Math.round(-v * 100)}` : `R${Math.round(v * 100)}`)), drawn];
   };
   const sensitivity = sample.slicing === 'hits' ? [make('label', { title: 'How easily a hit is found: higher cuts more slices' }, 'Sensitivity ',
     Object.assign(make('input', { type: 'range', min: 0.05, max: 1, step: 0.01 }), { knobDefault: 0.6, value: sample.sens ?? 0.6, onchange(e) { sample.sens = Number(e.target.value); sample.per = null; cut(sample); notesChanged(track); showChain(); showRoll(); } }))] : [];
   const about = padded(sample) ? 'Each pad plays its own sound, on its own row of the grid.'
     : sample.slices ? `${sample.name}: ${sample.slices.length - 1} slices, one on each pad and row of the grid.` : sample.name;
+  const played = () => (sliced(track) ? Midi.SLICE_BASE : sample.root);
+  const whole = drawnEnvelope({
+    title: padded(sample) ? 'Envelope of every pad' : sample.slices ? 'Envelope of every slice' : 'Envelope', key: `sampler:${track.id}`,
+    get: () => sample.env, set: (v) => { if (v) sample.env = v; else delete sample.env; },
+    derived: () => {
+      const a = Math.max(1, sample.attack * 1000), long = !padded(sample) && sample.data ? ((sample.end - sample.start) * sample.data.length * 1000) / sample.sr : 500;
+      return [[0, 0, 0], [a, 1, 0], [Math.max(a + 1, Math.round(long)), 1, 0]];
+    },
+    release: { ms: () => sample.release * 1000, set: (v) => { sample.release = Math.min(2, Math.max(0.005, v / 1000)); } },
+    moved: () => instrumentMoved(track, played()), done: () => { notesChanged(track); audition(track, played()); },
+  });
   return [actions, make('small', { textContent: about }), ...(padded(sample) ? [] : [canvas]), ...(sliced(track) ? [make('button', { className: 'stepPads', textContent: BeatUI.showing(track) ? 'Normal pads' : 'Step pads', title: 'The slices as drum machine sounds, with a step sequencer', onclick: () => (BeatUI.showing(track) ? BeatUI.close() : BeatUI.open(track)) }), drumPads(track)] : []),
     make('label', {}, 'Mode ', chop), ...(sliced(track) ? [] : [make('label', {}, 'Root note ', root)]), make('label', {}, 'Plays ', mode),
     slider('attack', 'Attack', 0, 0.5, 0.001, ms), slider('release', 'Release', 0.005, 2, 0.005, ms),
-    slider('gainDb', 'Level', -36, 12, 0.5, (v) => `${v} dB`), ...sensitivity, ...perSlice(),
+    slider('gainDb', 'Level', -36, 12, 0.5, (v) => `${v} dB`), ...(sample.natural ? [] : [whole]), ...sensitivity, ...perSlice(),
     ...(padded(sample) || sample.slices ? [] : [ResynthUI.samplerControls(track)])];
 }
 
@@ -1889,6 +1930,8 @@ function pasteNotes(track) {
 document.addEventListener('keydown', (event) => {
   const track = rollTrack(), key = event.key.toLowerCase();
   if (!track || !(event.ctrlKey || event.metaKey) || event.altKey || typingIn(event.target) || !['c', 'v', 'x'].includes(key)) return;
+  // With a stretch of a lane selected (or copied from one) these are for that: see clips.js.
+  if (event.target !== $('rollCanvas') && ((clipUi.range && clipUi.range.track.midi) || (key === 'v' && clipUi.notes))) return;
   if (key === 'v') pasteNotes(track); else copyNotes(track, key === 'x');
   event.preventDefault();
 });

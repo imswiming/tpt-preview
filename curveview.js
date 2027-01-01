@@ -12,7 +12,7 @@ const CurveView = (() => {
   function zoom(key, whole, factor, about) {
     const now = of(key, whole);
     const at = about === undefined ? now.from + now.span / 2 : about;
-    const span = Math.max(LEAST, now.span * factor);
+    const span = Math.max(Math.min(LEAST, whole / 20), now.span * factor);
     if (span >= whole && factor > 1) { views.delete(key); return; }
     views.set(key, { from: Math.max(0, at - ((at - now.from) / now.span) * span), span });
   }
@@ -48,8 +48,8 @@ const CurveView = (() => {
 
   // A round step for the grid lines, and how to write a time at that step.
   function ticks(span) {
-    const step = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 250, 500, 1000, 2000, 5000, 10000].find((s) => span / s <= 8) || 20000;
-    const text = (ms) => (step >= 100 ? `${+(ms / 1000).toFixed(2)} s` : `${+ms.toFixed(1)} ms`);
+    const step = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 250, 500, 1000, 2000, 5000, 10000].find((s) => span / s <= 8) || 20000;
+    const text = (ms) => (step >= 100 ? `${+(ms / 1000).toFixed(2)} s` : `${+ms.toFixed(step < 0.1 ? 2 : 1)} ms`);
     return { step, text };
   }
 

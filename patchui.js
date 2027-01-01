@@ -256,7 +256,7 @@ const PatchUI = (() => {
         parts.push(make('label', {}, `Macro ${n + 1}`, input));
       });
     }
-    if (patch.modules.some((m) => m.type === 'sampler')) {
+    if (patch.modules.some((m) => m.type === 'sampler' || (m.type === 'grains' && !m.params.source))) {
       parts.push(sampleButton(patch.sample ? `Sample: ${patch.sample.name}` : 'Load a sample'));
     }
     parts.push(make('button', { textContent: 'Copy JSON', title: 'Copies this patch, with what Claude needs to know to build or change one', onclick: copyJson }),
@@ -370,11 +370,13 @@ const PatchUI = (() => {
 
   // A sound dropped on the canvas: into the patch's Sample player, one being put there if it has none.
   function dropSample(file, event) {
-    if (!open.patch().modules.some((m) => m.type === 'sampler')) {
+    if (!open.patch().modules.some((m) => m.type === 'sampler' || m.type === 'grains')) {
       const box = world.getBoundingClientRect();
       insert('sampler', event.clientX - box.left, event.clientY - box.top);
     }
     useSample(file);
+    // (Grains told to use something else now use what was dropped.)
+    if (open.patch().modules.some((m) => m.type === 'grains' && m.params.source)) edit((q) => q.modules.forEach((m) => { if (m.type === 'grains') m.params.source = 0; }), true);
   }
 
   // After a module has gone into a cable, the ones round it move so that nothing is covered: what
@@ -1536,8 +1538,40 @@ const PatchUI = (() => {
     return cell;
   }
 
+  // The recording the grains are taken from, with where (and over how much of it) they start.
+  function grainPicture(g, w, h, canvas, patch, p) {
+    const source = MODULES.grains.params[0].names[p.source], live = p.source === MODULES.grains.params[0].names.length - 1;
+    const at = clamp01(p.position) * w, spread = p.spray * 0.25 * w;
+    if (!live) {
+      const data = p.source ? Modular.grainBuilt(p.source - 1).data : Modular.sampleOf(patch).data, each = data.length / w;
+      for (let x = 0; x < w; x++) {
+        let lo = 0, hi = 0;
+        for (let i = Math.floor(x * each); i < Math.floor((x + 1) * each); i++) { lo = Math.min(lo, data[i]); hi = Math.max(hi, data[i]); }
+        g.fillRect(x, h / 2 - hi * (h / 2 - 2), 1, Math.max(1, (hi - lo) * (h / 2 - 2)));
+      }
+    } else {
+      g.font = '12px sans-serif';
+      g.fillText(`The last ${Number(p.buffer).toFixed(1)} s of what comes in${p.freeze ? ' (held)' : ''}`, 8, 16);
+      g.fillText('oldest', 8, h - 6);
+      g.fillText('newest', w - 48, h - 6);
+    }
+    g.fillStyle = '#ffe600';
+    g.globalAlpha = 0.25;
+    g.fillRect(at - spread, 0, spread * 2, h);
+    g.globalAlpha = 1;
+    g.fillRect(Math.round(at), 0, 2, h);
+    // One grain, as long as it is beside the recording, in the shape it has.
+    const long = live ? (p.length / 1000 / p.buffer) * w : (p.length / 1000 / 3) * w, wide = Math.max(8, Math.min(w, long));
+    g.strokeStyle = '#ffe600';
+    g.beginPath();
+    for (let n = 0; n <= 40; n++) g[n ? 'lineTo' : 'moveTo'](Math.min(w - wide, at) + (n / 40) * wide, h - 3 - Modular.grainWindow(p.shape, n / 40.0001 + 1e-6) * (h * 0.4));
+    g.stroke();
+    canvas.title = `${live ? 'The live input' : source}: the yellow line is where grains start, the band how far they stray`;
+  }
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+
   // A picture of what a module does: the wave it makes, the envelope's shape, the recording it plays.
-  const PICTURED = ['osc', 'swarm', 'union', 'wavetable', 'reader', 'bend', 'shaper', 'lfo', 'adsr', 'ad', 'sampler'];
+  const PICTURED = ['osc', 'swarm', 'union', 'wavetable', 'reader', 'bend', 'shaper', 'lfo', 'adsr', 'ad', 'sampler', 'grains'];
   function picture(m) {
     const canvas = make('canvas', { width: 360, height: m.type === 'wavetable' ? 170 : 100, className: 'modPicture' });
     canvas.paint = () => {
@@ -1567,6 +1601,7 @@ const PatchUI = (() => {
         canvas.title = 'The table, frame behind frame; in yellow the wave at the position, with its warps';
         return;
       }
+      if (m.type === 'grains') { grainPicture(g, w, h, canvas, patch, { ...defaults('grains'), ...now.params }); return; }
       if (m.type === 'sampler') {
         const { data, name } = Modular.sampleOf(patch), each = data.length / w;
         for (let x = 0; x < w; x++) {
@@ -1902,100 +1937,70 @@ const PatchUI = (() => {
     'Four steps': [[0, 1, 0], [0.25, 1, 0], [0.25, 0.33, 0], [0.5, 0.33, 0], [0.5, 0.66, 0], [0.75, 0.66, 0], [0.75, 0, 0], [1, 0, 0]],
   };
 
-  // Click: a node. Drag a node to move it, a line to bend it; double-click or right-click a node to
-  // remove it. The wheel zooms. Nodes go to the note values picked under Snap (Shift: anywhere).
+  // A Shape module's curve, in the editor every drawn curve has. Points are kept as [0..1 across,
+  // height] and shown over the time one pass lasts. Nodes go to the note values picked under Snap
+  // (Shift: anywhere).
   function shapeEditor(m) {
-    const canvas = make('canvas', { className: 'shapeDraw', title: 'Click for a node, drag a line to bend it, double-click a node to remove it, wheel to zoom. Shift turns snapping off.' });
-    if (!views.has(m.id)) views.set(m.id, {});
-    const key = views.get(m.id);
     const points = () => settings(m.id).points || Modular.PLUCK;
     const whole = () => Modular.shapeMs(settings(m.id), grid().bpm);
-    const view = () => CurveView.of(key, whole());
     const stepMs = () => (60000 / grid().bpm) * Modular.SNAPS[settings(m.id).snap][1];
-    const box = () => canvas.getBoundingClientRect();
-    const msAt = (e) => view().from + ((e.clientX - box().left) / box().width) * view().span;
-    const heightAt = (e) => { const r = box(); return Math.max(0, Math.min(1, 1 - (((e.clientY - r.top) / r.height) * canvas.height - 6) / (canvas.height - 22))); };
-    const across = (e) => {
-      const long = whole(), step = stepMs();
-      let t = msAt(e);
-      if (step && !e.shiftKey) t = Math.round(t / step) * step;
-      return Math.max(0, Math.min(1, t / long));
-    };
-    const paint = () => {
-      const w = canvas.width, h = canvas.height, g = canvas.getContext('2d'), v = view(), long = whole(), pts = points();
-      const x = (ms) => ((ms - v.from) / v.span) * w, y = (u) => 6 + (1 - u) * (h - 22);
-      g.fillStyle = '#15181d';
-      g.fillRect(0, 0, w, h);
-      g.font = '10px system-ui';
-      const beat = 60000 / grid().bpm, step = stepMs();
-      // Snap lines, and brighter ones on the beats (every bar's, when there are many).
-      if (step && (step / v.span) * w > 4) for (let t = Math.ceil(v.from / step) * step; t < v.from + v.span; t += step) { g.fillStyle = '#242a33'; g.fillRect(Math.round(x(t)), 0, 1, h - 12); }
-      const every = (beat / v.span) * w > 12 ? beat : beat * 4;
-      for (let t = Math.ceil(v.from / every) * every; t <= v.from + v.span; t += every) { g.fillStyle = '#414b5a'; g.fillRect(Math.round(x(t)), 0, 1, h - 12); }
-      const { step: tick, text } = CurveView.ticks(v.span);
-      g.fillStyle = '#98a0ab';
-      for (let t = Math.ceil(v.from / tick) * tick; t < v.from + v.span; t += tick) g.fillText(text(t), x(t) + 3, h - 2);
-      g.strokeStyle = hue('shape');
-      g.lineWidth = 1.5;
-      g.beginPath();
-      for (let px = 0; px <= w; px++) {
-        const u = (v.from + (px / w) * v.span) / long;
-        if (u > 1) break;
-        if (px) g.lineTo(px, y(Modular.shapeAt(pts, u))); else g.moveTo(px, y(Modular.shapeAt(pts, u)));
-      }
-      g.stroke();
-      g.fillStyle = '#fff';
-      for (const [u, height] of pts) g.fillRect(x(u * long) - 3, y(height) - 3, 6, 6);
-    };
-    const near = (e) => {
-      const r = box(), v = view(), long = whole();
-      return points().findIndex(([u, height]) => Math.hypot(r.left + ((u * long - v.from) / v.span) * r.width - e.clientX,
-        r.top + ((6 + (1 - height) * (canvas.height - 22)) / canvas.height) * r.height - e.clientY) < (e.pointerType === 'touch' ? 20 : 8));
-    };
-    const set = (next) => { change(m.id, { points: next }); paint(); };
-    const remove = (n) => { const pts = points(); if (n > 0 && n < pts.length - 1) set(pts.filter((_, j) => j !== n)); };
-    canvas.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); };
-    canvas.onpointerdown = (down) => {
-      down.preventDefault();
-      const pts = points(), n = near(down);
-      if (n >= 0 && (down.button === 2 || down.detail >= 2)) return remove(n);
-      if (down.button === 2) return;
-      const u0 = msAt(down) / whole(), r = box();
-      const lineY = r.top + ((6 + (1 - Modular.shapeAt(pts, u0)) * (canvas.height - 22)) / canvas.height) * r.height;
-      const seg = n < 0 && u0 >= 0 && u0 <= 1 && Math.abs(lineY - down.clientY) < 8 ? pts.findIndex((p, j) => j + 1 < pts.length && u0 >= p[0] && u0 <= pts[j + 1][0]) : -1;
-      const bent = seg >= 0 ? pts[seg][2] || 0 : 0;
-      let moved = false, panned = down.clientX;
-      drag((e) => {
-        if (!moved && Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 4) return;
-        moved = true;
-        if (n >= 0) {
-          const low = n ? pts[n - 1][0] : 0, high = n + 1 < pts.length ? pts[n + 1][0] : 1;
-          // The first and last nodes stay at the two ends.
-          const u = n === 0 ? 0 : n === pts.length - 1 ? 1 : Math.max(low, Math.min(high, across(e)));
-          set(pts.map((p, j) => (j === n ? [u, heightAt(e), p[2] || 0] : p)));
-        } else if (seg >= 0) {
-          const falls = pts[seg + 1][1] < pts[seg][1];
-          set(pts.map((p, j) => (j === seg ? [p[0], p[1], Math.max(-1, Math.min(1, bent + ((e.clientY - down.clientY) / 60) * (falls ? -1 : 1)))] : p)));
-        } else {
-          CurveView.pan(key, whole(), ((panned - e.clientX) / box().width) * view().span);
-          panned = e.clientX;
-          paint();
-        }
-      }, () => {
-        if (moved || n >= 0) return;
-        const u = across(down), at = pts.findIndex((p) => p[0] > u);
-        if (u <= 0 || u >= 1 || at < 1) return;
-        set([...pts.slice(0, at), [u, seg >= 0 ? Modular.shapeAt(pts, u) : heightAt(down), 0], ...pts.slice(at)]);
-      });
-    };
-    CurveView.wheel(canvas, key, whole, msAt, paint);
-    canvas.width = 326;
-    canvas.height = 120;
-    paint();
     const start = make('select', { title: 'Start again from a ready-made shape' }, new Option('Shapes…', ''), ...Object.keys(START).map((name) => new Option(name, name)));
-    start.onchange = () => { if (START[start.value]) set(START[start.value].map((p) => p.slice())); start.value = ''; };
-    const el = make('div', { className: 'drawn' }, canvas, make('div', { className: 'curveZoom' }, start, ...CurveView.buttons(key, whole, paint).children));
-    el.paint = paint;
+    const curve = PitchUI.editor({
+      target: PitchUI.LEVEL, title: 'SHAPE', compact: true, pin: true, end: whole, bpm: () => grid().bpm, key: `patch:${m.id}:curve`,
+      get: () => over(points(), whole()), set: (next) => change(m.id, { points: back(next, whole()) }), done: () => {},
+      reset: () => change(m.id, { points: Modular.PLUCK.map((q) => q.slice()) }),
+      snap: (ms, e) => { const step = stepMs(); return step && !e.shiftKey ? Math.round(ms / step) * step : ms; },
+      lines: () => { const step = stepMs(); return step && whole() / step <= 128 ? Array.from({ length: Math.floor(whole() / step) + 1 }, (_, i) => i * step) : []; },
+      extra: [start],
+    });
+    start.onchange = () => { if (START[start.value]) change(m.id, { points: START[start.value].map((q) => q.slice()) }); start.value = ''; curve.refresh(); };
+    const el = make('div', { className: 'drawn' }, curve);
+    el.paint = curve.repaint;
+    return el;
+  }
+  // Points kept in a module's own units, as ms and back.
+  const over = (points, per) => points.map(([u, v, c, l]) => (l ? [u * per, v, c || 0, l] : [u * per, v, c || 0]));
+  const back = (points, per) => points.map(([ms, v, c, l]) => (l ? [ms / per, v, c, l] : [ms / per, v, c]));
+
+  // The ADSR, AD, Slope and LFO modules can each have a curve drawn in place of what their knobs make.
+  // `per`: how many ms one of the points' units is; `derived`: the knobs' own shape, to start from.
+  const CYCLES = [
+    [[0, 0, -0.294], [0.25, 1, 0.294], [0.5, 0, -0.294], [0.75, -1, 0.294]], // (a sine, as near as bent lines go)
+    [[0, 0, 0], [0.25, 1, 0], [0.75, -1, 0]], [[0, -1, 0], [0.9999, 1, 0]], [[0, 1, 0], [0.9999, -1, 0]], [[0, 1, 0], [0.4999, 1, 0], [0.5, -1, 0], [0.9999, -1, 0]],
+  ];
+  const BIPOLAR = { name: 'Level', unit: '', min: -1, most: 1, reach: 1, depth: 0.5, swing: 1, step: 0.001, show: (v) => `${Math.round(v * 100)}%` };
+  const CURVED = {
+    adsr: { per: () => 1, derived: (p) => [[0, 0, 0], [p.a, 1, -0.4], [p.a + p.d, p.s, 0]] },
+    ad: { per: () => 1, derived: (p) => [[0, 0, 0], [p.a, 1, -0.5], [p.a + p.d, 0, 0]] },
+    slope: { per: (p) => p.rise + p.fall, derived: (p) => [[0, 0, 0], [p.rise / (p.rise + p.fall), 1, 0], [1, 0, 0]] },
+    lfo: { per: (p) => 1000 / Math.max(0.02, p.rate), derived: (p) => (CYCLES[p.shape] || CYCLES[0]).map((q) => q.slice()) },
+  };
+  function moduleCurve(m) {
+    const spec = CURVED[m.type], now = () => settings(m.id), drawn = () => !!now()?.points;
+    const el = make('div', { className: 'drawn' });
+    el.paint = () => {};
+    if (!drawn()) {
+      el.append(make('button', { className: 'sampleLoad', textContent: 'Draw the curve', title: m.type === 'lfo' ? 'Draw one cycle, in place of the shape' : 'Draw it, in place of what the knobs make (they can be had back)',
+        onclick: () => edit((p) => { const q = p.modules.find((x) => x.id === m.id); q.params.points = spec.derived({ ...now() }); }, true) }));
+      return el;
+    }
+    const per = () => spec.per(now());
+    const points = () => now()?.points || spec.derived(now());
+    const cycle = m.type === 'lfo', whole = cycle || m.type === 'slope';
+    let stretched = false;
+    const curve = PitchUI.editor({
+      target: cycle ? BIPOLAR : PitchUI.LEVEL, compact: true, bpm: () => grid().bpm, key: `patch:${m.id}:curve`,
+      title: cycle ? 'LFO CYCLE' : 'ENVELOPE', longest: 20000,
+      ...(whole ? { end: per, wrap: cycle, pin: !cycle } : {}),
+      // (An AD that loops goes round from its last point; one that doesn't holds there.)
+      ...(m.type === 'adsr' ? { tail: { ms: () => now().r, set: (v) => { change(m.id, { r: Math.min(8000, v) }); stretched = true; }, bend: () => -0.6, setBend: () => {} } } : {}),
+      get: () => over(points(), per()),
+      set: (next) => { change(m.id, { points: back(next, per()) }); el.closest('.patchModule')?.querySelector('.modPicture')?.paint(); },
+      done: () => { if (stretched) { stretched = false; show(); } }, // (the release knob shows the new length)
+      reset: () => edit((p) => { delete p.modules.find((x) => x.id === m.id).params.points; }, true),
+    });
+    el.append(curve);
+    el.paint = curve.repaint;
     return el;
   }
 
@@ -2143,6 +2148,12 @@ const PatchUI = (() => {
         box.querySelector('.params').before(curve);
         for (const type of ['input', 'change']) box.addEventListener(type, () => curve.paint());
       }
+      if (m.type === 'grains') {
+        box.classList.add('wavetable'); // (as wide as the wavetable's)
+        box.querySelector('.params').before(sampleButton('Load a sample…'));
+        box.ondragover = (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); };
+        box.ondrop = (e) => { e.preventDefault(); e.stopPropagation(); useSample(e.dataTransfer.files[0]); edit((q) => { q.modules.find((x) => x.id === m.id).params.source = 0; }, true); };
+      }
       if (m.type === 'sampler') {
         box.querySelector('.params').before(sampleButton('Load a sample…'));
         box.ondragover = (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); };
@@ -2175,10 +2186,11 @@ const PatchUI = (() => {
         box.append(note);
         box.addEventListener('change', wires);
       }
-      const editor = STEPPED.includes(m.type) ? stepEditor(m) : m.type === 'shape' ? shapeEditor(m) : m.type === 'fx_graph' ? eqEditor(m) : m.type === 'resbank' ? bankEditor(m) : m.type === 'physics' ? physView(m) : null;
+      const editor = STEPPED.includes(m.type) ? stepEditor(m) : m.type === 'shape' ? shapeEditor(m) : m.type === 'fx_graph' ? eqEditor(m) : m.type === 'resbank' ? bankEditor(m) : m.type === 'physics' ? physView(m) : CURVED[m.type] ? moduleCurve(m) : null;
       if (STEPPED.includes(m.type)) name.after(make('button', { className: 'sampleLoad randomise', textContent: '🎲 Randomise steps', onclick: () => randomSteps(m) }));
       if (editor) {
         box.classList.add(m.type);
+        if (CURVED[m.type] && m.params.points) box.classList.add('curved');
         if (m.type === 'physics') name.nextSibling.after(editor); else box.append(editor); // (its picture goes above its many knobs)
         // The knobs above change what is drawn.
         box.addEventListener('input', editor.paint);

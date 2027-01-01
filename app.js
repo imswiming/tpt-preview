@@ -1247,6 +1247,7 @@ function paintLanes() {
     // A folded instrument track shows its notes instead of its sound.
     if (track.fold && track.midi) {
       drawFolded(g, w, h, track);
+      drawClips(g, w, h, track);
       marks(g, w, h, []);
       return;
     }
@@ -1301,6 +1302,16 @@ function drawOutput() {
   marks(g, w, h);
 }
 
+// What the switches of `list` (solo, mute, played by the keyboard) should be after `item`'s is
+// clicked: a plain click leaves only that one on, or none if it already was the only one; with Shift
+// it is turned over and the others stay.
+function switched(list, item, isOn, event) {
+  const was = list.map((x) => !!isOn(x)), at = list.indexOf(item);
+  if (event.shiftKey) return was.map((v, i) => (i === at ? !v : v));
+  const only = was[at] && was.filter(Boolean).length === 1;
+  return was.map((v, i) => i === at && !only);
+}
+
 function lanes() {
   $('editor').hidden = !state.tracks.length;
   $('empty').hidden = !!state.tracks.length;
@@ -1329,14 +1340,19 @@ function lanes() {
     button(multi ? 'Ref' : 'Use', index === state.reference, () => { state.reference = index; lanes(); changed(true); },
       multi ? 'Line the other tracks up with this one' : 'Work on this track');
     if (multi) {
-      button('M', track.mute, () => { track.mute = !track.mute; refresh(); }, 'Mute').classList.add('keep');
-      button('S', track.solo, () => { track.solo = !track.solo; refresh(); }, 'Solo').classList.add('keep');
+      const flip = (key) => (event) => { switched(state.tracks, track, (t) => t[key], event).forEach((on, i) => { state.tracks[i][key] = on; }); refresh(); };
+      button('M', track.mute, flip('mute'), 'Mute only this track; Shift+click for several').classList.add('keep');
+      button('S', track.solo, flip('solo'), 'Solo only this track; Shift+click for several').classList.add('keep');
     }
     if (multi && !track.midi && index !== state.reference) {
       button('⇆', false, () => findPositions(index), 'Find positions that change the tone without cancelling');
     }
     // Every track with this on is played by the computer keyboard.
-    if (track.midi) button('MIDI', track.keys !== false, () => { track.keys = track.keys === false; lanes(); }, 'Play this track from the computer keyboard: A to ; for notes, Z and X for the octave');
+    if (track.midi) button('MIDI', track.keys !== false, (event) => {
+      const midi = state.tracks.filter((t) => t.midi);
+      switched(midi, track, (t) => t.keys !== false, event).forEach((on, i) => { midi[i].keys = on; });
+      lanes();
+    }, 'Play only this track from the computer keyboard (Shift+click for several): A to ; for notes, Z and X for the octave');
     if (!track.midi) button('Ø', track.invert, () => { track.invert = !track.invert; lanes(); changed(index === state.reference); }, 'Flip polarity');
     button('✕', false, () => remove(index), 'Remove');
     const gain = document.createElement('input');
@@ -1370,6 +1386,8 @@ function lanes() {
     canvas.dataset.index = index;
     canvas.onpointerdown = (event) => {
       select(track);
+      // On the selected stretch a drag moves it (Ctrl or Alt: copies it); Ctrl+Shift and Shift do as ever.
+      if (event.button === 0 && !event.shiftKey && onSelection(canvas, track, event)) return clipDown(canvas, track, event);
       if (event.altKey && event.button === 0 && !track.midi) return toggleTrackHit(canvas, track, event);
       // Ctrl on a mark (or Ctrl+Shift anywhere, to drag over several): out of the designer's use, or back.
       if ((event.ctrlKey || event.metaKey) && event.button === 0) {
@@ -1377,12 +1395,13 @@ function lanes() {
         if (event.shiftKey || Triggers.near(hitsOf(track), at, slack)) return pickMarks(canvas, track, event);
       }
       if (event.shiftKey && multi && !track.midi) return nudge(canvas, track, event);
-      if (!track.midi && event.button === 2) return clipMenu(canvas, track, event);
-      if (!track.midi && event.button === 0) return clipDown(canvas, track, event);
+      if (event.button === 2) return clipMenu(canvas, track, event);
+      if (event.button === 0) return clipDown(canvas, track, event);
       state.cursor = Math.max(0, snapAt(canvas, event));
       if (source) play(state.cursor);
       else draw();
     };
+    canvas.onpointermove = hoverLane(canvas, track);
     if (track === state.selected) lane.classList.add('selected');
     if (track.fold) lane.classList.add('folded');
     head.addEventListener('pointerdown', () => select(track));

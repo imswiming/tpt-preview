@@ -33,6 +33,10 @@
   // An envelope's height `ms` after the layer starts. Repeating, the whole curve fits one cycle.
   function value(env, ms, bpm) {
     const cycle = period(env.loop, bpm), points = env.points;
+    if (env.own) { // one with LFO stretches in it (see `prepared`): read as every drawn curve is
+      const length = points[points.length - 1][0] || 1;
+      return clamp(env.own.at(points, cycle ? ((ms % cycle) / cycle) * length : ms, bpm, cycle ? length : undefined, cycle ? cycle / length : 1), 0, 1);
+    }
     if (!cycle || !points.length) return at(points, ms);
     const length = points[points.length - 1][0] || 1;
     return at(points, ((ms % cycle) / cycle) * length);
@@ -61,9 +65,16 @@
     return rise * clamp(1 - (ms - from) / out, 0, 1);
   }
 
+  // An envelope with an LFO stretch in it, made sound and put in order, once for each time it is mixed.
+  function prepared(env) {
+    if (!env.points.some((p) => p[3])) return env;
+    const C = (root.DSP || require('./dsp.js')).curves;
+    return { ...env, own: C, points: C.clean(env.points).slice().sort((a, b) => a[0] - b[0]) };
+  }
+
   // One layer by itself, at `sr`, before its shift.
   function renderLayer(layer, sr, bpm = 120) {
-    const envs = (layer.envs || []).filter((e) => e.points.length);
+    const envs = (layer.envs || []).filter((e) => e.points.length).map(prepared);
     const of = (target) => envs.find((e) => e.target === target);
     const volume = of('volume'), pitch = of('pitch'), low = of('lowpass'), high = of('highpass'), drive = of('drive');
     const src = layer.data, step = (layer.sr / sr) * 2 ** ((layer.semis || 0) / 12);

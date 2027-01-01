@@ -1,8 +1,10 @@
 // Clips on the track lanes: select, move, trim, split, copy and warp them.
 // A track's clips each play a piece of some recording at some time; track.audio is what they add up to.
+// A drag along a lane (audio or MIDI) also selects a stretch of time, which can be deleted, dragged
+// (with Ctrl or Alt: copied) and made into an instrument or slices.
 'use strict';
 
-const clipUi = { picked: new Set(), range: null, drag: null, board: [], past: [], future: [] };
+const clipUi = { picked: new Set(), range: null, drag: null, board: [], notes: null };
 const CLIP_BAR = 15; // height of a clip's title bar, in screen pixels
 
 // The clips of a track, made from its recording the first time they are needed.
@@ -52,27 +54,9 @@ const splitAt = (clips, at) => clips.flatMap((c) => (at > c.at && at < c.at + c.
 const clearSpan = (clips, from, to) => splitAt(splitAt(clips, from), to).filter((c) => c.at + c.len <= from || c.at >= to);
 const lay = (clips, added) => added.reduce((all, c) => [...clearSpan(all, c.at, c.at + c.len), c], clips);
 
-// ---- history
+// ---- history (undo.js keeps it: here each edit is only marked off as a step of its own)
 
-const snapshot = () => audioTracks().map((t) => ({ t, clips: clipsOf(t).map((c) => ({ ...c })) }));
-function remember() {
-  clipUi.past.push(snapshot());
-  if (clipUi.past.length > 50) clipUi.past.shift();
-  clipUi.future = [];
-}
-function travel(from, to) {
-  const then = from.pop();
-  if (!then) return;
-  to.push(snapshot());
-  const changedTracks = [];
-  for (const { t, clips } of then) {
-    if (!state.tracks.includes(t)) continue;
-    t.clips = clips;
-    changedTracks.push(t);
-  }
-  clipUi.picked.clear();
-  commit(changedTracks);
-}
+const remember = () => { if (window.Undo) window.Undo.step(); };
 
 // After any edit: make the audio again and let everything else catch up.
 function commit(tracks) {
@@ -83,11 +67,48 @@ function commit(tracks) {
   lanes();
   setView(state.view.start, state.view.length);
   changed(true);
+  // A warp that follows the tempo belongs to the tempo change.
+  if (!following) remember();
 }
+
+// ---- notes in a stretch of time (MIDI tracks)
+
+const EPS = 0.002; // beats: what rounding to whole samples can be out by
+const rangeBeats = (range) => [sampleToBeats(range.from), sampleToBeats(range.to)];
+// A note is in the stretch if it starts there.
+const notesIn = (track, a, b) => track.notes.filter((n) => n.start >= a - EPS && n.start < b - EPS);
+// Takes them out; one that starts before and rings into the stretch stops at it.
+const withoutNotes = (notes, a, b) => notes.filter((n) => !(n.start >= a - EPS && n.start < b - EPS))
+  .map((n) => (n.start < a - EPS && n.start + n.length > a + EPS ? { ...n, length: a - n.start } : n));
+const addNotes = (notes, added) => [...notes.filter((n) => !added.some((m) => m.pitch === n.pitch && Math.abs(m.start - n.start) < EPS)), ...added]
+  .sort((a, b) => a.start - b.start);
+function commitNotes(tracks) {
+  if (typeof rollPicked !== 'undefined') rollPicked.clear();
+  tracks.forEach(notesChanged);
+  showRoll();
+  draw();
+  remember();
+}
+
+// The pieces of an audio track's clips in a stretch of song time, without cutting the track.
+const piecesIn = (track, from, to) => {
+  const a = from - track.offset, b = to - track.offset;
+  return splitAt(splitAt(clipsOf(track), a), b).filter((c) => c.at >= a && c.at + c.len <= b);
+};
 
 // ---- drawing
 
 function drawClips(g, w, h, track) {
+  showSelTools();
+  const range = clipUi.range, drag = clipUi.drag;
+  const shade = (from, to, top, fill) => {
+    g.fillStyle = fill;
+    g.fillRect(xOf(from, w), top, xOf(to, w) - xOf(from, w), h - top);
+  };
+  const edges = (from, to, top) => { for (const at of [from, to]) shade(at, at + (state.view.length / w) * 2, top, 'rgba(255, 190, 70, .9)'); };
+  const top = track.midi ? 0 : CLIP_BAR * (window.devicePixelRatio || 1);
+  if (range && range.track === track) { shade(range.from, range.to, top, 'rgba(255, 190, 70, .22)'); edges(range.from, range.to, top); }
+  if (drag && drag.span && drag.to === track) { shade(drag.span[0], drag.span[1], top, 'rgba(255, 190, 70, .35)'); edges(drag.span[0], drag.span[1], top); }
   if (track.midi) return;
   const ratio = window.devicePixelRatio || 1, bar = CLIP_BAR * ratio, shift = track.offset;
   const box = (clip, at, alpha, chosen) => {
@@ -109,12 +130,6 @@ function drawClips(g, w, h, track) {
     }
   };
   for (const clip of clipsOf(track)) box(clip, clip.at, 0.85, clipUi.picked.has(clip));
-  const range = clipUi.range;
-  if (range && range.track === track) {
-    g.fillStyle = 'rgba(255, 190, 70, .22)';
-    g.fillRect(xOf(range.from, w), bar, xOf(range.to, w) - xOf(range.from, w), h - bar);
-  }
-  const drag = clipUi.drag;
   if (drag) {
     for (const m of drag.moving) {
       if (m.to !== track) continue;
@@ -134,43 +149,83 @@ function hit(canvas, track, event) {
   return { at, clip: edge ? edge[0] : clips.find((c) => at >= c.at && at < c.at + c.len), edge: edge && edge[1], bar: event.clientY - rect.top < CLIP_BAR };
 }
 
-// Right-click on a clip.
+// Right-click on the selection or on a clip.
 function clipMenu(canvas, track, event) {
-  const { clip } = hit(canvas, track, event);
-  if (!clip) return;
+  const selected = onSelection(canvas, track, event);
+  const clip = !selected && !track.midi && hit(canvas, track, event).clip;
+  if (!selected && !clip) return;
   event.preventDefault();
   closeModMenu();
-  modMenuBox = make('div', { className: 'modMenu' },
-    make('button', { textContent: 'Convert to drum sampler', onclick: () => { closeModMenu(); toDrumSampler(track, clip); } }));
+  const item = (textContent, run) => make('button', { textContent, onclick: () => { closeModMenu(); run(); } });
+  modMenuBox = make('div', { className: 'modMenu' }, ...(selected
+    ? [item('Delete selection', removePicked), item('Convert to instrument (sampler)', () => convertRange('instrument')),
+      item('Convert to slices (pads)', () => convertRange('slices'))]
+    : [item('Convert to drum sampler', () => toDrumSampler(track, clip))]));
   Object.assign(modMenuBox.style, { left: `${Math.min(event.clientX, innerWidth - 220)}px`, top: `${event.clientY}px` });
   canvas.oncontextmenu = (e) => e.preventDefault(); // or the browser's own menu would cover this one
   document.body.append(modMenuBox);
 }
 
-function clipDown(canvas, track, down) {
-  const found = hit(canvas, track, down), when = found.at + track.offset;
+// Whether a press is on the selected stretch or one of its edges (then it is for the selection,
+// whatever keys are held).
+function onSelection(canvas, track, event) {
   const range = clipUi.range;
-  const inRange = range && range.track === track && when >= range.from && when < range.to;
+  if (!range || range.track !== track) return false;
+  const when = sampleAt(canvas, event), near = (state.view.length / canvas.getBoundingClientRect().width) * 6;
+  const inBar = !track.midi && event.clientY - canvas.getBoundingClientRect().top < CLIP_BAR;
+  return !inBar && when >= range.from - near && when < range.to + near;
+}
+
+function clipDown(canvas, track, down) {
+  const found = track.midi ? { at: sampleAt(canvas, down) - track.offset, clip: null, edge: null, bar: false } : hit(canvas, track, down);
+  const when = found.at + track.offset;
+  const onIt = onSelection(canvas, track, down), range = onIt ? clipUi.range : null;
+  const near = (state.view.length / canvas.getBoundingClientRect().width) * 6;
+  // An end of the selection being pulled (the nearer one, when it is very short).
+  const end = range && (Math.abs(when - range.from) < near || Math.abs(when - range.to) < near)
+    ? (Math.abs(when - range.from) < Math.abs(when - range.to) ? 'from' : 'to') : null;
+  const inRange = !!range && !end && when >= range.from && when < range.to;
   const free = (e) => (e.altKey ? sampleAt(canvas, e) : snap(sampleAt(canvas, e), canvas.clientWidth));
+  const copying = (e) => e.ctrlKey || e.metaKey || e.altKey;
   let moved = false, finish = null, drag = null;
   canvas.setPointerCapture(down.pointerId);
 
+  const laneUnder = (e) => {
+    const under = [...document.querySelectorAll('#lanes canvas[data-index]')]
+      .find((c) => { const r = c.getBoundingClientRect(); return e.clientY >= r.top && e.clientY < r.bottom; });
+    return under && state.tracks[Number(under.dataset.index)];
+  };
+
   const startMove = () => {
     remember();
-    if (inRange && !found.edge) {
-      // Cut the selected stretch free first.
-      track.clips = splitAt(splitAt(clipsOf(track), range.from - track.offset), range.to - track.offset);
-      clipUi.picked = new Set(track.clips.filter((c) => c.at >= range.from - track.offset && c.at + c.len <= range.to - track.offset));
-    } else if (!clipUi.picked.has(found.clip)) clipUi.picked = new Set([found.clip]);
+    if (inRange) {
+      const moving = track.midi ? [] : piecesIn(track, range.from, range.to)
+        .map((c) => ({ clip: c, from: track, to: track, at: c.at, ghost: c.src[0].slice(c.from, c.from + c.len) }));
+      drag = clipUi.drag = { moving, to: track, span: [range.from, range.to], by: 0 };
+      return;
+    }
+    if (!clipUi.picked.has(found.clip)) clipUi.picked = new Set([found.clip]);
     const moving = audioTracks().flatMap((t) => clipsOf(t).filter((c) => clipUi.picked.has(c))
       .map((c) => ({ clip: c, from: t, to: t, at: c.at, ghost: c.src[0].slice(c.from, c.from + c.len) })));
     drag = clipUi.drag = { moving };
   };
 
+  // The selection dragged along, and onto another track of its own kind.
+  const moveRange = (e) => {
+    const target = laneUnder(e);
+    let start = range.from + (sampleAt(canvas, e) - sampleAt(canvas, down));
+    start = Math.max(0, snap(start, canvas.clientWidth));
+    let by = start - range.from;
+    if (drag.moving.length) by = Math.max(by, -Math.min(...drag.moving.map((m) => m.clip.at)));
+    if (target && !!target.midi === !!track.midi) drag.to = target;
+    drag.by = by;
+    drag.span = [range.from + by, range.to + by];
+    // On another track it stays at the same time in the song, whatever that track's nudge.
+    for (const m of drag.moving) { m.to = drag.to; m.at = Math.max(0, m.clip.at + by + track.offset - drag.to.offset); }
+  };
+
   const move = (e) => {
-    const lanesNow = [...document.querySelectorAll('#lanes canvas[data-index]')];
-    const under = lanesNow.find((c) => { const r = c.getBoundingClientRect(); return e.clientY >= r.top && e.clientY < r.bottom; });
-    const target = under && state.tracks[Number(under.dataset.index)];
+    const target = laneUnder(e);
     const lead = drag.moving.find((m) => m.clip === found.clip) || drag.moving[0];
     if (!lead) return;
     // Snap where the dragged clip starts; everything picked moves by the same amount.
@@ -200,30 +255,41 @@ function clipDown(canvas, track, down) {
     }
   };
 
+  const pick = (a, b) => {
+    clipUi.range = a === b ? null : { track, from: Math.max(0, Math.min(a, b)), to: Math.max(a, b) };
+    clipUi.picked.clear();
+  };
+
   canvas.onpointermove = (e) => {
     if (!moved && Math.abs(e.clientX - down.clientX) < 4 && Math.abs(e.clientY - down.clientY) < 8) return;
     if (!moved) {
       moved = true;
-      if (found.edge) { remember(); clipUi.picked = new Set([found.clip]); finish = 'trim'; }
-      else if (found.clip && (found.bar || inRange)) { startMove(); finish = 'move'; }
+      if (end) finish = 'resize';
+      else if (inRange) { startMove(); finish = 'range'; }
+      else if (found.edge) { remember(); clipUi.picked = new Set([found.clip]); finish = 'trim'; }
+      else if (found.clip && found.bar) { startMove(); finish = 'move'; }
       else finish = 'select';
     }
     if (finish === 'trim') trim(e);
     else if (finish === 'move') move(e);
-    else {
-      const a = free(down), b = free(e);
-      clipUi.range = a === b ? null : { track, from: Math.max(0, Math.min(a, b)), to: Math.max(a, b) };
-      clipUi.picked.clear();
-    }
+    else if (finish === 'range') { moveRange(e); canvas.style.cursor = copying(e) || copying(down) ? 'copy' : 'grabbing'; }
+    else if (finish === 'resize') pick(end === 'from' ? range.to : range.from, free(e));
+    else pick(free(down), free(e));
     draw();
   };
 
   canvas.onpointerup = canvas.onpointercancel = (up) => {
-    canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
+    canvas.onpointermove = hoverLane(canvas, track);
+    canvas.onpointerup = canvas.onpointercancel = null;
+    canvas.style.cursor = '';
     if (!moved) {
       // A plain click: put the cursor there and pick the clip.
+      if (down.altKey && !track.midi) return toggleTrackHit(canvas, track, down);
       if (down.ctrlKey || down.metaKey) {
-        if (found.clip) clipUi.picked[clipUi.picked.has(found.clip) ? 'delete' : 'add'](found.clip);
+        const at = sampleAt(canvas, down), slack = (state.view.length / canvas.clientWidth) * 5;
+        if (onIt && Triggers.near(hitsOf(track), at, slack)) {
+          if (Triggers.toggleMarks(track, hitsOf(track), at, at, slack)) audioChanged();
+        } else if (found.clip) clipUi.picked[clipUi.picked.has(found.clip) ? 'delete' : 'add'](found.clip);
       } else {
         clipUi.picked = new Set(found.clip && found.bar ? [found.clip] : []);
         clipUi.range = null;
@@ -234,6 +300,11 @@ function clipDown(canvas, track, down) {
     }
     clipUi.drag = null;
     if (finish === 'trim') return commit([track]);
+    if (finish === 'range') {
+      if (up.type === 'pointercancel') return draw();
+      dropRange(range, drag, copying(up) || copying(down));
+      return;
+    }
     if (finish !== 'move') return draw();
     if (up.type === 'pointercancel') return draw();
     const touched = new Set();
@@ -249,6 +320,117 @@ function clipDown(canvas, track, down) {
   };
 }
 
+// Lets go of a dragged selection: it moves there (or a copy does), and stays selected.
+function dropRange(range, drag, copy) {
+  const from = range.track, to = drag.to;
+  if (!drag.by && to === from) return draw();
+  clipUi.range = { track: to, from: drag.span[0], to: drag.span[1] };
+  select(to);
+  if (from.midi) {
+    const [a, b] = rangeBeats(range), by = sampleToBeats(drag.span[0]) - a;
+    const added = notesIn(from, a, b).map((n) => ({ ...n, start: Math.max(0, n.start + by) }));
+    if (!added.length) return draw();
+    if (!copy) from.notes = withoutNotes(from.notes, a, b);
+    to.notes = addNotes(to.notes, added);
+    return commitNotes(to === from || copy ? [to] : [from, to]);
+  }
+  const added = drag.moving.map((m) => ({ ...m.clip, at: m.at }));
+  if (!added.length) return draw();
+  if (!copy) from.clips = clearSpan(clipsOf(from), range.from - from.offset, range.to - from.offset);
+  to.clips = lay(clipsOf(to), added);
+  commit(to === from || copy ? [to] : [from, to]);
+}
+
+// The pointer shows what a drag from here would do to the selection.
+const hoverLane = (canvas, track) => (event) => {
+  const range = clipUi.range;
+  let cursor = '';
+  if (onSelection(canvas, track, event)) {
+    const when = sampleAt(canvas, event), near = (state.view.length / canvas.clientWidth) * 6;
+    cursor = Math.abs(when - range.from) < near || Math.abs(when - range.to) < near ? 'ew-resize' : 'grab';
+  }
+  canvas.style.cursor = cursor;
+};
+
+// ---- the selection made into something to play
+
+// What a track sounds like (before its effects) over a stretch of song time.
+function heardIn(track, range) {
+  const a = Math.round(range.from) - track.offset, b = Math.round(range.to) - track.offset, sign = track.invert ? -1 : 1;
+  return track.audio.map((ch) => {
+    const out = new Float32Array(b - a);
+    for (let i = Math.max(0, a); i < Math.min(b, ch.length); i++) out[i - a] = sign * ch[i];
+    return out;
+  });
+}
+
+// `how` is 'instrument' (the stretch as one sound on a sampler) or 'slices' (cut at its hits, on
+// pads). The stretch is taken off its track, and the new one plays it where it was.
+function convertRange(how) {
+  const range = clipUi.range;
+  if (!range || !state.tracks.includes(range.track)) return;
+  const from = range.track, audio = heardIn(from, range), len = audio[0].length;
+  if (len < 256 || !audio.some((ch) => ch.some((v) => Math.abs(v) >= 1e-4))) { status('There is no sound in the selection.'); return; }
+  remember();
+  const name = from.name, muted = from.mute, count = state.tracks.length;
+  if (how === 'slices') {
+    toDrumSampler(from, { src: audio, from: 0, len, at: Math.round(range.from) - from.offset, name });
+    from.mute = muted;
+    if (state.tracks.length === count) return;
+  } else {
+    const data = DSP.mono(audio).slice(), sr = state.sr;
+    addMidiTrack();
+    const made2 = state.selected;
+    made2.name = `Sample of ${name}`.slice(0, 30);
+    made2.instrument = 'Sampler';
+    made2.sample = { data, sr, name, root: 60, start: 0, end: 1, attack: 0, release: 0.002, gainDb: 0, mode: 'once', slicing: 'off', slices: null };
+    const [a, b] = rangeBeats(range);
+    made2.notes = [{ pitch: 60, start: Math.max(0, a), length: b - a }];
+  }
+  const track = state.selected;
+  // It sounds through the same effects at the same level.
+  track.fx = window.ProjectPlain(from.fx);
+  if (from.wires) track.wires = window.ProjectPlain(from.wires);
+  track.gain = from.gain;
+  clipUi.range = null;
+  clipUi.picked.clear();
+  notesChanged(track);
+  if (from.midi) {
+    from.notes = withoutNotes(from.notes, ...rangeBeats(range));
+    notesChanged(from);
+  } else {
+    from.clips = clearSpan(clipsOf(from), range.from - from.offset, range.to - from.offset);
+    rebuild(from);
+    forgetCurves();
+  }
+  lanes();
+  setView(state.view.start, state.view.length);
+  showChain();
+  showRoll();
+  changed(true);
+  remember();
+  status(how === 'slices' ? `${track.sample.slices.length - 1} slices of the selection are on pads.` : 'The selection is on a new sampler track.');
+}
+
+// A little bar of buttons while a stretch is selected.
+let selTools = null;
+function showSelTools() {
+  const range = clipUi.range, want = !!range && !clipUi.drag && state.tracks.includes(range.track);
+  if (!selTools) {
+    if (!want) return;
+    const button = (textContent, title, onclick) => make('button', { textContent, title, onclick });
+    selTools = make('div', { id: 'selTools' }, make('span', { textContent: 'Selection' }),
+      button('Delete', 'Remove what is selected (Delete)', () => removePicked()),
+      button('To instrument', 'Put the selected sound on a new sampler, playing where it was', () => convertRange('instrument')),
+      button('To slices', 'Cut the selected sound at its hits onto pads, playing where it was', () => convertRange('slices')),
+      button('✕', 'Deselect (Esc)', () => { clipUi.range = null; draw(); }));
+    selTools.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:10px;z-index:40;display:flex;gap:6px;align-items:center;padding:6px 10px;background:#22262d;border:1px solid #ffbe46;border-radius:6px;box-shadow:0 6px 18px #0008';
+    document.body.append(selTools);
+  }
+  selTools.style.display = want ? 'flex' : 'none';
+}
+$('rollCanvas').addEventListener('pointerdown', () => { if (clipUi.range && clipUi.range.track.midi) { clipUi.range = null; draw(); } });
+
 // ---- keys and buttons
 
 const pickedOn = (t) => clipsOf(t).filter((c) => clipUi.picked.has(c));
@@ -261,9 +443,16 @@ function targets() {
 }
 
 function removePicked() {
-  const range = clipUi.range;
+  const range = clipUi.range && state.tracks.includes(clipUi.range.track) ? clipUi.range : null;
   if (!clipUi.picked.size && !range) return false;
   remember();
+  if (range && range.track.midi) {
+    const [a, b] = rangeBeats(range), t = range.track, kept = withoutNotes(t.notes, a, b);
+    clipUi.range = null;
+    if (kept.length === t.notes.length && kept.every((n, i) => n === t.notes[i])) draw();
+    else { t.notes = kept; commitNotes([t]); }
+    return true;
+  }
   const touched = audioTracks().filter((t) => pickedOn(t).length || (range && range.track === t));
   for (const t of touched) {
     t.clips = range && range.track === t ? clearSpan(t.clips, range.from - t.offset, range.to - t.offset) : t.clips.filter((c) => !clipUi.picked.has(c));
@@ -285,6 +474,13 @@ function splitHere() {
 
 function copyPicked() {
   const range = clipUi.range;
+  clipUi.notes = null;
+  if (range && range.track.midi) {
+    const [a, b] = rangeBeats(range);
+    clipUi.board = [];
+    clipUi.notes = { track: range.track, span: b - a, first: a, list: notesIn(range.track, a, b).map((n) => ({ ...n, start: n.start - a })) };
+    return;
+  }
   const found = range
     ? splitAt(splitAt(clipsOf(range.track), range.from - range.track.offset), range.to - range.track.offset)
       .filter((c) => c.at >= range.from - range.track.offset && c.at + c.len <= range.to - range.track.offset).map((clip) => ({ t: range.track, clip }))
@@ -298,7 +494,17 @@ function copyPicked() {
 }
 
 // Puts the copied clips at `when`, on their own tracks (or all on the selected one, if from one).
+// Copied notes, put in at `at` beats on the selected MIDI track (else their own).
+function pasteRange(at) {
+  const held = clipUi.notes, t = state.selected && state.selected.midi ? state.selected : held.track;
+  if (!state.tracks.includes(t) || !held.list.length) return;
+  remember();
+  t.notes = addNotes(t.notes, held.list.map((n) => ({ ...n, start: Math.max(0, at + n.start) })));
+  commitNotes([t]);
+}
+
 function paste(when) {
+  if (clipUi.notes) return pasteRange(sampleToBeats(when));
   const board = clipUi.board;
   if (!board.length) return;
   remember();
@@ -323,12 +529,16 @@ document.addEventListener('keydown', (event) => {
   let used = true;
   if (key === 'delete' || key === 'backspace') used = removePicked();
   else if (ctrl && key === 'e') splitHere();
-  else if (ctrl && key === 'd') { const range = clipUi.range; copyPicked(); if (clipUi.board.length) paste(clipUi.board.first + clipUi.board.span); if (range) clipUi.range = { track: range.track, from: range.to, to: 2 * range.to - range.from }; }
+  else if (ctrl && key === 'd') {
+    const range = clipUi.range;
+    copyPicked();
+    if (clipUi.notes) { state.selected = range.track; pasteRange(clipUi.notes.first + clipUi.notes.span); }
+    else if (clipUi.board.length) paste(clipUi.board.first + clipUi.board.span);
+    if (range) { clipUi.range = { track: range.track, from: range.to, to: 2 * range.to - range.from }; draw(); }
+  }
   else if (ctrl && key === 'c') copyPicked();
   else if (ctrl && key === 'x') { copyPicked(); removePicked(); }
   else if (ctrl && key === 'v') paste(state.cursor);
-  else if (ctrl && key === 'z' && !event.shiftKey) travel(clipUi.past, clipUi.future);
-  else if (ctrl && (key === 'y' || key === 'z')) travel(clipUi.future, clipUi.past);
   else if (key === 'escape') { clipUi.picked.clear(); clipUi.range = null; draw(); }
   else used = false;
   if (used) event.preventDefault();

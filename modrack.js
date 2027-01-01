@@ -156,7 +156,7 @@ const ModRack = (() => {
       key = JSON.stringify([from && from.id, from && from.offset, length(), m.attack, m.release, m.gain, sr]);
     } else {
       if (how === 'hits') audio = holder.audio || state.onsets;
-      key = JSON.stringify([m, how, sr, m.type === 'lfo' ? bpm : 0,
+      key = JSON.stringify([m, how, sr, m.type === 'lfo' || DSP.curves.drawn(m.points) ? bpm : 0,
         how === 'notes' ? [(holder.notes || []).map((n) => [n.start, n.length]), bpm, grid().offset] : how === 'hits' ? [holder.offset] : 0]);
     }
     const mods = modsOnMod(holder, m, false, above);
@@ -174,7 +174,10 @@ const ModRack = (() => {
       src = { type: 'follow', levels };
     } else if (m.type === 'env') {
       src = { type: 'env', a: m.a / 1000, h: m.h / 1000, d: m.d / 1000, s: m.s, r: m.r / 1000, ca: m.ca, cd: m.cd, cr: m.cr, trig: triggers(holder, how, m) };
-      if (m.points) src.points = m.points.map(([ms, v, c]) => [ms / 1000, v, c]);
+      if (m.points) {
+        src.points = m.points.map(([ms, v, c, l]) => (l ? [ms / 1000, v, c, l] : [ms / 1000, v, c]));
+        if (DSP.curves.drawn(m.points)) src.bpm = bpm; // (an LFO or a fade on it may go by beats)
+      }
     } else {
       src = {
         type: 'lfo', shape: m.shape, points: m.points && m.points.map((p) => p.slice()).sort((a, b) => a[0] - b[0]),
@@ -488,166 +491,27 @@ const ModRack = (() => {
 
   // ------------------------------------------------------------ the envelope
   function envelopeEditor(holder, m) {
-    const view = surface('modGraph', 'Click to add a node. Drag a node to move it, or drag a line up and down to curve it. Right-click or double-click a node to remove it.');
-    const { canvas } = view;
     const knobs = [
       knob(holder, m, 'a', 'ATTACK', 0, 10000, 1, time), knob(holder, m, 'h', 'HOLD', 0, 10000, 1, time), knob(holder, m, 'd', 'DECAY', 1, 10000, 1, time),
       knob(holder, m, 's', 'SUSTAIN', 0, 1, 0.001, (v) => `${(v * 100).toFixed(1)}%`), knob(holder, m, 'r', 'RELEASE', 1, 10000, 1, time),
     ];
-    let held = null; // ms across when not zoomed, kept still while dragging
-    const total = () => ((m.points ? m.points[m.points.length - 1][0] : m.a + m.h + m.d) + m.r) / 1000;
-    const geometry = () => {
-      const w = canvas.clientWidth, h = canvas.clientHeight, pad = 7, view_ = CurveView.of(m, whole());
-      const from = view_.from / 1000, seconds = view_.span / 1000;
-      return { w, h, from, seconds, X: (s) => pad + ((s - from) / seconds) * (w - 2 * pad), Y: (v) => pad + (1 - v) * (h - 2 * pad - 10), S: (x) => from + ((x - pad) / (w - 2 * pad)) * seconds, V: (y) => 1 - (y - pad) / (h - 2 * pad - 10) };
-    };
-    const whole = () => held || Math.max(500, total() * 1120);
-    const tenth = (ms) => Math.round(ms * 10) / 10;
-    const a = () => m.a / 1000, h = () => (m.a + m.h) / 1000, d = () => (m.points ? m.points[m.points.length - 1][0] : m.a + m.h + m.d) / 1000, r = () => total();
-    const top = () => (m.points ? m.points[m.points.length - 1][1] : m.s); // the height held
-    const shapeNow = () => ({ a: a(), h: m.h / 1000, d: m.d / 1000, s: m.s, r: m.r / 1000, ca: m.ca, cd: m.cd, cr: m.cr, points: m.points && m.points.map(([ms, v, c]) => [ms / 1000, v, c]) });
-    // The attack, hold, decay and sustain as nodes, so that more can be put among them.
-    const own = () => {
-      if (m.points) return;
-      m.points = [[0, 0, m.ca], [m.a, 1, m.h ? 0 : m.cd], ...(m.h ? [[m.a + m.h, 1, m.cd]] : []), [m.a + m.h + m.d, m.s, 0]];
-    };
-    // The points that can be taken hold of: [x, y] in pixels, and what dragging each does.
-    const release = () => ({ at: [geometry().X(r()), geometry().Y(0)], move: (s) => { m.r = clamp((s - d()) * 1000, 0.1, 10000); } });
-    const handles = () => {
-      if (m.points) {
-        const g = geometry();
-        return [...m.points.map(([ms, v], i) => ({
-          at: [g.X(ms / 1000), g.Y(v)], node: i,
-          move: (s, to) => {
-            const low = i ? m.points[i - 1][0] : 0, high = i + 1 < m.points.length ? m.points[i + 1][0] : 20000;
-            m.points[i][0] = i ? tenth(clamp(s * 1000, low, high)) : 0;
-            m.points[i][1] = Math.round(clamp(to, 0, 1) * 1000) / 1000;
-          },
-        })), release()];
-      }
-      const g = geometry(), mid = (from, to, v0, v1, c) => [g.X((from + to) / 2), g.Y(v0 + (v1 - v0) * DSP.bendAt(0.5, c))];
-      return [
-        { at: [g.X(a()), g.Y(1)], move: (s) => { m.a = clamp(s * 1000, 0, 10000); } },
-        { at: [g.X(h()), g.Y(1)], move: (s) => { m.h = clamp((s - a()) * 1000, 0, 10000); } },
-        { at: [g.X(d()), g.Y(m.s)], move: (s, v) => { m.d = clamp((s - h()) * 1000, 0.1, 10000); m.s = Math.round(clamp(v, 0, 1) * 1000) / 1000; } },
-        { at: [g.X(r()), g.Y(0)], move: (s) => { m.r = clamp((s - d()) * 1000, 1, 10000); } },
-        { at: mid(0, a(), 0, 1, m.ca), bend: 'ca', dir: 1 },
-        { at: mid(h(), d(), 1, m.s, m.cd), bend: 'cd', dir: -1 },
-        { at: mid(d(), r(), m.s, 0, m.cr), bend: 'cr', dir: -1 },
-      ];
-    };
-    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-    view.paint = () => {
-      if (!canvas.clientWidth) return;
-      const { g, ratio } = fit(canvas);
-      g.setTransform(ratio, 0, 0, ratio, 0, 0);
-      const q = geometry();
-      g.fillStyle = '#12151b';
-      g.fillRect(0, 0, q.w, q.h);
-      // The time axis.
-      const { step, text } = CurveView.ticks(q.seconds * 1000);
-      g.font = '10px system-ui';
-      for (let ms = Math.ceil((q.from * 1000) / step) * step; ms < (q.from + q.seconds) * 1000; ms += step) {
-        g.fillStyle = '#2a303a';
-        g.fillRect(Math.round(q.X(ms / 1000)), 0, 1, q.h);
-        g.fillStyle = '#98a0ab';
-        g.fillText(text(ms), q.X(ms / 1000) + 3, q.h - 4);
-      }
-      const shape = shapeNow(), gate = d();
-      g.beginPath();
-      const left = Math.max(0, Math.floor(q.X(Math.max(0, q.from)))), last = Math.min(q.w, q.X(r()));
-      g.moveTo(left, q.Y(0));
-      for (let x = Math.max(left, Math.ceil(q.X(0))); x <= last; x++) g.lineTo(x, q.Y(DSP.ahdsr(shape, q.S(x), Math.max(gate, 1e-6))));
-      g.lineTo(last, q.Y(0));
-      g.fillStyle = 'rgba(76, 194, 255, .14)';
-      g.fill();
-      g.strokeStyle = '#4cc2ff';
-      g.lineWidth = 1.8;
-      g.stroke();
-      for (const p of handles()) {
-        g.beginPath();
-        g.arc(p.at[0], p.at[1], p.bend ? 3.5 : 4, 0, 2 * Math.PI);
-        if (p.bend) { g.strokeStyle = '#9fdcff'; g.lineWidth = 1.3; g.stroke(); } else { g.fillStyle = '#e8f6ff'; g.fill(); }
-      }
-    };
-    const near = (e) => {
-      const b = canvas.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top;
-      let best = null, least = e.pointerType === 'touch' ? 22 : 11;
-      for (const p of handles()) { const far = Math.hypot(p.at[0] - x, p.at[1] - y); if (far < least) { best = p; least = far; } }
-      return best;
-    };
-    const redraw = (done) => { knobs.forEach((k) => k.set()); changed(holder, done); view.paint(); };
-    // The segment under a point of the screen: which bend it has, and which way it goes.
-    const segment = (s) => {
-      if (s >= d() && s <= r()) return { get: () => m.cr, set: (c) => { m.cr = c; }, falls: true };
-      if (m.points) {
-        const i = m.points.findIndex((p, k) => k + 1 < m.points.length && s * 1000 >= p[0] && s * 1000 <= m.points[k + 1][0]);
-        return i < 0 ? null : { get: () => m.points[i][2] || 0, set: (c) => { m.points[i][2] = c; }, falls: m.points[i + 1][1] < m.points[i][1] };
-      }
-      if (s <= a()) return { get: () => m.ca, set: (c) => { m.ca = c; }, falls: false };
-      if (s > h() && s <= d()) return { get: () => m.cd, set: (c) => { m.cd = c; }, falls: true };
-      return null;
-    };
-    const addNode = (s, v) => {
-      own();
-      const ms = tenth(clamp(s * 1000, 0, 20000)), at = m.points.findIndex((p) => p[0] > ms);
-      const node = [ms, Math.round(clamp(v, 0, 1) * 1000) / 1000, 0];
-      if (at < 0) m.points.push(node); else m.points.splice(Math.max(1, at), 0, node);
-      redraw(true);
-    };
-    const removeNode = (i) => {
-      if (i === 0 || m.points.length <= 2) return;
-      m.points.splice(i, 1);
-      redraw(true);
-    };
-    canvas.onpointerdown = (down) => {
-      down.preventDefault();
-      const hit = near(down);
-      if (down.button === 2) { if (hit && hit.node !== undefined) removeNode(hit.node); return; }
-      if (down.detail >= 2 && hit) { if (hit.node !== undefined) removeNode(hit.node); else if (hit.bend) { m[hit.bend] = 0; redraw(true); } return; }
-      canvas.setPointerCapture(down.pointerId);
-      held = whole();
-      const box = canvas.getBoundingClientRect(), q0 = geometry();
-      const s0 = Math.max(0, q0.S(down.clientX - box.left)), y0 = down.clientY;
-      const height = () => DSP.ahdsr(shapeNow(), s0, Math.max(d(), 1e-6));
-      const line = !hit && s0 <= r() && Math.abs(q0.Y(height()) - (down.clientY - box.top)) < 12 ? segment(s0) : null;
-      const from = hit?.bend ? m[hit.bend] : line ? line.get() : 0;
-      let moved = false, panned = down.clientX;
-      canvas.onpointermove = (e) => {
-        if (!moved && Math.hypot(e.clientX - down.clientX, e.clientY - y0) < 4) return;
-        moved = true;
-        const b = canvas.getBoundingClientRect(), q = geometry();
-        if (hit?.bend) m[hit.bend] = Math.round(clamp(from + (hit.dir * (e.clientY - y0)) / 60, -1, 1) * 100) / 100;
-        else if (hit) {
-          hit.move(Math.max(0, q.S(e.clientX - b.left)), q.V(e.clientY - b.top));
-          for (const key of ['a', 'h', 'd', 'r']) m[key] = tenth(m[key]);
-        } else if (!line) {
-          CurveView.pan(m, whole(), ((panned - e.clientX) / Math.max(1, canvas.clientWidth)) * CurveView.of(m, whole()).span);
-          panned = e.clientX;
-          view.paint();
-          return;
-        } else line.set(Math.round(clamp(from + ((e.clientY - y0) / 60) * (line.falls ? -1 : 1), -1, 1) * 100) / 100);
-        redraw(false);
-      };
-      canvas.onpointerup = canvas.onpointercancel = (e) => {
-        canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
-        const q = geometry(), up = e.clientY - canvas.getBoundingClientRect().top;
-        held = null;
-        if (!moved && !hit && e.type === 'pointerup' && s0 < r()) addNode(s0, line ? height() : q.V(up));
-        else if (!moved && !hit && e.type === 'pointerup') addNode(s0, q.V(up));
-        else if (moved && (hit || line)) redraw(true);
-        else view.paint();
-      };
-    };
-    canvas.oncontextmenu = (e) => e.preventDefault();
-    CurveView.wheel(canvas, m, whole, (e) => geometry().S(e.clientX - canvas.getBoundingClientRect().left) * 1000, () => view.paint());
+    // The attack, hold, decay and sustain as points, until something is drawn over them.
+    const derived = () => [[0, 0, m.ca], [m.a, 1, m.h ? 0 : m.cd], ...(m.h ? [[m.a + m.h, 1, m.cd]] : []), [m.a + m.h + m.d, m.s, 0]];
+    const own = () => { if (!m.points) m.points = derived(); };
+    const curve = PitchUI.editor({
+      target: PitchUI.LEVEL, title: 'ENVELOPE', compact: true, longest: 20000, bpm: () => grid().bpm, key: `${holder.id ?? 'master'}:${m.id}:env`,
+      get: () => m.points || derived(), set: (points) => { m.points = points; changed(holder, false); }, done: () => changed(holder),
+      reset: () => { delete m.points; },
+      tail: { ms: () => m.r, set: (v) => { m.r = v; knobs[4].set(); changed(holder, false); }, bend: () => m.cr, setBend: (c) => { m.cr = c; changed(holder, false); } },
+    });
+    for (const k of knobs) k.el.addEventListener('input', () => curve.repaint());
     // The drawn curve as an LFO, which repeats in Hz or in time with the BPM. Its links are kept.
     const toLfo = () => {
       own();
       const length = Math.max(1, m.points[m.points.length - 1][0] + m.r), seconds = length / 1000;
       const beats = (seconds * grid().bpm) / 60;
       const nearest = [0.125, 0.25, 0.5, 1, 2, 4, 8, 16].reduce((best, b) => (Math.abs(Math.log(b / beats)) < Math.abs(Math.log(best / beats)) ? b : best), 1);
-      const points = [...m.points.map(([ms, v, c], i) => [Math.min(0.9999, ms / length), v, i === m.points.length - 1 ? m.cr : c]), [0.9999, 0, 0]];
+      const points = [...m.points.map(([ms, v, c, l], i) => [Math.min(0.9999, ms / length), v, i === m.points.length - 1 ? m.cr : c, ...(l ? [l] : [])]), [0.9999, 0, 0]];
       const made = { ...DEFAULTS.lfo(), type: 'lfo', id: m.id, on: m.on, shape: 0, points, beats: nearest, beatsCustom: nearest, rateHz: Math.round(100 / seconds) / 100 };
       holder.modulators[holder.modulators.indexOf(m)] = made;
       changed(holder);
@@ -656,12 +520,12 @@ const ModRack = (() => {
     const hits = triggerKind(holder, m) === 'hits';
     const row = make('div', { className: 'modOptions' },
       make('button', { textContent: 'Make it an LFO', title: 'Repeat this curve over and over, at a rate in Hz or in time with the BPM', onclick: toLfo }),
-      ...(m.points ? [make('button', { textContent: 'Back to ADSR', title: 'Forget the extra nodes; the knobs shape it again', onclick: () => { delete m.points; changed(holder); showChain(); } })] : []),
+      make('button', { textContent: 'Back to ADSR', title: 'Forget the drawn curve; the knobs shape it again', onclick: () => { delete m.points; changed(holder); showChain(); } }),
       make('label', { title: 'What starts the envelope for effects. An instrument is always started by its notes.' }, 'Effects start at ',
         pick(holder, m, 'trigger', [['auto', holder.midi ? 'each note (automatic)' : 'each hit (automatic)'], ['notes', 'each note'], ['hits', 'each hit in the sound']], showChain)),
       ...(hits ? [make('label', { title: 'How easily a hit is found' }, 'Sensitivity ', number(holder, m, 'sens', 0.05, 1, 0.05, (v) => `${Math.round(v * 100)}%`)),
         make('label', { title: 'How long each hit holds the envelope open' }, 'Held ', number(holder, m, 'gate', 1, 2000, 1, time))] : []));
-    return [view.canvas, CurveView.buttons(m, whole, () => view.paint()), make('div', { className: 'modKnobs' }, ...knobs.map((k) => k.el)), row];
+    return [curve, make('div', { className: 'modKnobs' }, ...knobs.map((k) => k.el)), row];
   }
   function number(holder, m, key, min, max, step, show) {
     const input = make('input', { type: 'range', min, max, step, value: m[key] ?? 0 });
@@ -674,86 +538,30 @@ const ModRack = (() => {
 
   // ----------------------------------------------------------------- the LFO
   function lfoEditor(holder, m) {
-    const view = surface('modGraph', 'Click to add a node. Drag a node to move it, or drag a line up and down to curve it. Right-click or double-click a node to remove it.');
-    const { canvas } = view;
-    const shape = () => (m.points ? { points: m.points.slice().sort((p, q) => p[0] - q[0]) } : { shape: m.shape });
-    view.paint = () => {
-      if (!canvas.clientWidth) return;
-      const { g, ratio } = fit(canvas);
-      g.setTransform(ratio, 0, 0, ratio, 0, 0);
-      const w = canvas.clientWidth, h = canvas.clientHeight, Y = (v) => h - 7 - v * (h - 14);
-      g.fillStyle = '#12151b';
-      g.fillRect(0, 0, w, h);
-      g.fillStyle = '#2a303a';
-      for (const f of [0.25, 0.5, 0.75]) g.fillRect(Math.round(f * w), 0, 1, h);
-      const s = shape();
-      g.beginPath();
-      for (let x = 0; x <= w; x++) { const v = DSP.lfoHeight(s, Math.min(0.99999, x / w), 0); if (x) g.lineTo(x, Y(v)); else g.moveTo(x, Y(v)); }
-      g.strokeStyle = TYPES.lfo.colour;
-      g.lineWidth = 1.8;
-      g.stroke();
-      g.fillStyle = '#eaffee';
-      for (const [x, y] of m.points || []) { g.beginPath(); g.arc(x * w, Y(y), 4, 0, 2 * Math.PI); g.fill(); }
-      if (holder.sr !== null) { // where it is now
+    // How long one cycle lasts, in ms: what its points are drawn over.
+    const cycle = () => {
+      const beats = m.beats < 0 ? m.beatsCustom || 1 : m.beats;
+      return beats ? (beats * 60000) / grid().bpm : 1000 / Math.max(0.001, m.rateHz);
+    };
+    // A preset as points, until something is drawn over it.
+    const derived = () => (SHAPES[DSP.MOD_SHAPES[m.shape]] || Array.from({ length: 8 }, (_, i) => [i / 8, 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / 8), 0]));
+    const sorted = () => (m.points || derived()).slice().sort((p, q) => p[0] - q[0]);
+    const own = () => { if (!m.points) m.points = derived().map((p) => p.slice()); };
+    const timed = (scale) => ([x, v, c, l]) => (l ? [x * scale, v, c || 0, l] : [x * scale, v, c || 0]);
+    const curve = PitchUI.editor({
+      target: PitchUI.LEVEL, title: 'LFO CYCLE', compact: true, wrap: true, end: cycle, bpm: () => grid().bpm, key: `${holder.id ?? 'master'}:${m.id}:lfo`,
+      get: () => sorted().map(timed(cycle())),
+      set: (points) => { const per = cycle(); m.points = points.map(([ms, v, c, l]) => { const x = Math.max(0, Math.min(0.9999, ms / per)); return l ? [x, v, c, l] : [x, v, c]; }); changed(holder, false); preset.value = 'drawn'; },
+      done: () => changed(holder), reset: () => { m.points = null; preset.value = m.shape; },
+      // (A shape not yet drawn on is shown as it sounds.)
+      height: (ms) => (m.points ? undefined : DSP.lfoHeight({ shape: m.shape }, Math.min(0.99999, ms / cycle()), 0)),
+      mark: () => {
+        if (!state.sr) return null;
         const at = position(), src = DSP.moved(compileSource(holder, m), at, state.sr), c = DSP.lfoCycles(src, at, state.sr);
-        g.fillStyle = '#fff';
-        g.fillRect((c - Math.floor(c)) * w, 0, 1, h);
-      }
-    };
-    const place = (e) => {
-      const b = canvas.getBoundingClientRect();
-      return [Math.max(0, Math.min(0.9999, (e.clientX - b.left) / b.width)), Math.max(0, Math.min(1, 1 - (e.clientY - b.top - 7) / (b.height - 14)))];
-    };
-    const near = (e) => {
-      const b = canvas.getBoundingClientRect();
-      return (m.points || []).findIndex(([x, y]) => Math.hypot(x * b.width - (e.clientX - b.left), 7 + (1 - y) * (b.height - 14) - (e.clientY - b.top)) < (e.pointerType === 'touch' ? 20 : 9));
-    };
-    // A preset is turned into points the first time it is drawn on.
-    const own = () => { if (!m.points) m.points = (SHAPES[DSP.MOD_SHAPES[m.shape]] || Array.from({ length: 8 }, (_, i) => [i / 8, 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / 8), 0])).map((p) => p.slice()); };
-    const taken = (i) => { if (m.points.length > 1) { m.points.splice(i, 1); changed(holder); view.paint(); } };
-    canvas.onpointerdown = (down) => {
-      down.preventDefault();
-      own();
-      let i = near(down);
-      if (down.button === 2) { if (i >= 0) taken(i); return; }
-      canvas.setPointerCapture(down.pointerId);
-      let bending = null;
-      if (i < 0) {
-        const [x, y] = place(down), sorted = m.points.slice().sort((p, q) => p[0] - q[0]);
-        const on = Math.abs(DSP.lfoHeight({ points: sorted }, x, 0) - y) < 0.12;
-        const left = sorted.filter((p) => p[0] <= x).pop() || sorted[sorted.length - 1];
-        if (on && sorted.length > 1) bending = { p: left, from: left[2] || 0, y: down.clientY };
-        else { m.points.push([x, y, 0]); i = m.points.length - 1; }
-      }
-      const move = (e) => {
-        if (bending) {
-          const next = sorted2().find((p) => p[0] > bending.p[0]) || sorted2()[0];
-          bending.p[2] = Math.round(Math.max(-1, Math.min(1, bending.from + ((e.clientY - bending.y) / 60) * (next[1] >= bending.p[1] ? 1 : -1))) * 100) / 100;
-        } else {
-          const [x, y] = place(e);
-          m.points[i][0] = x;
-          m.points[i][1] = y;
-        }
-        changed(holder, false);
-        view.paint();
-      };
-      const sorted2 = () => m.points.slice().sort((p, q) => p[0] - q[0]);
-      if (!bending) move(down);
-      let moved = false;
-      canvas.onpointermove = (e) => { if (bending && !moved && Math.abs(e.clientY - down.clientY) < 4) return; moved = true; move(e); };
-      canvas.onpointerup = canvas.onpointercancel = (e) => {
-        canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
-        if (bending && !moved && e.type === 'pointerup') {
-          const [x] = place(down), y = DSP.lfoHeight({ points: sorted2() }, x, 0);
-          bending.p[2] = bending.from;
-          m.points.push([x, y, 0]);
-        }
-        changed(holder, true);
-        view.paint();
-      };
-    };
-    canvas.ondblclick = (e) => { const i = near(e); if (i >= 0) taken(i); };
-    canvas.oncontextmenu = (e) => e.preventDefault();
+        return (c - Math.floor(c)) * cycle();
+      },
+    });
+    pictures.add({ canvas: curve.canvas, paint: curve.repaint }); // (to show where it is as the song plays)
 
     const preset = make('select');
     for (const [v, text] of [...DSP.MOD_SHAPES.map((n, i) => [i, n]), ...Object.keys(SHAPES).filter((n) => !DSP.MOD_SHAPES.includes(n)).map((n) => [n, n]), ['drawn', 'Drawn']]) preset.add(new Option(text, v));
@@ -763,7 +571,7 @@ const ModRack = (() => {
       else if (isNaN(Number(preset.value))) m.points = SHAPES[preset.value].map((p) => p.slice());
       else { m.shape = Number(preset.value); m.points = null; }
       changed(holder);
-      view.paint();
+      curve.refresh();
     };
     const knobs = [
       ...(m.beats ? [] : [knob(holder, m, 'rateHz', 'RATE', 0.02, 5000, 0.01, (v) => `${v} Hz`, true)]),
@@ -774,7 +582,8 @@ const ModRack = (() => {
     const beats = !!m.fadeBeats, long = (v) => `${v} ${beats ? 'b' : 'ms'}`, most = beats ? 64 : 20000, by = beats ? 0.25 : 10;
     knobs.push(knob(holder, m, 'fadeIn', 'FADE IN', 0, most, by, long), knob(holder, m, 'fadeOut', 'FADE OUT', 0, most, by, long),
       knob(holder, m, 'runFor', 'RUNS FOR', 0, beats ? 256 : 120000, beats ? 1 : 100, (v) => (v ? long(v) : 'no end')));
-    return [view.canvas, make('div', { className: 'modKnobs' }, ...knobs.map((k) => k.el)),
+    for (const k of knobs) k.el.addEventListener('input', () => curve.refresh());
+    return [curve, make('div', { className: 'modKnobs' }, ...knobs.map((k) => k.el)),
       make('div', { className: 'modOptions' }, make('label', {}, 'Shape ', preset), make('label', {}, 'Speed ', pick(holder, m, 'beats', BEAT_LENGTHS, showChain)),
         make('label', { title: 'Start the cycle again at each note or hit, rather than running with the song' }, 'Retrigger ',
           pick(holder, m, 'retrig', [['off', 'off'], ['notes', 'at each note'], ['hits', 'at each hit']], showChain)),

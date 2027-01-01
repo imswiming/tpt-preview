@@ -357,7 +357,11 @@
   .patchModule .params select { width: 100%; font-size: 11px; }
   .patchModule .params output { color: var(--accent); }
   .patchModule .life { display: flex; flex-direction: column; align-items: center; gap: 4px; padding-bottom: 6px; }
-  .patchModule.shape, .patchModule.fx_graph, .patchModule.physics { width: 340px; }
+  .patchModule.shape, .patchModule.fx_graph, .patchModule.physics, .patchModule.curved { width: 340px; }
+  .patchModule .drawn .beatPitch { align-self: stretch; }
+  .drawnEnvelope, .device.stack .beatPitch { flex: 0 0 100%; min-width: 320px; max-width: 520px; }
+  .patchModule .beatPitch .bar { gap: 4px; }
+  .patchModule .beatPitch button { font-size: 10px; padding: 0 5px; }
   .patchModule .physView { width: calc(100% - 12px); }
   .patchModule.resbank { width: 340px; }
   .patchModule.resbank:has(canvas.eqDraw[width="640"]) { width: 660px; }
@@ -1130,5 +1134,6 @@
 <script src="patchscope.js"></script>
 <script src="reverbui.js"></script>
 <script src="bridge.js"></script>
+<script src="playhead.js"></script>
 </body>
 </html>

@@ -259,7 +259,8 @@
   function spectralVoice(c, at, held, pitch, sound) {
     const Spectral = root.Spectral || require('./spectral.js');
     const length = Math.min(c.length - at, held + Math.round((sound.release || 0.08) * c.sr));
-    const options = { ...sound, pitch, sr: c.sr, length, held };
+    const own = drawnEnv(sound.env, c.sr, c.bpm);
+    const options = { ...sound, ...(own ? { attack: 0.0001 } : {}), pitch, sr: c.sr, length, held };
     const to = at + length;
     let note = null;
     return {
@@ -267,7 +268,7 @@
       run(out, R, origin, a, b) {
         if (!note || a < note.from) note = Spectral.note(sound.model, options, !note && c.changed && a > CATCH_UP * c.sr ? a : 0);
         note.upTo(b);
-        for (let i = a, j = at + a - origin; i < Math.min(b, note.sounding); i++, j++) out[j] += 0.8 * note.out[i];
+        for (let i = a, j = at + a - origin; i < Math.min(b, note.sounding); i++, j++) out[j] += 0.8 * note.out[i] * (own ? own(i, held) : 1);
       },
     };
   }
@@ -536,6 +537,26 @@
     return piece;
   }
 
+  // A loudness curve drawn in place of an attack and what follows it: [ms, level 0 to 1, bend, lfo].
+  // Returns the level at sample `i` of a note let go at sample `stop`, or null with nothing drawn.
+  // After that an LFO it was in swings on; the release is the caller's.
+  function drawnEnv(points, sr, bpm) {
+    if (!Array.isArray(points) || points.length < 2) return null;
+    const C = Dsp().curves, pts = C.clean(points.filter(Array.isArray)).slice().sort((a, b) => a[0] - b[0]), ms = 1000 / sr;
+    const level = (v) => Math.max(0, Math.min(1, v || 0));
+    let from = -1, n = 0, held = 0, swung = 0;
+    return (i, stop) => {
+      if (i <= stop) return level(C.at(pts, i * ms, bpm));
+      if (stop !== from) {
+        from = stop;
+        n = C.stretch(pts, stop * ms);
+        held = C.at(pts, stop * ms, bpm);
+        swung = pts[n][3] ? C.swing(pts, n, stop * ms, bpm) : 0;
+      }
+      return level(held + (pts[n][3] ? C.swing(pts, n, i * ms, bpm) - swung : 0));
+    };
+  }
+
   // One note of a slice with settings of its own: pitched, shaped by an attack-hold-decay-sustain-
   // release envelope, then given its level and place between the speakers.
   function slicedVoice(c, at, held, n, bend) {
@@ -551,6 +572,7 @@
     const mode = s.loop ? 'loop' : sample.mode || 'once', total = s.loop ? held + fall : mode === 'once' ? once : Math.min(once, held + fall);
     const stop = mode === 'once' ? total : Math.min(held, Math.max(0, total - fall));
     const where = bend && travel(bend, step);
+    const own = drawnEnv(s.env || sample.env, sr, c.bpm);
     // The loop: from loopStart to loopEnd of the piece. Each time round, its first `xf` samples are
     // faded in over the material just before the loop's end, which is what would have come next, so
     // there is no click at the join.
@@ -571,8 +593,9 @@
       run(outL, outR, base, a, b) {
         for (let i = a, j = at + a - base; i < b; i++, j++) {
           const v = s.loop ? read(where ? where(i) : i * step) : (() => { const p = where ? where(i) : i * step, k = Math.floor(p), f = p - k; return (piece[k] || 0) * (1 - f) + (piece[k + 1] || 0) * f; })();
-          let env = Math.min(1, i / rise, (total - i) / Math.min(fall, 0.005 * sr));
-          if (i >= keep + rise) env *= s.sustain + (1 - s.sustain) * Math.max(0, 1 - (i - keep - rise) / sink);
+          let env = Math.min(1, own ? 1 : i / rise, (total - i) / Math.min(fall, 0.005 * sr));
+          if (own) env *= own(i, stop);
+          else if (i >= keep + rise) env *= s.sustain + (1 - s.sustain) * Math.max(0, 1 - (i - keep - rise) / sink);
           if (i >= stop) env *= Math.max(0, 1 - (i - stop) / fall);
           if (outR) { outL[j] += left * v * env; outR[j] += right * v * env; }
           else outL[j] += gain * v * env;
@@ -608,6 +631,7 @@
     const total = mode === 'once' ? once : mode === 'loop' ? held + fall : Math.min(once, held + fall);
     // Where the note is cut short, the release starts there; a pass that runs out fades at its end.
     const stop = mode === 'once' ? total : Math.min(held, Math.max(0, total - fall));
+    const own = drawnEnv(sample.env, sr, c.bpm);
     let done = 0, travelled = 0; // how far into the recording a gliding note has got, at sample `done`
     return {
       at, from: at, to: Math.min(c.length, at + total),
@@ -623,7 +647,7 @@
           if (mode === 'loop') p %= span - 1;
           const k = Math.floor(p), f = p - k;
           const v = data[first + k] * (1 - f) + data[first + k + 1] * f;
-          const env = Math.min(1, i / rise, (total - i) / Math.min(fall, 0.005 * sr)) * (i < stop ? 1 : Math.max(0, 1 - (i - stop) / fall));
+          const env = Math.min(1, own ? 1 : i / rise, (total - i) / Math.min(fall, 0.005 * sr)) * (own ? own(i, stop) : 1) * (i < stop ? 1 : Math.max(0, 1 - (i - stop) / fall));
           outL[j] += gain * v * env;
         }
         done = b;

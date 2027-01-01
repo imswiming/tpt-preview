@@ -7,7 +7,7 @@
 const PitchUI = (() => {
   const kept = new Map(); // key -> { draw, chosen, view } (the panel is remade often)
   const NOTES = [[0, 'Free (Hz)'], [0.0625, '1/64'], [0.125, '1/32'], [1 / 6, '1/16 triplet'], [0.25, '1/16'], [0.375, '1/16 dotted'], [1 / 3, '1/8 triplet'], [0.5, '1/8'], [0.75, '1/8 dotted'], [1, '1/4'], [2, '1/2'], [4, '1 bar']];
-  const round = (v) => Math.round(v * 10) / 10, clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
   const PITCH = { name: 'Pitch', unit: 'st', reach: 24, most: 96, depth: 7, swing: 48 };
   const TOOLS = [['curves', 'Curves'], ['draw', 'Draw'], ['erase', 'Eraser'], ['smooth', 'Smooth'], ['nudge', 'Nudge']];
@@ -39,6 +39,8 @@ const PitchUI = (() => {
     const wrap = () => (opts.wrap ? opts.end() : 0);
     const ending = () => (opts.end ? opts.end() : length ? length() || undefined : undefined); // ms, or open
     const longest = () => (opts.end ? opts.end() * (opts.wrap ? 0.9999 : 1) : opts.longest || 8000);
+    // A time as it is kept: to a tenth of a ms, or finer where the whole curve is short.
+    const round = (ms) => { const step = opts.end ? Math.min(0.1, opts.end() / 2000) : 0.1; return Math.round(ms / step) * step; };
     const snapped = (ms, e) => (opts.snap && e ? opts.snap(ms, e) : ms);
     let held = null; // what is shown, kept still while dragging
     const lastMs = () => { const points = get(); return points[points.length - 1][0]; };
@@ -57,7 +59,8 @@ const PitchUI = (() => {
     };
     // The curve as it will be heard, at `ms`.
     const heard = (points, ms) => {
-      if (opts.height) return opts.height(ms);
+      const plain = opts.height?.(ms);
+      if (plain !== undefined) return plain;
       const v = C.at(points, ms, bpm(), ending(), 1, wrap());
       return single ? clamp(v, least, most) : v;
     };
@@ -83,6 +86,7 @@ const PitchUI = (() => {
         g.fillStyle = '#98a0ab';
         g.fillText(text(ms), X(ms) + 3, h - 3);
       }
+      for (const ms of opts.lines?.() || []) { g.fillStyle = '#3a4250'; g.fillRect(Math.round(X(ms)), 0, 1, h - 12); }
       const [lo, hi] = range(), gap = single ? (hi - lo) / 4 : target.reach / 2;
       for (let st = lo; st <= hi + gap / 2; st += gap) {
         g.fillStyle = !single && Math.abs(st) < gap / 2 ? '#46505f' : '#232932';
@@ -207,7 +211,7 @@ const PitchUI = (() => {
       window.addEventListener('pointercancel', up);
     };
 
-    canvas.oncontextmenu = (e) => e.preventDefault();
+    canvas.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); };
     canvas.onpointerdown = (down) => {
       down.preventDefault();
       // The middle button pans, with any tool, and touches nothing (no autoscroll: see preventDefault).
@@ -371,7 +375,7 @@ const PitchUI = (() => {
         notes.onchange = () => { lfoSet({ beats: Number(notes.value) }); settled(); };
       }
       row.replaceChildren(
-        make('strong', { textContent: `${lfo ? 'LFO' : next ? 'Line' : 'Held'} from ${round(p[0])} ms${next ? ` to ${round(next[0])} ms` : ''}` }),
+        make('strong', { textContent: `${lfo ? 'LFO' : next ? 'Line' : 'Held'} from ${+round(p[0]).toFixed(3)} ms${next ? ` to ${+round(next[0]).toFixed(3)} ms` : ''}` }),
         slide(next ? 'Start' : 'Value', p[1], least, most, fine, st, (v) => level(i, v)),
         ...(next ? [slide('End', next[1], least, most, fine, st, (v) => level(i + 1, v))] : []),
         ...(lfo ? [

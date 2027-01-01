@@ -182,6 +182,9 @@ const UnmixUI = (() => {
     if (!later) later = setTimeout(() => { later = null; audioChanged(); }, 60);
   }
   const setPart = (id, key, value) => { const s = current(); set({ ...s, parts: { ...s.parts, [id]: { ...s.parts[id], [key]: value } } }); paint(); };
+  const setParts = (id, key, event) => {
+    switched(U.PARTS, id, (p) => current().parts[p][key], event).forEach((on, i) => { if (!!current().parts[U.PARTS[i]][key] !== on) setPart(U.PARTS[i], key, on); });
+  };
   const setSens = (key, value) => { const s = current(); set({ ...s, sens: { ...s.sens, [key]: value } }); analyseSoon(); };
 
   // ------------------------------------------------------------------ the screen
@@ -258,8 +261,8 @@ const UnmixUI = (() => {
     const s = current().parts[id];
     return make('div', { className: 'unmixPart', style: `border-left-color:${U.COLOURS[id]}` },
       make('strong', { textContent: U.NAMES[id] }), make('span', { className: 'unmixShare' }),
-      button('S', () => { setPart(id, 'solo', !current().parts[id].solo); show(); }, 'Hear only this part', s.solo),
-      button('M', () => { setPart(id, 'mute', !current().parts[id].mute); show(); }, 'Mute', s.mute),
+      button('S', (event) => { setParts(id, 'solo', event); show(); }, 'Hear only this part; Shift+click for several', s.solo),
+      button('M', (event) => { setParts(id, 'mute', event); show(); }, 'Mute only this part; Shift+click for several', s.mute),
       slider('Level ', s.level, 2, (v) => setPart(id, 'level', v), '', `parts.${id}.level`),
       slider('Mid ', s.mid, 2, (v) => setPart(id, 'mid', v), 'The middle of the stereo picture', `parts.${id}.mid`),
       slider('Side ', s.side, 2, (v) => setPart(id, 'side', v), 'The sides (stereo only)', `parts.${id}.side`),

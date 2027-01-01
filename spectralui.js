@@ -136,6 +136,13 @@ function spectralControls(track) {
     make('label', { className: 'check' }, loop, 'Loop from the position'),
     row('blur', 'Blur', 0, 1, 0.01, percent), row('tilt', 'Brightness', -6, 6, 0.25, (v) => `${v} dB/oct`),
     row('attack', 'Attack', 0, 1, 0.005, ms), row('release', 'Release', 0.01, 3, 0.01, ms),
+    drawnEnvelope({
+      title: 'Envelope', key: `spectral:${track.id}`,
+      get: () => sound.env, set: (v) => { if (v) sound.env = v; else delete sound.env; },
+      derived: () => [[0, 0, 0], [Math.max(1, sound.attack * 1000), 1, 0], [Math.max(1, sound.attack * 1000) + 500, 1, 0]],
+      release: { ms: () => sound.release * 1000, set: (v) => { sound.release = Math.min(3, Math.max(0.01, v / 1000)); } },
+      moved: () => instrumentMoved(track, sound.root), done: () => settle(),
+    }),
     row('gainDb', 'Level', -36, 12, 0.5, (v) => `${v} dB`)];
 }
 

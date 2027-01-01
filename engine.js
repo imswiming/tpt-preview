@@ -563,13 +563,13 @@
     if (curvedWhole(fx)) return stepped(DSP, fx, fx.auto.filter((a) => a.points.length), input, sr, onsets);
     if (!curved(fx)) return FX[fx.type].apply(DSP, input, sr, settingsOf(fx), onsets);
     // Modulators can be quicker than curves: with them, blocks as short as the player's.
-    const stream = FX[fx.type].stream(DSP, sr), [l, r] = stereo(input), n = l.length, BLOCK = DSP.quick(fx.mods) ? DSP.HIT_BLOCK : fx.driven && fx.driven.length ? 128 : 256;
+    const stream = FX[fx.type].stream(DSP, sr), [l, r] = stereo(input), n = l.length, fine = DSP.quick([...(fx.mods || []), ...(fx.driven || [])]), BLOCK = fine ? DSP.HIT_BLOCK : fx.driven && fx.driven.length ? 128 : 256;
     const out = [new Float32Array(n), new Float32Array(n)];
     for (let i = 0; i < n; i += BLOCK) {
       const m = Math.min(BLOCK, n - i);
       // Settings are those of the block's middle. Moved by hits, those of its end: an effect eases
       // from the last block's to these across the block, so it is then where it should be, not behind.
-      const at = DSP.quick(fx.mods) ? i + m : i + m / 2;
+      const at = fine ? i + m : i + m / 2;
       const set = DSP.withCurves(fx.params, fx.auto, at);
       Object.assign(set, DSP.modValues([...(fx.mods || []), ...(fx.driven || [])], at, sr, set));
       const done = stream.process(set, l.subarray(i, i + m), r.subarray(i, i + m));

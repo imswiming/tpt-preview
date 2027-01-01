@@ -2702,7 +2702,7 @@
     const drawn = (points) => !!points && points.some((p) => p[3]);
     // The fastest LFO drawn on it, in Hz.
     const fastest = (points, bpm = 120) => (points || []).reduce((m, p) => (p[3] ? Math.max(m, hz(p[3], bpm)) : m), 0);
-    return { SHAPES, bend, wave, clean, brush, run, swing, line, at, drawn, fastest };
+    return { SHAPES, bend, wave, clean, brush, run, swing, stretch, line, at, drawn, fastest };
   })();
 
   // ------------------------------------------------------------- modulation curves
@@ -2883,10 +2883,12 @@
   // (An LFO at audio rate, or one whose rate is moved that far, needs the finer steps too.)
   const FAST_HZ = 40;
   const audioRate = (m) => (m.rateHz > FAST_HZ && !m.beats) || (m.mods || []).some((x) => x.key === 'rateHz' && x.hi > FAST_HZ);
+  // A source with an LFO that fast drawn on its curve.
+  const drawnFast = (src) => !!src && !!src.points && curves.fastest(src.points, src.bpm || 120) > FAST_HZ;
   const quick = (mods) => !!mods && mods.some((m) => (m.kind === 'hits' || m.kind === 'pitch' || m.kind === 'vel' || quick(m.mods)
-    || ((m.kind === undefined || m.kind === 'lfo') && audioRate(m))) && m.on !== false);
+    || ((m.kind === undefined || m.kind === 'lfo') && audioRate(m)) || (m.kind === 'link' && (m.parts || []).some((p) => drawnFast(p.src)))) && m.on !== false);
   // Whether a note's setting has something in it that must be worked out at every sample.
-  const fastLink = (l) => l.parts.some((p) => p.src.type === 'lfo' && audioRate(p.src));
+  const fastLink = (l) => l.parts.some((p) => (p.src.type === 'lfo' && audioRate(p.src)) || drawnFast(p.src));
   // ------------------------------------------------- modulators on modulators
   // A modulator (or a compiled source) may carry `mods` of its own: they move its settings at each
   // moment it is read. A moved rate is added up from the start of the song (every RATE_STEP samples),
@@ -3017,6 +3019,14 @@
   // The envelope `t` seconds after its trigger, its gate open for `gate` seconds, starting from `from`
   // (where the one before it had got to).
   function ahdsr(e, t, gate, from = 0) {
+    // An LFO drawn on a stretch swings on, through the release too.
+    const lfo = !!e.points && curves.drawn(e.points);
+    const swung = (u, when) => {
+      let i = e.points.length - 1;
+      while (i > 0 && e.points[i][0] > u) i--;
+      return curves.swing(e.points, i, when, e.bpm || 120, undefined, 1000);
+    };
+    const within = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
     const held = (u) => {
       if (e.points) { // a drawn envelope: [seconds, height, bend], the last height held
         const p = e.points;
@@ -3033,8 +3043,9 @@
       return u < e.d ? 1 - (1 - e.s) * bendAt(u / e.d, e.cd) : e.s;
     };
     if (t < 0) return 0;
-    if (t < gate) return held(t);
-    return t - gate < e.r ? held(gate) * (1 - bendAt((t - gate) / e.r, e.cr)) : 0;
+    if (t < gate) return lfo ? within(held(t) + swung(t, t)) : held(t);
+    if (!(t - gate < e.r)) return 0;
+    return (lfo ? within(held(gate) + swung(gate, t)) : held(gate)) * (1 - bendAt((t - gate) / e.r, e.cr));
   }
 
   // The number of the last trigger at or before sample `at`, or -1.
@@ -3048,6 +3059,10 @@
   function lfoHeight(m, p, cycle) {
     const list = m.points;
     if (!list || !list.length) return lfoShape(m, p, cycle);
+    if (curves.drawn(list)) { // an LFO drawn within the cycle: timed by how long the cycle lasts
+      const beats = m.beats < 0 ? m.beatsCustom || 1 : m.beats, per = beats ? (beats * 60000) / (m.bpm || 120) : 1000 / Math.max(0.001, m.rateHz ?? 1);
+      return Math.max(0, Math.min(1, curves.at(list, p, m.bpm || 120, 1, per, 1)));
+    }
     let i = 0;
     while (i < list.length && list[i][0] <= p) i++;
     // Round the end of the cycle to its start.

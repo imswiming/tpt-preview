@@ -189,8 +189,14 @@ const PadUI = (() => {
         amount.onchange = () => { turn(); amount.value = env.amount; remake(); hear(true); };
         box.append(make('div', { className: 'row' }, ...tabs, ...(info.amount ? [make('label', {}, 'Top of the curve, semitones ', amount)] : []),
           make('button', { textContent: 'Remove envelope', onclick: () => { layer.envs.splice(layer.envs.indexOf(env), 1); keep(layers); } })),
-        ...curve(env, () => Math.max(env.points[env.points.length - 1][0] * 1.15, span, 1), () => { keep(layers); hear(true); }, live),
-        make('small', { textContent: 'Click to add a node. Drag a node to move it, or drag a line up and down to curve it. Double-click or right-click removes a node. Wheel zooms; drag empty space to pan.' }));
+        PitchUI.editor({
+          target: PitchUI.LEVEL, title: info.name.toUpperCase(), compact: true, bpm: () => bpmNow(), key: `pad:${track.id}:${i}:${n}:${env.target}`, longest: 60000,
+          get: () => env.points.map(([ms, v, c, l]) => (l ? [ms, v, c || 0, l] : [ms, v, c || 0])),
+          set: (next) => { env.points = next; live(); },
+          done: () => { keep(layers); hear(true); },
+          reset: () => { env.points = PadMix.newEnvelope(env.target, (layer.data.length * 1000) / layer.sr).points; keep(layers); hear(true); },
+        }),
+        make('small', { textContent: env.loop ? 'Repeating: the whole curve is one cycle.' : 'The curve runs from the start of the layer.' }));
         const mode = make('select', { title: 'Play the curve once, or over and over as an LFO' }, new Option('Once', ''), new Option('Repeat, in Hz', 'hz'), new Option('Repeat, in time (BPM)', 'beats'));
         mode.value = env.loop?.mode || '';
         mode.onchange = () => { if (mode.value) env.loop = { mode: mode.value, hz: env.loop?.hz || 8, beats: env.loop?.beats || 0.25 }; else delete env.loop; keep(layers); };
@@ -213,83 +219,6 @@ const PadUI = (() => {
       body.append(box);
     });
     return section;
-  }
-
-  // The envelope's points, drawn, bent and dragged. Returns the graph and its zoom buttons.
-  // `moving` is told of each step of a drag that changes the curve, `done` of the change that is left.
-  function curve(env, whole, done, moving) {
-    const canvas = make('canvas', { className: 'env' });
-    const view = () => CurveView.of(env, whole());
-    const size = () => canvas.getBoundingClientRect();
-    const msAt = (e) => { const r = size(), v = view(); return v.from + ((e.clientX - r.left) / r.width) * v.span; };
-    const heightAt = (e) => { const r = size(); return Math.max(0, Math.min(1, 1 - (e.clientY - r.top - 4) / (r.height - 18))); };
-    const draw = () => {
-      if (!canvas.clientWidth) return;
-      const w = (canvas.width = canvas.clientWidth), h = (canvas.height = canvas.clientHeight || 90), g = canvas.getContext('2d'), v = view();
-      const x = (ms) => ((ms - v.from) / v.span) * w, y = (u) => 4 + (1 - u) * (h - 18);
-      const { step, text } = CurveView.ticks(v.span);
-      g.font = '10px system-ui';
-      for (let ms = Math.ceil(v.from / step) * step; ms < v.from + v.span; ms += step) {
-        g.fillStyle = '#2a303a';
-        g.fillRect(Math.round(x(ms)), 0, 1, h);
-        g.fillStyle = '#98a0ab';
-        g.fillText(text(ms), x(ms) + 3, h - 3);
-      }
-      g.strokeStyle = '#ff9d2e';
-      g.beginPath();
-      for (let px = 0; px <= w; px++) { const u = y(PadMix.value(env, v.from + (px / w) * v.span, bpmNow())); if (px) g.lineTo(px, u); else g.moveTo(px, u); }
-      g.stroke();
-      g.fillStyle = '#fff';
-      if (!env.loop) for (const [ms, u] of env.points) g.fillRect(x(ms) - 3, y(u) - 3, 6, 6);
-      else { g.fillStyle = '#98a0ab'; g.fillText('Repeating: set it to Once to edit the nodes', 6, 12); }
-    };
-    requestAnimationFrame(draw);
-    const near = (e) => {
-      const r = size(), v = view();
-      return env.points.findIndex(([ms, u]) => Math.hypot(r.left + ((ms - v.from) / v.span) * r.width - e.clientX, r.top + 4 + (1 - u) * (r.height - 18) - e.clientY) < (e.pointerType === 'touch' ? 20 : 9));
-    };
-    const remove = (k) => { if (env.points.length > 2) { env.points.splice(k, 1); done(); } };
-    canvas.oncontextmenu = (e) => e.preventDefault();
-    canvas.onpointerdown = (down) => {
-      down.preventDefault();
-      const fixed = !!env.loop, k = fixed ? -1 : near(down);
-      if (down.button === 2) { if (k >= 0) remove(k); return; }
-      if (down.detail >= 2 && k >= 0) { remove(k); return; }
-      const ms0 = msAt(down), r = size();
-      // The line under the pointer, to be bent: the segment from node `seg`.
-      const onLine = !fixed && k < 0 && Math.abs(r.top + 4 + (1 - PadMix.at(env.points, ms0)) * (r.height - 18) - down.clientY) < 10;
-      const seg = onLine ? env.points.findIndex((p, n) => n + 1 < env.points.length && ms0 >= p[0] && ms0 <= env.points[n + 1][0]) : -1;
-      const from = seg >= 0 ? env.points[seg][2] || 0 : 0;
-      let moved = false, panned = down.clientX;
-      canvas.setPointerCapture(down.pointerId);
-      canvas.onpointermove = (e) => {
-        if (!moved && Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 4) return;
-        moved = true;
-        if (k >= 0) {
-          const low = k ? env.points[k - 1][0] : 0, high = k + 1 < env.points.length ? env.points[k + 1][0] : 60000;
-          env.points[k] = [k ? Math.round(Math.max(low, Math.min(high, msAt(e))) * 10) / 10 : 0, heightAt(e), env.points[k][2] || 0];
-        } else if (seg >= 0) {
-          const falls = env.points[seg + 1][1] < env.points[seg][1];
-          env.points[seg][2] = Math.max(-1, Math.min(1, from + ((e.clientY - down.clientY) / 60) * (falls ? -1 : 1)));
-        } else {
-          CurveView.pan(env, whole(), ((panned - e.clientX) / Math.max(1, size().width)) * view().span);
-          panned = e.clientX;
-        }
-        draw();
-        if (k >= 0 || seg >= 0) moving();
-      };
-      canvas.onpointerup = canvas.onpointercancel = (e) => {
-        canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
-        if (moved) { if (k >= 0 || seg >= 0) done(); return; }
-        if (k >= 0 || fixed || e.type !== 'pointerup') return;
-        const ms = Math.round(msAt(e) * 10) / 10, at = env.points.findIndex((p) => p[0] > ms);
-        const node = [ms, seg >= 0 ? PadMix.at(env.points, ms) : heightAt(e), 0];
-        if (at < 0) env.points.push(node); else env.points.splice(Math.max(1, at), 0, node);
-        done();
-      };
-    };
-    CurveView.wheel(canvas, env, whole, msAt, draw);
-    return [canvas, CurveView.buttons(env, whole, draw)];
   }
 
   return { device };

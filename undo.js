@@ -2,8 +2,8 @@
 // It covers what you edit: the notes on every MIDI track, instrument and sample settings, every
 // effect and its settings (also the ones under a drum or note), the master chain and equalizer,
 // macros, track volume, mute, solo, names and order, and tracks being added or removed. It does not
-// cover the view, the playback bar, or recordings themselves being changed by a process (quantize,
-// warp); those can be undone by removing the track again or reloading it.
+// cover the view or the playback bar. Audio tracks' clips (cut, moved, deleted, warped) are covered:
+// the list of pieces is kept, and the audio made from it again.
 //
 // How: a copy of all of that is taken whenever things have been still for a moment after a change
 // (so dragging a note is one step), and kept on a list. The recordings are not copied, only pointed at.
@@ -35,19 +35,24 @@
     return {
       tracks: state.tracks.slice(), reference: state.reference, selected: state.selected,
       data,
+      clips: new Map(state.tracks.filter((t) => !t.midi).map((t) => [t, clipsNow(t)])),
       other: plain({ masterFx: state.masterTrack.fx, masterMods: state.masterTrack.modulators || [], masterLinks: state.masterTrack.modLinks || [], masterEq, macros: state.macros || [], regions: state.regions, ignored: state.ignored || [], bpm: $('bpm').value, offset: $('beatOffset').value }),
       get dataObject() { return Object.fromEntries([...data].map(([t, d]) => [t.id, d])); },
     };
   };
-  const sigOf = (snap) => signature({ data: { t: snap.dataObject, o: snap.other }, tracks: snap.tracks });
+  const sigOf = (snap) => signature({ data: { t: snap.dataObject, o: snap.other }, tracks: snap.tracks }) + textOf([...snap.clips.values()]);
+  // A track's clips (one never cut is its whole recording as one).
+  const clipsNow = (t) => (t.clips || [{ src: t.audio, from: 0, len: t.audio[0].length, at: 0, name: t.name }]).map((c) => ({ ...c }));
 
   // Called every moment; a change that has stopped moving is kept as a step.
-  function poll() {
+  // (`now`: the change is complete, so it needn't be waited on to stop moving.)
+  function poll(at) {
     if (applying || !state.tracks.length || typeof ProjectPlain === 'undefined') return;
     const now = take(), sig = sigOf(now);
     if (!current) { current = now; currentSig = sig; lastSeen = sig; return; }
-    if (sig !== lastSeen) { lastSeen = sig; return; } // still moving
+    if (sig !== lastSeen && at !== true) { lastSeen = sig; return; } // still moving
     if (sig === currentSig) return;
+    lastSeen = sig;
     undos.push(current);
     if (undos.length > LIMIT) undos.shift();
     redos.length = 0;
@@ -61,6 +66,14 @@
     try {
       const plain = window.ProjectPlain, was = new Map(state.tracks.map((t) => [t, JSON.stringify(plain(t), (k, v) => (ArrayBuffer.isView(v) ? `~${serialOf(v)}` : v))]));
       state.tracks = snap.tracks.slice();
+      let recut = false;
+      for (const [t, clips] of snap.clips) {
+        if (textOf(clipsNow(t)) === textOf(clips)) continue;
+        t.clips = clips.map((c) => ({ ...c }));
+        rebuild(t);
+        recut = true;
+      }
+      if (recut) { clipUi.picked.clear(); clipUi.range = null; state.gridAuto = false; }
       for (const t of state.tracks) {
         const copy = plain(snap.data.get(t));
         for (const key of Object.keys(t)) if (!(key in copy) && !['audio', 'processed', 'info', 'hitsFor', 'hits', 'built', 'clips', 'job', 'waiting', 'levels', 'driven'].includes(key)) delete t[key];
@@ -88,7 +101,7 @@
       }
       if (typeof macroDraw === 'function') macroDraw();
       lanes();
-      if (state.tracks.length) { setView(state.view.start, state.view.length); changed(false); }
+      if (state.tracks.length) { setView(state.view.start, state.view.length); changed(recut); }
       if (state.selected) select(state.selected); else showSelected();
       showChain();
       if (typeof showRoll === 'function') showRoll();
@@ -103,7 +116,7 @@
   }
 
   function undo() {
-    poll(); // a change just made is a step too
+    poll(true); // a change just made is a step too
     if (!undos.length) { status('Nothing to undo.'); return; }
     redos.push(current);
     restore(undos.pop());
@@ -134,6 +147,6 @@
   const make = (id, text, title, run) => Object.assign(document.createElement('button'), { id, textContent: text, title, disabled: true, onclick: run });
   const anchor = document.getElementById('macroOpen') || document.getElementById('status');
   anchor.before(make('undoBtn', 'Undo', 'Undo the last change (Ctrl+Z)', undo), make('redoBtn', 'Redo', 'Redo (Ctrl+Shift+Z)', redo));
-  setInterval(poll, POLL);
-  window.Undo = { undo, redo, poll };
+  setInterval(() => { if (!clipUi.drag) poll(); }, POLL);
+  window.Undo = { undo, redo, poll, step: () => poll(true) };
 })();

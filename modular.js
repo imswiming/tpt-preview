@@ -484,6 +484,17 @@
     }
     return points[last][1];
   }
+  // A curve drawn on a module (`points` in its settings): made sound and put in order once, and kept
+  // until the settings hold another list.
+  function drawnOf(x, s) {
+    const p = x.p.points;
+    if (p !== s.src) {
+      s.src = p;
+      const ok = Array.isArray(p) && p.length > 1 && p.every(Array.isArray);
+      s.pts = ok ? (root.DSP || require('./dsp.js')).curves.clean(p).slice().sort((a, b) => a[0] - b[0]) : null;
+    }
+    return s.pts;
+  }
   // How long one pass of a Shape module lasts, in ms.
   const shapeMs = (p, bpm) => (p.timing === 1 ? (60000 / Math.max(1, bpm)) * BEATS[p.beats][1] : p.time);
   function shapeModule(x, s) {
@@ -495,7 +506,9 @@
       // Something plugged into "at" reads the shape there instead: a phasor makes it a wave.
       let u;
       if (x.wired(2)) u = i(2) === 1 ? 1 : frac(i(2)); else u = s.pos;
-      const v = shapeAt(points, u);
+      // (An LFO drawn on it is timed by how long the pass lasts.)
+      const own = drawnOf(x, s);
+      const v = own && dsp().curves.drawn(own) ? clamp(dsp().curves.at(own, u, x.bpm || 120, 1, shapeMs(p, x.bpm)), 0, 1) : shapeAt(points, u);
       out[0] = v;
       out[1] = v * 2 - 1;
       out[2] = s.pulse > 0 ? 1 : 0;
@@ -512,6 +525,137 @@
 
   // Each module: inputs [key, label, what it takes when nothing is plugged in], outputs (names), params,
   // and make(), which returns the function worked once a sample: (in, out) with in(i) reading input i.
+  // ------------------------------------------------------------------ grains
+  const GRAIN_BUILT = ['Harmonic sweep', 'Vowel pad', 'Glass bells', 'Breath and string']; // (cloud.js's)
+  const GRAIN_SOURCES = ['Loaded sample', ...GRAIN_BUILT, 'Input (live)'];
+  const GRAIN_LIVE = GRAIN_SOURCES.length - 1, GRAINS_MOST = 96;
+  const GRAIN_SHAPES = ['Smooth', 'Triangle', 'Struck', 'Swell', 'Flat'];
+  const grainWindow = (shape, u) => {
+    if (u <= 0 || u >= 1) return 0;
+    if (shape === 1) return 1 - Math.abs(2 * u - 1);
+    if (shape === 2 || shape === 3) { const t = shape === 2 ? u : 1 - u; return t < 0.03 ? t / 0.03 : ((1 - t) / 0.97) ** 3; }
+    if (shape === 4) { const edge = Math.min(u, 1 - u) / 0.1; return edge >= 1 ? 1 : 0.5 - 0.5 * Math.cos(Math.PI * edge); }
+    return 0.5 - 0.5 * Math.cos(TAU * u);
+  };
+  // A recording with its top taken off, for grains that play it fast (2, 4 or 8 times), so that what
+  // would fold back down is not there: a windowed-sinc low-pass, made when first asked for.
+  const grainCopies = new WeakMap();
+  function grainCopy(data, level) {
+    if (!level) return data;
+    let made = grainCopies.get(data);
+    if (!made) grainCopies.set(data, (made = []));
+    if (made[level]) return made[level];
+    const cut = 0.45 / 2 ** level, half = 8 << level, taps = new Float64Array(half * 2 + 1);
+    let sum = 0;
+    for (let n = -half; n <= half; n++) {
+      const t = n + half, w = 0.42 - 0.5 * Math.cos((TAU * t) / (2 * half)) + 0.08 * Math.cos((2 * TAU * t) / (2 * half));
+      sum += taps[t] = (n ? Math.sin(TAU * cut * n) / (Math.PI * n) : 2 * cut) * w;
+    }
+    const out = new Float32Array(data.length);
+    for (let i = 0; i < data.length; i++) {
+      let v = 0;
+      for (let t = Math.max(0, half - i), end = Math.min(taps.length, data.length - i + half); t < end; t++) v += data[i + t - half] * taps[t];
+      out[i] = v / sum;
+    }
+    return (made[level] = out);
+  }
+  // Four points round `at` (a Hermite curve); `data` goes round from its end to its start.
+  function grainRead(data, at) {
+    const size = data.length, i = Math.floor(at), f = at - i;
+    const n = ((i % size) + size) % size;
+    const a = data[n ? n - 1 : size - 1], b = data[n], c = data[(n + 1) % size], d = data[(n + 2) % size];
+    return ((((3 * (b - c) + d - a) * f + (2 * a - 5 * b + 4 * c - d)) * f + (c - a)) * f) * 0.5 + b;
+  }
+  // The built-in sounds, each three seconds at middle C. (Made here, not taken from cloud.js, as
+  // this file runs by itself on the audio thread and in the workers.)
+  const grainMade = [];
+  const GRAIN_MAKE = [
+    // A sweep: a bump of loud harmonics climbing from the 1st to the 8th.
+    (t) => { let v = 0; for (let h = 1; h <= 10; h++) v += ((0.25 + Math.exp(-((h - 1 - (7 * t) / 3) ** 2) / 3)) / h) * Math.sin(TAU * C4 * h * t); return v; },
+    // A voice whose vowel keeps changing.
+    (t) => { let v = 0; const a = 500 + 300 * Math.sin(t * 1.7), b = 1500 + 700 * Math.sin(t * 1.1 + 1); for (let h = 1; h <= 24; h++) { const f = C4 * h; v += (Math.exp(-(((f - a) / 140) ** 2)) + 0.6 * Math.exp(-(((f - b) / 220) ** 2)) + 0.25 / h) / (1 + h * 0.08) * Math.sin(TAU * f * t + h * h); } return v; },
+    // Six bells, one each half second.
+    (t) => { let v = 0; for (let n = 0; n < 6; n++) { const since = t - n * 0.5; if (since < 0) continue; const f = C4 * [1, 1.5, 2, 1.25, 3, 2.5][n]; v += Math.exp(-since * 2.2) * Math.min(1, since * 400) * (Math.sin(TAU * f * since) + 0.5 * Math.sin(TAU * f * 2.76 * since) + 0.25 * Math.sin(TAU * f * 5.4 * since)); } return v; },
+    // A bowed string with some breath in it.
+    (t, i) => { let v = 0; for (let h = 1; h <= 14; h++) v += (Math.sin(TAU * C4 * h * t * (1 + 0.001 * Math.sin(TAU * 0.7 * t))) / h) * (1 + 0.4 * Math.sin(t * h)); return v + hash(i, 7) * 0.15 * (1 + Math.sin(t * 2.3)); },
+  ];
+  function grainBuilt(n) {
+    if (!grainMade[n]) {
+      const sr = 48000, data = Float32Array.from({ length: 3 * sr }, (_, i) => GRAIN_MAKE[n](i / sr, i) * Math.min(1, i / 500, (3 * sr - i) / 2000));
+      let most = 1e-9;
+      for (const v of data) most = Math.max(most, Math.abs(v));
+      for (let i = 0; i < data.length; i++) data[i] *= 0.9 / most;
+      grainMade[n] = { data, sr };
+    }
+    return grainMade[n];
+  }
+  const grainSound = (x, source) => (source > 0 ? grainBuilt(source - 1) : x.sample());
+  function grainModule(x, s) {
+    s.grains = s.grains || [];
+    s.count = s.count || 0;
+    s.wait = s.wait === undefined ? 0 : s.wait;
+    s.scan = s.scan || 0;
+    s.written = s.written || 0;
+    s.head = s.head || 0;
+    const rand = (which) => hash(s.count, which); // -1 to 1, the same every time the note is rendered
+    const start = (p, i, live, frozen) => {
+      const sound = live ? { data: s.ring, sr: x.sr } : grainSound(x, p.source), { data, sr } = sound;
+      if (!data || data.length < 8 || (live && s.written < 8)) return;
+      const semi = p.semi + i(0) * p.depth + (p.track ? x.pitch() - 60 : 0) + rand(3) * p.scatter;
+      const back = p.direction === 1 || (p.direction === 2 && rand(4) < 0);
+      const speed = Math.max(-16, Math.min(16, (sr / x.sr) * 2 ** (semi / 12) * x.fm)) * (back ? -1 : 1);
+      const fast = Math.abs(speed);
+      let long = Math.max(16, Math.round((clamp(p.length, 5, 1000) / 1000) * x.sr));
+      const spot = p.position + i(1) * p.amount + s.scan + rand(1) * p.spray * 0.5;
+      let at;
+      if (live) {
+        const size = data.length, kept = Math.min(s.written, size);
+        long = Math.min(long, Math.max(16, Math.floor((kept - 8) / (fast + 1))));
+        // How far behind the writing a grain starts, so that it neither catches it up nor is caught.
+        const least = speed > 0 ? Math.max(4, long * (frozen ? fast : Math.max(0, fast - 1)) + 4) : 4;
+        const most = Math.max(least, kept - 4 - (speed > 0 ? (frozen ? 0 : long * Math.max(0, 1 - fast)) : long * (fast + (frozen ? 0 : 1))));
+        const where = spot - Math.floor(spot);
+        at = s.head - (least + (1 - (spot === 1 ? 1 : where)) * (most - least));
+      } else at = (spot === 1 ? 1 : spot - Math.floor(spot)) * (data.length - 1);
+      // (Played fast, a recording is read from a copy without its top.)
+      const level = live || fast <= 1.2 ? 0 : fast <= 2.4 ? 1 : fast <= 4.8 ? 2 : 3;
+      const many = Math.max(1, clamp(p.density, 0.5, 200) * (long / x.sr) * 0.5), pan = clamp(rand(5) * p.width, -1, 1);
+      if (s.grains.length >= GRAINS_MOST) return;
+      s.grains.push({ data: grainCopy(data, level), at, speed, n: 0, long, shape: p.shape, live,
+        l: Math.cos((pan + 1) * Math.PI / 4) * Math.SQRT2 / Math.sqrt(many), r: Math.sin((pan + 1) * Math.PI / 4) * Math.SQRT2 / Math.sqrt(many) });
+    };
+    return (i, out) => {
+      const p = x.p, live = p.source === GRAIN_LIVE, frozen = p.freeze === 1 || i(4) > 0.5;
+      if (live) {
+        const size = Math.max(64, Math.round(clamp(p.buffer, 0.2, 10) * x.sr));
+        if (!s.ring || s.ring.length !== size) { s.ring = new Float32Array(size); s.head = 0; s.written = 0; s.grains = s.grains.filter((g) => !g.live); }
+        if (!frozen) { s.ring[s.head] = i(3); s.head = (s.head + 1) % size; s.written++; }
+      } else if (!frozen && p.scan) s.scan = (s.scan + p.scan / Math.max(1, (grainSound(x, p.source).data.length / grainSound(x, p.source).sr) * x.sr)) % 1;
+      if (s.wait <= 0) {
+        s.count++;
+        start(p, i, live, frozen);
+        const rate = clamp(p.density * (x.wired(2) ? 2 ** (i(2) * p.dens) : 1), 0.25, 400);
+        s.wait += (x.sr / rate) * Math.max(0.05, 1 + rand(2) * p.jitter);
+      }
+      s.wait -= 1;
+      let left = 0, right = 0, kept = 0;
+      for (let n = 0; n < s.grains.length; n++) {
+        const g = s.grains[n];
+        let v = grainRead(g.data, g.at) * grainWindow(g.shape, g.n / g.long);
+        // (A grain reading what is still coming in fades out rather than run into the writing.)
+        if (g.live) { const size = g.data.length, behind = (((s.head - g.at) % size) + size) % size; v *= Math.min(1, Math.min(behind, size - behind) / 32); }
+        left += v * g.l;
+        right += v * g.r;
+        g.at += g.speed;
+        if (++g.n < g.long) s.grains[kept++] = g;
+      }
+      s.grains.length = kept;
+      out[0] = left * p.level;
+      out[1] = right * p.level;
+      p.playhead = p.position;
+    };
+  }
+
   // A module that steps on a clock or trigger keeps its own when nothing is cabled there, so it is
   // heard as soon as its output is: `per` steps a beat, in time with the song.
   function ownClock(x, s, i, input, per = 2) {
@@ -721,6 +865,18 @@
           s.at = next >= 0 ? next : p.loop ? Math.max(0, data.length - 1 + next) : 0;
         };
       } },
+    // ------------------------------------------------------------ grains
+    // Short overlapping pieces of a recording: the patch's loaded sample, a built-in sound, or what
+    // is cabled into "in", kept for a few seconds (Freeze holds what has been taken). Everything a
+    // grain is (where it starts, how fast, how long, where in the stereo) is settled as it starts.
+    grains: { name: 'Grains', group: 'Oscillators', inputs: [['pitch', 'pitch'], ['position', 'position'], ['density', 'density'], ['in', 'in'], ['freeze', 'freeze']], outputs: ['left', 'right'],
+      params: [list('source', 'Source', GRAIN_SOURCES, 1), list('shape', 'Envelope', GRAIN_SHAPES), list('direction', 'Direction', ['Forward', 'Backward', 'Random']), list('freeze', 'Freeze', ['No', 'Yes']),
+        k('position', 'Position', 0, 1, 0.3), k('spray', 'Spray', 0, 1, 0.05), k('scan', 'Scan', -2, 2, 0, show('×', 2)),
+        k('density', 'Density', 0.5, 200, 25, (v) => `${v.toFixed(v < 10 ? 1 : 0)} /s`, true), k('jitter', 'Jitter', 0, 1, 0.3), k('length', 'Length', 5, 1000, 120, ms, true),
+        k('semi', 'Semitones', -48, 48, 0, show(' st', 2)), k('scatter', 'Pitch spray', 0, 12, 0, show(' st', 2)), k('width', 'Width', 0, 1, 0.6), k('buffer', 'Live buffer', 0.2, 10, 2, show(' s', 1), true),
+        k('level', 'Level', 0, 2, 1), k('depth', 'Pitch in ×', -48, 48, 12, show(' st')), amount('Position in ×', 0.5), k('dens', 'Density in × oct', -6, 6, 2),
+        list('track', 'Follows keys', ['No', 'Yes'], 1)],
+      make: grainModule },
     shape: { name: 'Shape', group: 'LFO and time', inputs: [['trig', 'restart'], ['rate', 'rate'], ['at', 'at']], outputs: ['out', '± out', 'end'],
       params: [list('mode', 'Play', ['Once', 'Loop']), list('timing', 'Length in', ['Time', 'BPM']), k('time', 'Time', 1, 20000, 500, ms, true), list('beats', 'Note value', BEATS.map((b) => b[0]), 7),
         list('snap', 'Snap', SNAPS.map((n) => n[0]), 4), amount('Rate in × oct', 0, 6)],
@@ -730,10 +886,21 @@
       make(x, s) {
         s.p = s.p || 0; s.up = s.up === undefined ? true : s.up; s.idle = s.idle || false;
         return (i, out) => {
-          const p = x.p, t = i(0);
+          const p = x.p, t = i(0), own = drawnOf(x, s);
           if (t > 0.5 && !(s.was > 0.5)) { s.up = true; s.idle = false; s.p = 0; }
           s.was = t;
           let end = 0;
+          if (own) { // a drawn curve over the rise and fall together: [0..1 across, level, bend, lfo]
+            const long = p.rise + p.fall;
+            const v = clamp(dsp().curves.at(own, s.idle ? 1 : s.p, x.bpm || 120, 1, long), 0, 1);
+            if (!s.idle) {
+              s.p += (((x.wired(1) ? 2 ** (i(1) * p.amount) : 1) * 1000) / (long * x.sr)) * x.fm;
+              if (s.p >= 1) { end = 1; if (p.loop) s.p -= Math.floor(s.p); else { s.p = 1; s.idle = true; } } else if (s.p < 0) s.p = p.loop ? s.p - Math.floor(s.p) : 0;
+            }
+            out[0] = v;
+            out[1] = end;
+            return;
+          }
           if (!s.idle) {
             const step = ((x.wired(1) ? 2 ** (i(1) * p.amount) : 1) * 1000) / ((s.up ? p.rise : p.fall) * x.sr);
             s.p += (s.up ? step : -step) * x.fm;
@@ -905,7 +1072,9 @@
           if (reset > 0.5 && !(s.was > 0.5)) { s.p = 0; s.t = 0; s.off = 0; s.reset = true; }
           s.was = reset;
           const p = s.p, shape = x.p.shape;
-          out[0] = shape === 0 ? Math.sin(TAU * p) : shape === 1 ? 1 - 4 * Math.abs(frac(p + 0.25) - 0.5) : shape === 2 ? 2 * p - 1
+          const own = drawnOf(x, s);
+          out[0] = own ? clamp(dsp().curves.at(own, p, x.bpm || 120, 1, 1000 / Math.max(0.001, x.p.rate), 1), -1, 1)
+            : shape === 0 ? Math.sin(TAU * p) : shape === 1 ? 1 - 4 * Math.abs(frac(p + 0.25) - 0.5) : shape === 2 ? 2 * p - 1
             : shape === 3 ? 1 - 2 * p : shape === 4 ? (p < 0.5 ? 1 : -1) : shape === 5 ? hash(x.seed + 3, s.n)
               : hash(x.seed + 3, s.n) * (1 - p) + hash(x.seed + 3, s.n + 1) * p;
           out[0] *= faded();
@@ -972,8 +1141,33 @@
       make(x, s) {
         s.v = s.v || 0;
         const step = (t) => 1 - Math.exp(-1 / ((t / 1000) * x.sr * 0.3));
+        // A drawn curve in place of attack, decay and sustain: [ms, level, bend, lfo]. Letting go fades
+        // from where it was, over the release, with any LFO there swinging on.
+        const drawn = (open, p, points) => {
+          const C = dsp().curves, bpm = x.bpm || 120;
+          if (open && !s.open) { s.t = 0; s.from = s.v; s.fall = 1; }
+          s.open = open;
+          if (s.t === undefined) return 0;
+          const now = (s.t++ * 1000) / x.sr;
+          if (open) {
+            let v = C.at(points, now, bpm);
+            // (Struck again while still sounding, it moves onto the curve from where it was.)
+            if (now < points[1][0] && s.from > points[0][1]) v += (s.from - points[0][1]) * (1 - now / points[1][0]);
+            s.gate = now;
+            s.held = s.v = clamp(v, 0, 1);
+            return s.v;
+          }
+          s.fall -= s.fall * step(p.r);
+          const n = C.stretch(points, s.gate || 0), lfo = points[n][3] ? C.swing(points, n, now, bpm) - C.swing(points, n, s.gate || 0, bpm) : 0;
+          return (s.v = clamp((s.held || 0) + lfo, 0, 1) * s.fall);
+        };
         return (i, out) => {
-          const open = i(0) > 0.5, p = x.p;
+          const open = i(0) > 0.5, p = x.p, own = drawnOf(x, s);
+          if (own) {
+            out[0] = drawn(open, p, own);
+            out[1] = i(1) * out[0];
+            return;
+          }
           if (open && !s.open) s.rising = true;
           s.open = open;
           if (!open) s.v -= s.v * step(p.r);
@@ -987,7 +1181,20 @@
       make(x, s) {
         s.v = s.v || 0;
         return (i, out) => {
-          const t = i(0), p = x.p;
+          const t = i(0), p = x.p, own = drawnOf(x, s);
+          if (own) { // a drawn curve in place of attack and decay, played once (or round and round)
+            if (t > 0.5 && !(s.was > 0.5)) s.t = 0;
+            s.was = t;
+            if (s.t === undefined) s.v = 0;
+            else {
+              let now = (s.t++ * 1000) / x.sr;
+              if (p.loop && now >= own[own.length - 1][0]) { s.t = 1; now = 0; }
+              s.v = clamp(dsp().curves.at(own, now, x.bpm || 120), 0, 1);
+            }
+            out[0] = s.v;
+            out[1] = i(1) * s.v;
+            return;
+          }
           if (t > 0.5 && !(s.was > 0.5)) s.rising = true;
           s.was = t;
           if (s.rising) { s.v += 1 / ((p.a / 1000) * x.sr); if (s.v >= 1) { s.v = 1; s.rising = false; } } else {
@@ -1677,6 +1884,8 @@
   // How long (seconds) the patch's loops go on ringing because of their delays.
   function ringing(patch) {
     let t = 0;
+    // Grains of what came in go on as long as it is kept.
+    for (const m of (patch?.modules || []).filter((x) => x.type === 'grains')) { const p = { ...defaults('grains'), ...m.params }; if (p.source === GRAIN_LIVE) t = Math.max(t, p.buffer + p.length / 1000); }
     for (const m of (patch?.modules || []).filter((x) => x.type === 'loop')) {
       const p = { ...defaults('loop'), ...m.params }, times = timesOf(m);
       t += ((times || Math.min(40, Math.ceil(60 / -Math.min(-1.5, p.level)))) * p.delay) / 1000;
@@ -2003,10 +2212,11 @@
       cables.push({ from: ['~ph', 0], to: ['~sweep', 0] }, { from: ['~sweep', 0], to: [id, 0] });
       sr = C4 * n;
     } else if (m.type === 'adsr') {
-      const held = p.a + p.d + Math.max(100, (p.a + p.d + p.r) * 0.25), all = held + p.r;
+      const body = p.points && p.points.length > 1 ? p.points[p.points.length - 1][0] : p.a + p.d;
+      const held = body + Math.max(100, (body + p.r) * 0.25), all = held + p.r;
       sr = (n / all) * 1000;
       off = Math.round((held / all) * n);
-    } else if (m.type === 'ad') sr = (n / ((p.a + p.d) * 1.4)) * 1000;
+    } else if (m.type === 'ad') sr = (n / ((p.points && p.points.length > 1 ? p.points[p.points.length - 1][0] : p.a + p.d) * 1.4)) * 1000;
     else return null;
     let k = 0;
     const env = { sr, over: 1, bpm: 120, seed: 1, pitch: () => 60, gate: () => (k < off ? 1 : 0), velocity: () => 1, left: () => 0, right: () => 0, macro: () => 0, time: () => 0 };
@@ -2123,7 +2333,8 @@
       if (level && of(m).mode === 0) t = Math.max(t, shapeMs(of(m), bpm) / 1000);
     }
     for (const type of ['fx_delayfx', 'fx_reverb', 'fx_resonator', 'fx_body']) if (uses(patch, type).length) t = Math.max(t, 4);
-    for (const m of uses(patch, 'ad')) t = Math.max(t, ((of(m).a + of(m).d * 1.8) / 1000));
+    const drawnMs = (points) => (Array.isArray(points) && points.length > 1 ? points[points.length - 1][0] || 0 : 0);
+    for (const m of uses(patch, 'ad')) t = Math.max(t, (drawnMs(of(m).points) || of(m).a + of(m).d * 1.8) / 1000);
     for (const m of [...uses(patch, 'delay'), ...uses(patch, 'comb')]) {
       const p = of(m), round = m.type === 'comb' ? 0.01 : p.time / 1000;
       t = Math.max(t, Math.min(5, round * Math.ceil(Math.log(0.002) / Math.log(Math.min(0.98, Math.max(0.05, Math.abs(p.fb)))))));
@@ -2295,7 +2506,7 @@
   // Written as [type, column, row, params] and [from, output, to, input] by place in the list.
   // (Modules in a column are stacked in row order, by about how tall each is drawn.)
   // (Those with a picture of what they make are that much taller.)
-  const DRAWN = { shape: 190, fx_graph: 180, resbank: 180, ...Object.fromEntries(['osc', 'swarm', 'union', 'reader', 'bend', 'shaper', 'lfo', 'adsr', 'ad'].map((t) => [t, 54])), wavetable: 150, multi: 84, sampler: 80, seq: 130, pitchseq: 130, triggers: 80 }, WIDTH = { wavetable: 320, shape: 340, fx_graph: 340, resbank: 340, seq: 340, pitchseq: 340, triggers: 340 };
+  const DRAWN = { shape: 190, fx_graph: 180, resbank: 180, ...Object.fromEntries(['osc', 'swarm', 'union', 'reader', 'bend', 'shaper', 'lfo', 'adsr', 'ad'].map((t) => [t, 54])), wavetable: 150, multi: 84, grains: 110, sampler: 80, seq: 130, pitchseq: 130, triggers: 80 }, WIDTH = { wavetable: 320, shape: 340, fx_graph: 340, resbank: 340, seq: 340, pitchseq: 340, triggers: 340, grains: 340 };
   const STEP = /^s\d+$/; // (a sequencer's steps are bars, not knobs)
   const tall = (type) => {
     const { inputs, outputs } = MODULES[type];
@@ -2362,6 +2573,25 @@
 
   const PRESETS = {
     synth: {
+      // Grains (see the Grains module): each over its own built-in sound, so they play as they are.
+      'Grains: slow vowel cloud': () => build([['grains', 0, 0, { source: 2, position: 0.25, scan: 0.08, spray: 0.08, density: 35, length: 260, width: 1, level: 0.8 }], ['lfo', 0, 4, { rate: 0.13 }],
+        ['adsr', 1, 0, { a: 500, d: 900, s: 0.85, r: 1600 }], ['adsr', 1, 2, { a: 500, d: 900, s: 0.85, r: 1600 }], ['out', 2, 0]],
+        [[1, 0, 0, 1], [0, 0, 2, 1], [0, 1, 3, 1], [2, 1, 4, 0], [3, 1, 4, 1]]),
+      'Grains: glass rain': () => build([['grains', 0, 0, { source: 3, position: 0.1, spray: 0.9, density: 14, jitter: 1, length: 90, shape: 2, semi: 12, width: 1, level: 1 }],
+        ['adsr', 1, 0, { a: 5, d: 500, s: 0.9, r: 900 }], ['adsr', 1, 2, { a: 5, d: 500, s: 0.9, r: 900 }], ['out', 2, 0]],
+        [[0, 0, 1, 1], [0, 1, 2, 1], [1, 1, 3, 0], [2, 1, 3, 1]]),
+      'Grains: backwards swells': () => build([['grains', 0, 0, { source: 4, position: 0.6, spray: 0.25, density: 6, jitter: 0.4, length: 700, shape: 3, direction: 1, semi: -12, scatter: 0.08, width: 0.9 }],
+        ['adsr', 1, 0, { a: 200, d: 900, s: 0.8, r: 1200 }], ['adsr', 1, 2, { a: 200, d: 900, s: 0.8, r: 1200 }], ['out', 2, 0]],
+        [[0, 0, 1, 1], [0, 1, 2, 1], [1, 1, 3, 0], [2, 1, 3, 1]]),
+      'Grains: buzzing pulse': () => build([['grains', 0, 0, { source: 1, position: 0.5, spray: 0, density: 110, jitter: 0, length: 14, shape: 1, width: 0.15 }], ['lfo', 0, 4, { rate: 0.4, shape: 1 }], ['filter', 1, 0, { cutoff: 2600, res: 0.45, amount: 2 }],
+        ['adsr', 2, 0, { a: 3, d: 400, s: 0.6, r: 150 }], ['out', 3, 0]],
+        [[1, 0, 0, 1], [0, 0, 2, 0], [1, 0, 2, 1], [2, 0, 3, 1], [3, 1, 4, 0]]),
+      'Grains: your sample, scrubbed': () => build([['grains', 0, 0, { source: 0, position: 0.2, scan: 0.35, spray: 0.02, density: 45, jitter: 0.1, length: 110, width: 0.5, level: 0.55 }],
+        ['adsr', 1, 0, { a: 20, d: 500, s: 0.8, r: 400 }], ['adsr', 1, 2, { a: 20, d: 500, s: 0.8, r: 400 }], ['out', 2, 0]],
+        [[0, 0, 1, 1], [0, 1, 2, 1], [1, 1, 3, 0], [2, 1, 3, 1]]),
+      'Grains: saws broken up (live input)': () => build([['osc', 0, 0, { wave: 2, semi: -12 }], ['osc', 0, 2, { wave: 2, semi: -12, fine: 11 }], ['grains', 1, 0, { source: 5, position: 0.85, spray: 0.35, density: 30, length: 130, scatter: 0.1, buffer: 1.5, track: 0, width: 1, level: 0.45 }],
+        ['adsr', 2, 0, { a: 30, d: 600, s: 0.8, r: 700 }], ['adsr', 2, 2, { a: 30, d: 600, s: 0.8, r: 700 }], ['out', 3, 0]],
+        [[0, 0, 2, 3], [1, 0, 2, 3], [2, 0, 3, 1], [2, 1, 4, 1], [3, 1, 5, 0], [4, 1, 5, 1]]),
       'Six-operator FM: electric piano': () => sixOperators({
         ops: [[1, 1, 3200, 0, 220], [1.001, 1, 1500, 0.1, 220], [1.003, 1, 2600, 0, 220], [13, 0.5, 90, 0, 80], [0.998, 2, 3600, 0, 260], [1, 1, 900, 0.15, 220]],
         routes: [[2, 1, 0.2, true], [4, 3, 0.11, true], [6, 5, 0.14, true], [6, 6, 0.07]],
@@ -2444,6 +2674,13 @@
     },
     effect: {
       'Straight through': () => build([['audioin', 0, 0], ['out', 2, 0]], [[0, 0, 1, 0], [0, 1, 1, 1]]),
+      'Grains: cloud over the sound': () => build([['audioin', 0, 0], ['grains', 1, 0, { source: 5, position: 0.8, spray: 0.4, density: 28, length: 200, track: 0, width: 1, buffer: 3 }], ['out', 2, 0]],
+        [[0, 0, 1, 3], [1, 0, 2, 0], [1, 1, 2, 1], [0, 0, 2, 0], [0, 1, 2, 1]]),
+      'Grains: octave-up shimmer': () => build([['audioin', 0, 0], ['grains', 1, 0, { source: 5, position: 0.7, spray: 0.15, density: 40, length: 140, semi: 12, track: 0, width: 1, level: 0.6, buffer: 1.5 }], ['fx_reverb', 2, 0], ['out', 3, 0]],
+        [[0, 0, 1, 3], [1, 0, 2, 0], [1, 1, 2, 1], [2, 0, 3, 0], [2, 1, 3, 1], [0, 0, 3, 0], [0, 1, 3, 1]]),
+      // The input is taken for a second, then held and played over for the next.
+      'Grains: catch and hold': () => build([['audioin', 0, 0], ['lfo', 0, 2, { shape: 4, rate: 0.5 }], ['scale', 0, 4, { mul: -1 }], ['grains', 1, 0, { source: 5, position: 0.6, spray: 0.12, scan: 0, density: 24, length: 180, track: 0, width: 0.8, buffer: 1 }], ['out', 2, 0]],
+        [[0, 0, 3, 3], [1, 0, 2, 0], [2, 0, 3, 4], [3, 0, 4, 0], [3, 1, 4, 1]]),
       // Each echo goes through the filter once more than the one before.
       'Feedback loop: darkening echoes': () => build([['audioin', 0, 0], ['loop', 1, 0, { times: 3, delay: 220, level: -4 }], ['filter', 2, 0, { mode: 0, cutoff: 1400, res: 0.35 }], ['out', 3, 0]],
         [[0, 0, 1, 0], [1, 1, 2, 0], [2, 0, 1, 1], [1, 0, 3, 0]]),
@@ -2853,7 +3090,7 @@
   // linear, worked every sample, the speed times (1 + signal × amount), through zero. Nothing plugged
   // in leaves it exactly as it was. (The socket is the last one, so older cables still fit.)
   const FMS = ['swarm', 'union', 'sampler', 'phasor', 'lfo', 'shape', 'slope', 'clock', 'triggers', 'euclid', 'chance', 'arp', 'seq', 'pitchseq',
-    'random', 'filter', 'ladder', 'multi', 'comb', 'resonator', 'chorus', 'crush', 'life', 'physics'];
+    'random', 'filter', 'ladder', 'multi', 'comb', 'resonator', 'chorus', 'crush', 'life', 'physics', 'grains'];
   for (const type of FMS) {
     const def = MODULES[type], make = def.make, at = def.inputs.length;
     def.inputs = [...def.inputs, ['fm', 'FM']];
@@ -2868,7 +3105,7 @@
       };
     };
   }
-  const api = { blend, bankSections, BANK_START, BANK_MOST, padWorld, padStep, radius, reachOf, placed, retarget, PAD_DOTS, slicesOf, feedbackProbe, assigned, inputSpan, reach, upward, wavetableFrom, wavetableView, WARPS, SPREADS, TABLE_NAMES, rangeOf, travelOf, valueAt, filterStream, filterResponse, BARE, keyed, wireKeys, stepAt, preview, sampleOf, withMidi, DEPTH, turned, knobOf, EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, TIMES, loopNotes, ringing, defaults, compile, voice, stream, stereo, tail };
+  const api = { grainWindow, grainBuilt, blend, bankSections, BANK_START, BANK_MOST, padWorld, padStep, radius, reachOf, placed, retarget, PAD_DOTS, slicesOf, feedbackProbe, assigned, inputSpan, reach, upward, wavetableFrom, wavetableView, WARPS, SPREADS, TABLE_NAMES, rangeOf, travelOf, valueAt, filterStream, filterResponse, BARE, keyed, wireKeys, stepAt, preview, sampleOf, withMidi, DEPTH, turned, knobOf, EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, TIMES, loopNotes, ringing, defaults, compile, voice, stream, stereo, tail };
   api.source = String(modularModule); // for the audio thread and the workers
   if (typeof module !== 'undefined') module.exports = api;
   else root.Modular = api;

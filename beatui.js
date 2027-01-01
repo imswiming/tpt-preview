@@ -263,7 +263,12 @@ const BeatUI = (() => {
       make('strong', { textContent: 'Layers' }),
       ...list.map(({ l, i }, n) => make('span', { className: 'layer' },
         make('button', { textContent: `${n + 1} ${l.sample ? l.name : 'Synth'}`, className: i === at ? 'on' : '', onclick: () => { layerAt = i; show(); } }),
-        make('button', { textContent: 'M', title: 'Mute this layer', className: l.off ? 'muted' : '', onclick: () => { editLayer(ch, i, (x) => { x.off = !x.off; }); notesChanged(track); show(); } }))),
+        make('button', { textContent: 'M', title: 'Mute only this layer; Shift+click for several', className: l.off ? 'muted' : '', onclick: (event) => {
+          const next = switched(list.map((x) => x.i), i, (j) => list.find((x) => x.i === j).l.off, event);
+          list.forEach((x, n) => { if (!!x.l.off !== next[n]) editLayer(ch, x.i, (y) => { y.off = next[n]; }); });
+          notesChanged(track);
+          show();
+        } }))),
       make('button', { textContent: '+ Synth', onclick: () => addLayer(ch, { ...B.PLAIN, name: 'Synth' }) }),
       make('button', { textContent: '+ Sample', onclick: () => pick.click() }),
       make('button', { textContent: 'Duplicate', title: 'Adds a copy of the layer shown', onclick: () => { const { lid, ...copy } = synthLayer(layer()); addLayer(ch, copy); } }),
@@ -499,9 +504,10 @@ const BeatUI = (() => {
     const pad = (el, ch) => (sampled() ? el : takesFiles(el, ch));
     return Array.from({ length: count() }, (_, ch) => pad(make('div', { className: `beatCh${ch === picked() ? ' on' : ''}` },
       make('button', { className: 'name', onclick: () => { if (sampled()) choose(ch); else { chosen = ch; hear(ch); show(); } } }, make('b', { textContent: ch + 1 }), nameOf(ch)),
-      make('button', { textContent: 'M', title: 'Mute this channel', className: muted(ch) ? 'muted' : '', onclick: () => {
-        if (sampled()) { const mute = (track.sample.mute || []).slice(); mute[ch] = !mute[ch]; track.sample.mute = mute; }
-        else sounds((k) => { k.mute[ch] = !k.mute[ch]; });
+      make('button', { textContent: 'M', title: 'Mute only this channel; Shift+click for several', className: muted(ch) ? 'muted' : '', onclick: (event) => {
+        const all = Array.from({ length: count() }, (_, i) => i), next = switched(all, ch, muted, event);
+        if (sampled()) { const mute = (track.sample.mute || []).slice(); next.forEach((on, i) => { mute[i] = on; }); track.sample.mute = mute; }
+        else sounds((k) => { next.forEach((on, i) => { k.mute[i] = on; }); });
         notesChanged(track);
         show();
       } })), ch));
