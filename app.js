@@ -269,7 +269,7 @@ async function patchAhead() {
       const mix = [new Float32Array(end - start), new Float32Array(end - start)];
       for (const t of tracks.filter((x) => !(x.mute || (solo && !x.solo)))) {
         const ducks = ducksFor(t).map((d) => ({ ...d, regions: d.regions.map(([a, b]) => [a - start, b - start]) }));
-        const out = await previewEngine('chain', { track: t.processed.map((ch) => ch.slice(start, end)), sr, fx: chainOf(t), onsets: hitsOf(t).map((o) => o - start), ducks });
+        const out = await previewEngine('chain', { track: t.processed.map((ch) => ch.slice(start, end)), sr, fx: Triggers.shift(chainOf(t), start), onsets: hitsOf(t).map((o) => o - start), ducks });
         mix.forEach((ch, c) => {
           const src = out[Math.min(c, out.length - 1)];
           for (let i = 0; i < src.length && i < ch.length; i++) ch[i] += src[i] * t.gain;
@@ -355,6 +355,7 @@ function tempoToPatches() {
 
 function audioChanged() {
   tempoToPatches();
+  Triggers.sync();
   if (typeof Replay !== 'undefined') Replay.changed();
   if (typeof feedMods === 'function') feedMods();
   if (typeof ModRack !== 'undefined') { if (!pointerHeld) ModRack.refresh(); ModRack.compile(); }
@@ -446,6 +447,7 @@ async function readyOriginals() {
 }
 
 function renderJob() {
+  Triggers.sync();
   const tracks = active();
   if (!tracks.length || !tracks.every((t) => t.processed)) return null;
   const total = length(), solo = tracks.some((t) => t.solo);
@@ -553,7 +555,7 @@ function versioned(list, where, onsets = songHits(), span = length) {
     const name = s.sid || s.type;
     nth[name] = (nth[name] || 0) + 1;
     const sid = `${name}#${nth[name]}`;
-    if (s.type === 'transient' || s.type === 'shifter') s = { ...s, onsets, length: length() };
+    if (s.type === 'transient' || s.type === 'shifter') s = { ...s, onsets: s.useHits || onsets, length: length() };
     if (s.type === 'add') {
       const n = span();
       s = { ...s, onsets, length: n, rms: addedLevel(s.band, n) };
@@ -580,6 +582,7 @@ VSTLive.listen(() => audioChanged(), (message) => status(message));
 // Splits the work in two: a "head" the engine has to work out first (moving hits about, spectral
 // EQ and so on), and everything after it, which the player does as it plays. `key` names the head.
 function livePlan(quick = false) {
+  Triggers.sync();
   if (typeof feedMods === 'function') feedMods();
   if (typeof ModRack !== 'undefined') ModRack.compile();
   syncPlugins();
@@ -1141,14 +1144,22 @@ function wave(g, data, w, h, colour, from = 0, sign = 1) {
   g.stroke(cols.path);
 }
 
-function marks(g, w, h, hits = state.onsets) {
+const merged = (a, b) => (b && b.length ? [...(a || []), ...b] : a);
+
+function marks(g, w, h, hits = state.onsets, ignored = state.ignored) {
   beatLines(g, w, h);
   if (state.loop) {
     g.fillStyle = 'rgba(255, 157, 46, .09)';
     g.fillRect(xOf(state.loop[0], w), 0, xOf(state.loop[1], w) - xOf(state.loop[0], w), h);
   }
-  g.fillStyle = 'rgba(255, 190, 70, .55)';
-  for (const o of hits) g.fillRect(xOf(o, w), 0, 1, h);
+  // (One clicked out of the transient designer's use is a faint dashed line.)
+  const slack = 0.02 * state.sr;
+  for (const o of hits) {
+    const x = xOf(o, w);
+    if (!Triggers.near(ignored, o, slack)) { g.fillStyle = 'rgba(255, 190, 70, .55)'; g.fillRect(x, 0, 1, h); continue; }
+    g.fillStyle = 'rgba(150, 160, 175, .6)';
+    for (let y = 0; y < h; y += 7) g.fillRect(x, y, 1, 3);
+  }
   g.fillStyle = '#fff';
   g.fillRect(xOf(position(), w), 0, 1, h);
 }
@@ -1170,6 +1181,29 @@ function paint() {
   Frame.ask(paintLanes);
 }
 
+// The marks along the top: with a transient designer in use, the notes' starts where nothing was detected.
+const rulerHits = () => (state.onsets.length || !Triggers.inUse() ? state.onsets : songHits());
+
+// Ctrl+drag (or click) on the ruler or a lane takes the marks in that stretch out of the transient
+// designer's use, or puts them back.
+function pickMarks(canvas, track, down) {
+  const marked = () => (track ? hitsOf(track) : merged(rulerHits(), ...state.tracks.map((t) => (t.midi ? noteHits([t]) : t.hits || []))));
+  const merged = (...lists) => [...new Set(lists.flat())].sort((a, b) => a - b);
+  const from = sampleAt(canvas, down), slack = (state.view.length / canvas.clientWidth) * 5;
+  canvas.setPointerCapture(down.pointerId);
+  const end = (up) => {
+    canvas.removeEventListener('pointerup', end);
+    canvas.removeEventListener('pointercancel', end);
+    if (up.type === 'pointercancel') return;
+    const to = sampleAt(canvas, up);
+    if (!Triggers.toggleMarks(track, marked(), Math.min(from, to), Math.max(from, to), slack)) return;
+    audioChanged();
+    draw();
+  };
+  canvas.addEventListener('pointerup', end);
+  canvas.addEventListener('pointercancel', end);
+}
+
 function paintRuler() {
   // The tempo at the top shows the beat grid's, however that was set.
   if (document.activeElement !== $('bpmTop')) $('bpmTop').value = $('bpm').value;
@@ -1182,8 +1216,14 @@ function paintRuler() {
     ruler.g.fillRect(a, ruler.h - 4 * r, b - a, 4 * r);
     for (const x of [a, b - 2 * r]) ruler.g.fillRect(x, 0, 2 * r, ruler.h);
   }
-  ruler.g.fillStyle = '#ffbe46';
-  for (const o of state.onsets) ruler.g.fillRect(xOf(o, ruler.w) - 3 * ruler.ratio, 0, 7 * ruler.ratio, 7 * ruler.ratio);
+  for (const o of rulerHits()) {
+    const out = Triggers.near(state.ignored, o, 0.02 * state.sr), x = xOf(o, ruler.w) - 3 * ruler.ratio, size = 7 * ruler.ratio;
+    ruler.g.fillStyle = out ? '#6b7380' : '#ffbe46';
+    ruler.g.fillRect(x, 0, size, size);
+    if (out) ruler.g.clearRect(x + ruler.ratio, ruler.ratio, size - 2 * ruler.ratio, size - 2 * ruler.ratio);
+  }
+  ruler.g.fillStyle = '#4ade80'; // the hits a transient designer has been given
+  for (const o of Triggers.picked()) ruler.g.fillRect(xOf(o, ruler.w) - ruler.ratio, 8 * ruler.ratio, 2 * ruler.ratio, 5 * ruler.ratio);
   ruler.g.fillStyle = '#98a0ab';
   ruler.g.font = `${11 * ruler.ratio}px system-ui`;
   // Beat numbers instead of seconds: bar.beat, with quarters of a beat when zoomed in.
@@ -1234,7 +1274,7 @@ function paintLanes() {
       for (const [a, b] of shown.spots) g.fillRect(xOf(a, w), 0, Math.max(1, xOf(b, w) - xOf(a, w)), h);
     }
     drawClips(g, w, h, track);
-    marks(g, w, h, hitsOf(track));
+    marks(g, w, h, hitsOf(track), merged(state.ignored, track.ignored));
     Replay.strip(g, w, h, track);
   });
 }
@@ -1331,6 +1371,11 @@ function lanes() {
     canvas.onpointerdown = (event) => {
       select(track);
       if (event.altKey && event.button === 0 && !track.midi) return toggleTrackHit(canvas, track, event);
+      // Ctrl on a mark (or Ctrl+Shift anywhere, to drag over several): out of the designer's use, or back.
+      if ((event.ctrlKey || event.metaKey) && event.button === 0) {
+        const at = sampleAt(canvas, event), slack = (state.view.length / canvas.clientWidth) * 5;
+        if (event.shiftKey || Triggers.near(hitsOf(track), at, slack)) return pickMarks(canvas, track, event);
+      }
       if (event.shiftKey && multi && !track.midi) return nudge(canvas, track, event);
       if (!track.midi && event.button === 2) return clipMenu(canvas, track, event);
       if (!track.midi && event.button === 0) return clipDown(canvas, track, event);
@@ -1852,6 +1897,7 @@ $('exportMix').onclick = async () => {
 };
 $('exportTracks').onclick = async () => {
   await settled();
+  Triggers.sync();
   for (const t of active()) {
     const out = await engine('chain', { track: t.processed, sr: state.sr, fx: unsoloed(chainOf(t)), onsets: hitsOf(t), ducks: ducksFor(t) });
     save(`${baseName(t.name)}-aligned.wav`, out.map((ch) => ch.map((v) => v * made.trim)));
@@ -1894,6 +1940,7 @@ const hoverRuler = (event) => { $('ruler').style.cursor = loopEnd(event) < 0 ? '
 // resizes it. A click moves the playback bar there; Alt+click adds or removes a hit.
 $('ruler').onpointerdown = (down) => {
   if (down.button !== 0) return;
+  if (down.ctrlKey || down.metaKey) return pickMarks($('ruler'), null, down);
   const ruler = $('ruler'), end = loopEnd(down);
   const from = end < 0 ? snapAt(ruler, down) : state.loop[1 - end]; // the end that stays put
   let range = state.loop, moved = false;

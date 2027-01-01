@@ -35,7 +35,7 @@
     return {
       tracks: state.tracks.slice(), reference: state.reference, selected: state.selected,
       data,
-      other: plain({ masterFx: state.masterTrack.fx, masterMods: state.masterTrack.modulators || [], masterLinks: state.masterTrack.modLinks || [], masterEq, macros: state.macros || [], regions: state.regions, bpm: $('bpm').value, offset: $('beatOffset').value }),
+      other: plain({ masterFx: state.masterTrack.fx, masterMods: state.masterTrack.modulators || [], masterLinks: state.masterTrack.modLinks || [], masterEq, macros: state.macros || [], regions: state.regions, ignored: state.ignored || [], bpm: $('bpm').value, offset: $('beatOffset').value }),
       get dataObject() { return Object.fromEntries([...data].map(([t, d]) => [t.id, d])); },
     };
   };
@@ -74,6 +74,7 @@
       Object.assign(masterEq, other.masterEq);
       state.macros = other.macros;
       state.regions = other.regions;
+      state.ignored = other.ignored || [];
       $('bpm').value = other.bpm;
       $('beatOffset').value = other.offset;
       state.reference = Math.min(snap.reference, state.tracks.length - 1);

@@ -513,7 +513,7 @@ function effectDevice(track, fx, index) {
   if (fx.type === 'resonator' || fx.type === 'body') body.append(flangerFollow(track, fx));
   if (fx.type === 'bandsplit') body.prepend(bandSolo(fx));
   if (fx.type === 'trash') body.prepend(trashShape(track, fx));
-  if (fx.type === 'transient') body.prepend(pitchEnvelope(fx));
+  if (fx.type === 'transient') transientSpectral(body, fx, track);
   if (fx.type === 'duck') duckControls(body, track, fx);
   if (fx.type === 'vst') vstControls(body, fx);
   if (fx.type === 'patch') PatchUI.effectControls(body, track, fx);
@@ -533,6 +533,86 @@ function effectDevice(track, fx, index) {
   section.ondragover = (e) => { if (e.dataTransfer.types.includes('text/fx')) e.preventDefault(); };
   section.ondrop = (e) => { e.preventDefault(); moveEffect(track, Number(e.dataTransfer.getData('text/fx')), index); };
   return section;
+}
+
+// Which hits set the designer off, and how loud they have to be.
+function transientTriggers(fx, track, changed) {
+  const p = fx.params, mode = p.trigger || 'default';
+  // Audio tracks have markers of their own only once theirs have been looked for.
+  const look = () => { if (state.tracks.some((t) => !t.midi && t.audio && !t.hits)) detectTrackHits(); };
+  const pick = (value) => { p.trigger = value; if (value !== 'default') look(); changed(true); };
+  const own = p.spectral ? 'Listen' : 'Markers';
+  const row = make('div', { className: 'hitRow' }, make('small', { textContent: 'Hits from' }),
+    ...[['default', own, p.spectral ? 'Finds the hits in the sound coming in' : 'The usual hit markers'], ['all', 'All tracks', 'Every track’s hits and note starts'], ['chosen', 'Chosen', 'Only the ticked tracks’ hits']]
+      .map(([value, text, title]) => make('button', { textContent: text, title, className: value === mode ? 'on' : '', onclick: () => pick(value) })));
+  const ticks = mode !== 'chosen' ? [] : state.tracks.map((t) => {
+    const box = make('input', { type: 'checkbox', checked: (p.trigTracks || []).includes(t.id) });
+    box.onchange = () => { p.trigTracks = box.checked ? [...(p.trigTracks || []), t.id] : (p.trigTracks || []).filter((i) => i !== t.id); look(); changed(false); };
+    return make('label', { className: 'check' }, box, ` ${t.name}`);
+  });
+  const least = make('input', { type: 'range', min: -60, max: 0, step: 1 });
+  least.value = p.trigDb ?? -60;
+  least.knobDefault = -60;
+  const text = (v) => (v <= -60 ? 'All' : `${v} dB`);
+  const output = make('output', { textContent: text(p.trigDb ?? -60) });
+  least.oninput = () => { p.trigDb = Number(least.value); output.textContent = text(p.trigDb); changed(false); };
+  return make('div', { className: 'hitFrom' }, row, ...ticks,
+    make('label', { title: 'Hits quieter than this are left alone' }, 'Loud enough', least, output),
+    make('small', { textContent: 'Ctrl+click a hit mark in the arrangement (or Ctrl+drag the ruler) to ignore or use it.' }));
+}
+
+// The transient designer's Spectral mode: on, it finds the hits itself and only acts round each one,
+// per frequency, so what works from the markers (hit length, drive, the added sounds) is put away.
+function transientSpectral(body, fx, track) {
+  const p = fx.params, on = !!p.spectral, Blocks = BlockFx;
+  const changed = (redraw) => { audioChanged(); if (redraw) showChain(); };
+  const toggle = make('input', { type: 'checkbox', checked: on });
+  toggle.onchange = () => {
+    p.spectral = toggle.checked ? 1 : 0;
+    if (p.spectral) for (const [key, value] of Object.entries(Blocks.HIT_DEFAULTS)) if (p[key] === undefined) p[key] = value;
+    changed(true);
+  };
+  const head = make('label', { className: 'check', title: 'Find the hits by itself and raise or lower them per frequency, only round each hit. Off: the whole sound, from the hit markers.' }, toggle, ' Spectral');
+  const from = transientTriggers(fx, track, changed);
+  if (!on) { body.prepend(head, from, pitchEnvelope(fx)); return; }
+  const used = new Set(['mix', 'attackDb', 'sustainDb']);
+  Engine.FX.transient.controls.forEach(([key, label]) => {
+    if (used.has(key)) return;
+    for (const row of body.querySelectorAll(':scope > label')) if (row.textContent.startsWith(label)) row.style.display = 'none';
+  });
+  const slide = (holder, key, label, min, max, step, start, unit, title) => {
+    const input = make('input', { type: 'range', min, max, step });
+    input.value = holder[key] ?? start;
+    input.knobDefault = start;
+    const output = make('output', { textContent: `${holder[key] ?? start}${unit}` });
+    input.oninput = () => { holder[key] = Number(input.value); output.textContent = `${holder[key]}${unit}`; changed(false); };
+    return make('label', { title }, label, input, output);
+  };
+  const buttons = (label, title, values, now, pick) => make('div', { className: 'hitRow', title }, make('small', { textContent: label }),
+    ...values.map(([text, value]) => make('button', { textContent: text, className: value === now ? 'on' : '', onclick: () => { pick(value); changed(true); } })));
+  const count = Blocks.hitBandCount(p);
+  p.specBandSet = p.specBandSet || [];
+  const hz = (f) => (f >= 1000 ? `${+(f / 1000).toFixed(1)}k` : `${Math.round(f)}`);
+  const bands = Array.from({ length: count }, (_, i) => {
+    const set = (p.specBandSet[i] = p.specBandSet[i] || { on: true, attackDb: 0, sustainDb: 0 });
+    const tick = make('input', { type: 'checkbox', checked: set.on !== false });
+    tick.onchange = () => { set.on = tick.checked; changed(false); };
+    const [lo, hi] = Blocks.hitBandRange(i, count);
+    return make('div', { className: 'hitBand' },
+      make('label', { className: 'check', title: 'Off: this range is left as it is' }, tick, ` ${hz(lo)}–${hz(hi)} Hz`),
+      slide(set, 'attackDb', 'Attack +', -18, 18, 0.5, 0, ' dB', 'Added to Attack in this band'),
+      slide(set, 'sustainDb', 'Sustain +', -18, 18, 0.5, 0, ' dB', 'Added to Sustain in this band'));
+  });
+  body.prepend(head, from);
+  body.append(
+    make('small', { textContent: 'Round each hit: Attack turns the frequencies that jump, Sustain the rest. Nothing else is touched.' }),
+    slide(p, 'specBefore', 'Before', 0, 200, 1, Blocks.HIT_DEFAULTS.specBefore, ' ms', 'How far ahead of a hit it starts'),
+    slide(p, 'specAfter', 'After', 0, 1000, 1, Blocks.HIT_DEFAULTS.specAfter, ' ms', 'How long past a hit it stays'),
+    slide(p, 'specAttack', 'Attack time', 0, 200, 0.5, Blocks.HIT_DEFAULTS.specAttack, ' ms', 'Fade in, ahead of Before'),
+    slide(p, 'specRelease', 'Release time', 0, 1000, 1, Blocks.HIT_DEFAULTS.specRelease, ' ms', 'Fade out, after After'),
+    buttons('Block', 'Shorter: tighter hits. Longer: finer in frequency, but more smeared.', [['256', 0], ['512', 1], ['1024', 2], ['2048', 3]], p.specBlock ?? 1, (v) => { p.specBlock = v; }),
+    buttons('Bands', 'How many spectral block ranges have their own settings', [1, 2, 3, 4, 5, 6, 7, 8].map((i) => [String(i), i]), count, (v) => { p.specBands = v; }),
+    ...bands);
 }
 
 // The transient designer's pitch envelope: across is the length of a hit, up is how many semitones

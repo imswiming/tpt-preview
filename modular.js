@@ -1690,13 +1690,39 @@
     if (a.input && a.input[1] !== a.input[0]) u = Math.max(0, Math.min(1, (u - a.input[0]) / (a.input[1] - a.input[0])));
     return valueAt(c, a.lo + (a.hi - a.lo) * (a.inv ? 1 - u : u));
   }
-  // Where a knob on a macro stands (with the macro at `at`, else where it is set).
-  function assigned(patch, a, at) {
+  // The letter of a pad's knob that a dot's axis starts from ('x2' starts at X), or a macro's 'value'.
+  const knobAxis = (axis) => (axis === 'value' ? 'value' : String(axis)[0]);
+  // Where a knob on a macro stands (with the macro at `at`, else where it is set). The macro's own
+  // knob may itself be on another macro.
+  function assigned(patch, a, at, depth = 0) {
     const from = patch.modules.find((x) => x.id === a.from), to = patch.modules.find((x) => x.id === a.to[0]);
     const c = from && to && knobOf(to.type, a.to[1]);
     if (!c) return undefined;
     // (A second dot's place, without physics, is the pad's own.)
-    return placed(c, a, at ?? from.params[a.axis] ?? from.params[String(a.axis)[0]] ?? 0);
+    const above = at === undefined && depth < 8 && (patch.assign || []).find((q) => q.to[0] === a.from && q.to[1] === knobAxis(a.axis));
+    return placed(c, a, at ?? (above ? assigned(patch, above, undefined, depth + 1) : undefined) ?? from.params[a.axis] ?? from.params[knobAxis(a.axis)] ?? 0);
+  }
+  // A knob on a macro, turned by hand to `v`: the range it now needs, so that it stands there with the
+  // macro where it is. The range slides along; at an end of the knob it narrows instead.
+  function retarget(patch, a, v) {
+    const from = patch.modules.find((x) => x.id === a.from), to = patch.modules.find((x) => x.id === a.to[0]);
+    const c = from && to && knobOf(to.type, a.to[1]);
+    if (!c) return null;
+    const above = (patch.assign || []).find((q) => q.to[0] === a.from && q.to[1] === knobAxis(a.axis));
+    let u = (above ? assigned(patch, above) : undefined) ?? from.params[a.axis] ?? from.params[knobAxis(a.axis)] ?? 0;
+    u = Math.max(0, Math.min(1, u));
+    if (a.input && a.input[1] !== a.input[0]) u = Math.max(0, Math.min(1, (u - a.input[0]) / (a.input[1] - a.input[0])));
+    const t = a.inv ? 1 - u : u, want = travelOf(c, v), wide = a.hi - a.lo, clip = (x) => Math.max(0, Math.min(1, x));
+    let lo = want - wide * t, hi = lo + wide;
+    if (lo < 0 || lo > 1) {
+      lo = clip(lo);
+      hi = t > 0 ? clip((want - lo * (1 - t)) / t) : clip(hi);
+    }
+    if (hi < 0 || hi > 1) {
+      hi = clip(hi);
+      lo = t < 1 ? clip((want - hi * t) / (1 - t)) : clip(lo);
+    }
+    return { lo, hi };
   }
   // The stretch of the knob a cable moves it over: as set by hand, else what its depth amounts to.
   function rangeOf(patch, id, key) {
@@ -1790,8 +1816,12 @@
     if (patch?.modules?.some((m) => m.off)) patch = bypassed(patch);
     // Knobs put on a macro knob or XY pad stand where it has them.
     // (Those on a pad with its physics running move as it does, sample by sample.)
-    const bouncing = physical(patch), riding = (patch?.assign || []).filter((a) => bouncing.has(a.from));
-    const assigns = (patch?.assign || []).filter((a) => !bouncing.has(a.from));
+    // So do those on a macro or pad that a cable turns (or one further up): it moves them too.
+    const bouncing = physical(patch);
+    const turning = (id, axis, depth = 0) => bouncing.has(id) || depth < 8 && (patch.cables.some((c) => !c.mute && c.to[0] === id && c.to[1] === knobAxis(axis))
+      || (patch.assign || []).some((q) => q.to[0] === id && q.to[1] === knobAxis(axis) && turning(q.from, q.axis, depth + 1)));
+    const riding = (patch?.assign || []).filter((a) => turning(a.from, a.axis));
+    const assigns = (patch?.assign || []).filter((a) => !riding.includes(a));
     if (assigns.length) {
       const whole = patch;
       patch = { ...patch, modules: patch.modules.map((m) => {
@@ -1847,11 +1877,14 @@
       }));
       const dots = riding.filter((a) => a.to[0] === String(m.key).split('~')[0]).map((a) => {
         const pad = nodes.findIndex((node) => node.key === a.from), c = knobOf(m.type, a.to[1]);
-        return pad < 0 || !c ? null : { a, c, key: a.to[1], at: base[pad] + nodes[pad].def.outputs.indexOf(a.axis), was: NaN };
-      }).filter((d) => d && d.at >= 0);
+        if (pad < 0 || !c) return null;
+        // A dot with physics is where the simulation has it; else the macro's knob is read as it stands.
+        const at = bouncing.has(a.from) ? base[pad] + nodes[pad].def.outputs.indexOf(a.axis) : null;
+        return { a, c, key: a.to[1], read: at === null ? () => settings[pad][knobAxis(a.axis)] ?? 0 : () => values[at], was: NaN };
+      }).filter(Boolean);
       const ride = () => {
         for (const d of dots) {
-          const v = values[d.at];
+          const v = d.read();
           if (v === d.was) continue;
           d.was = v;
           x.p[d.key] = placed(d.c, d.a, v);
@@ -2810,7 +2843,7 @@
       };
     };
   }
-  const api = { blend, bankSections, BANK_START, BANK_MOST, padWorld, padStep, radius, reachOf, placed, PAD_DOTS, slicesOf, feedbackProbe, assigned, inputSpan, reach, upward, wavetableFrom, wavetableView, WARPS, SPREADS, TABLE_NAMES, rangeOf, travelOf, valueAt, filterStream, filterResponse, BARE, keyed, wireKeys, stepAt, preview, sampleOf, withMidi, DEPTH, turned, knobOf, EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, TIMES, loopNotes, ringing, defaults, compile, voice, stream, stereo, tail };
+  const api = { blend, bankSections, BANK_START, BANK_MOST, padWorld, padStep, radius, reachOf, placed, retarget, PAD_DOTS, slicesOf, feedbackProbe, assigned, inputSpan, reach, upward, wavetableFrom, wavetableView, WARPS, SPREADS, TABLE_NAMES, rangeOf, travelOf, valueAt, filterStream, filterResponse, BARE, keyed, wireKeys, stepAt, preview, sampleOf, withMidi, DEPTH, turned, knobOf, EQ_START, BEATS, SNAPS, PLUCK, shapeAt, shapeMs, lifeSeed, lifeStep, bits, BIRTHS, SURVIVES, FILTERS, MODULES, PRESETS, TIMES, loopNotes, ringing, defaults, compile, voice, stream, stereo, tail };
   api.source = String(modularModule); // for the audio thread and the workers
   if (typeof module !== 'undefined') module.exports = api;
   else root.Modular = api;

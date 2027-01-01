@@ -855,6 +855,12 @@
           pull(n) { const block = pull(n); return stream.process(now, block[0], block[1], made(n)); },
         };
       },
+      // The transient designer's spectral mode: late by its look-ahead, which is read ahead instead.
+      hitspec(pull, at, loop) {
+        const round = (s) => (loop && s >= loop[1] ? loop[0] + ((s - loop[0]) % (loop[1] - loop[0])) : s);
+        const Blocks = root.BlockFx || require('./blockfx.js'), stream = Blocks.hitStream(sr, at, round);
+        return lateStage(pull, (p, l, r, made) => stream.process(p, l, r, made), (p) => Blocks.hitLatency(p, sr));
+      },
       // Late by one block: that much is dropped at the start, so it is read ahead instead.
       blockfx(pull, at, loop) {
         const Blocks = root.BlockFx || require('./blockfx.js'), stream = Blocks.stream(sr, at), q = queue(), made = scratch();
@@ -1195,6 +1201,7 @@
       max: (p) => ({ past: 0, ahead: DSP.maximiser(sr, p).latency }),
       blockfx: (p) => (root.BlockFx || require('./blockfx.js')).reach(p, sr),
       vise: (p) => (root.Vise || require('./vise.js')).reach(p, sr),
+      hitspec: (p) => (root.BlockFx || require('./blockfx.js')).hitReach(p, sr),
       ridgeline: (p) => ({ past: Math.round(2 * sr), ahead: (root.Ridgeline || require('./ridgeline.js')).latency(p, sr) }),
       spectral: () => ({ past: 0, ahead: DSP.stft.SIZE }),
       spectralEq: ({ bands }) => (noisy(bands)
@@ -1241,6 +1248,7 @@
           const size = fx.type === 'echo' ? `:${fx.ms}` : fx.type === 'bands' ? `:${DSP.bandSpan(sr, fx.hz)}`
             : fx.type === 'blockfx' ? `:${fx.block}` // (another block size is another stage)
             // (So is another delay: the look-ahead or the oversampling changed.)
+            : fx.type === 'hitspec' ? `:${(root.BlockFx || require('./blockfx.js')).hitLatency(fx, sr)}:${fx.specBlock}`
             : fx.type === 'vise' ? `:${(root.Vise || require('./vise.js')).latency(fx, sr)}`
             : fx.type === 'ridgeline' ? `:${(root.Ridgeline || require('./ridgeline.js')).latency(fx, sr)}`
             : More?.defs[fx.type]?.latency ? `:${More.defs[fx.type].latency(fx, sr)}`

@@ -14,7 +14,7 @@ function fxPiece(input, list, from, lead, length, hits) {
   let kept = fxPieces.get(key);
   if (!kept || kept.input !== input) {
     const onsets = hits.map((o) => o - (from - lead));
-    kept = { input, value: previewEngine('chain', { track: piece(), sr: state.sr, fx: on, onsets }) };
+    kept = { input, value: previewEngine('chain', { track: piece(), sr: state.sr, fx: Triggers.shift(on, from - lead), onsets }) };
     kept.value.catch(() => fxPieces.delete(key));
     fxPieces.set(key, kept);
     if (fxPieces.size > 24) fxPieces.delete(fxPieces.keys().next().value);
@@ -328,7 +328,7 @@ function fxWindow(view) {
     const run = !master ? (list) => fxPiece(input, list, from, lead, length, hits)
       : (list) => mix.then((into) => {
         const on = list.filter((f) => f.on), copy = into.map((ch) => ch.slice());
-        return on.length ? previewEngine('chain', { track: copy, sr, fx: on, onsets: hits.map((o) => o - (from - lead)) }) : copy;
+        return on.length ? previewEngine('chain', { track: copy, sr, fx: Triggers.shift(on, from - lead), onsets: hits.map((o) => o - (from - lead)) }) : copy;
       });
     Promise.all([run(before), run(after)])
       .then(([into, out]) => {

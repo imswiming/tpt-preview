@@ -124,6 +124,11 @@
   .device label { display: grid; grid-template-columns: 82px 1fr 54px; gap: 6px; align-items: center; font-size: 12px; }
   .device label output { min-width: 0; text-align: right; color: var(--accent); }
   .device label.check { display: flex; grid-column: 1 / -1; }
+  .device .hitRow { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; }
+  .device .hitRow button { padding: 1px 6px; font-size: 11px; }
+  .device .hitRow button.on { background: var(--accent); color: #111; }
+  .device .hitBand { border-top: 1px solid #ffffff14; padding-top: 2px; }
+  .device .hitFrom, .device .hitRow, .device .hitBand { grid-column: 1 / -1; }
   .device label.filebtn { display: inline-flex; }
   .device input[type=range] { width: 100%; min-width: 0; accent-color: var(--accent); }
   .device select { width: 100%; font-size: 12px; padding: 2px 6px; }
@@ -1054,6 +1059,7 @@
 <script src="cloud.js"></script>
 <script src="shatter.js"></script>
 <script src="blockfx.js"></script>
+<script src="triggers.js"></script>
 <script src="vise.js"></script>
 <script src="ridgeline.js"></script>
 <script src="unmix.js"></script>

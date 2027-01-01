@@ -119,7 +119,28 @@ const ModRack = (() => {
   const triggerKind = (holder, m) => (m.type === 'env' ? (m.trigger === 'auto' || !m.trigger ? (holder.midi ? 'notes' : 'hits') : m.trigger)
     : m.type === 'lfo' && m.retrig && m.retrig !== 'off' ? m.retrig : null);
 
-  function compileSource(holder, m) {
+  // ---------------------------------------------------- modulators on modulators
+  // A link with `where: 'mod'` puts a modulator on a setting of another one (`fx` is its id). These
+  // are the settings read as the song goes, with ranges as the compiled data has them (`scale`).
+  const MOD_KEYS = {
+    lfo: [['rateHz', 'rate', 0.02, 40, 2], ['beatsCustom', 'beats', 0.0625, 32, 1], ['phase', 'phase', 0, 360, 0]],
+    env: [['a', 'attack', 0, 10000, 5, 0.001], ['h', 'hold', 0, 10000, 0, 0.001], ['d', 'decay', 1, 10000, 400, 0.001], ['s', 'sustain', 0, 1, 0.5], ['r', 'release', 1, 10000, 300, 0.001]],
+    follow: [], pitch: [['glide', 'glide', 0, 500, 0], ['lowNote', 'low note', 0, 127, 36], ['highNote', 'high note', 0, 127, 84]], vel: [['glide', 'glide', 0, 500, 0]],
+  };
+  const modKeysOf = (m) => [...MOD_KEYS[m.type], ['amp', 'amount', 0, 4, 1]];
+  // Whether `a` is moved, directly or through others, by `b`.
+  const movedBy = (holder, a, b, seen = new Set()) => a === b || (!seen.has(a) && !!seen.add(a) &&
+    links(holder).some((l) => l.where === 'mod' && l.fx === a && movedBy(holder, l.mod, b, seen)));
+  function modsOnMod(holder, m, byNote, above) {
+    const wanted = links(holder).filter((l) => l.where === 'mod' && l.fx === m.id && !above.has(l.mod));
+    if (!wanted.length) return null;
+    const targets = modKeysOf(m).map(([key, , lo, hi, start, scale = 1]) => ({ key, lo: lo * scale, hi: hi * scale, log: lo > 0 && hi / lo >= 50, base: () => (m[key] ?? start) * scale }));
+    const made = compiled(holder, wanted, targets, new Set(), byNote, above);
+    return made.length ? made : null;
+  }
+
+  function compileSource(holder, m, above = new Set()) {
+    above = new Set([...above, m.id]);
     const bpm = grid().bpm, sr = state.sr;
     const how = triggerKind(holder, m);
     let audio = null, key, notes = null, own = false;
@@ -138,6 +159,8 @@ const ModRack = (() => {
       key = JSON.stringify([m, how, sr, m.type === 'lfo' ? bpm : 0,
         how === 'notes' ? [(holder.notes || []).map((n) => [n.start, n.length]), bpm, grid().offset] : how === 'hits' ? [holder.offset] : 0]);
     }
+    const mods = modsOnMod(holder, m, false, above);
+    if (mods) key += textOf(mods);
     const name = `${holder.id ?? 'master'}/${m.id}`;
     const kept = made.get(name);
     if (kept && kept.key === key && kept.audio === audio) return kept.src;
@@ -158,6 +181,8 @@ const ModRack = (() => {
         rateHz: m.rateHz, beats: m.beats, beatsCustom: m.beatsCustom, bpm, phase: m.phase, trig: how ? triggers(holder, how, m) : null,
       };
     }
+    if (mods) src.mods = mods;
+    if (m.amp !== undefined && m.amp !== 1) src.amp = m.amp;
     made.set(name, { key, audio, src });
     return src;
   }
@@ -170,7 +195,7 @@ const ModRack = (() => {
     return hi - lo > 1e-6 ? [Number(lo.toPrecision(4)), Number(hi.toPrecision(4))] : null;
   }
 
-  function compiled(holder, wanted, targets, blocked, byNote = false) {
+  function compiled(holder, wanted, targets, blocked, byNote = false, above = new Set()) {
     const out = new Map();
     for (const link of wanted) {
       const m = list(holder).find((x) => x.id === link.mod), target = targets.find((t) => t.key === link.key);
@@ -180,13 +205,13 @@ const ModRack = (() => {
         const base = target.base();
         out.set(link.key, (entry = { key: link.key, kind: 'link', lo: target.lo, hi: target.hi, log: target.log, base, min: base, max: base, parts: [] }));
       }
-      let src = compileSource(holder, m);
+      let src = compileSource(holder, m, above);
       // An instrument times its modulators from each note, so has no use for the list of them (and a
       // note moved would otherwise look like a change to every note).
       if (byNote && src.trig) src = { ...src, trig: [] };
       // (The granular instrument's own effects are not a note's, so they go by the written notes.)
       if (byNote && src.own && holder.instrument !== 'Granular') src = { ...src, steps: [] };
-      if (link.auto) link.from = spanOf(compileSource(holder, m)) || link.from;
+      if (link.auto) link.from = spanOf(compileSource(holder, m, above)) || link.from;
       entry.parts.push({ depth: link.depth, src, ...(link.offset ? { offset: link.offset } : null), ...(link.from ? { from: link.from } : null) });
       // How far it can reach, for what has to allow for the extremes (echo tails, hit shifts).
       const at = DSP.along(entry, Math.min(entry.hi, Math.max(entry.lo, entry.base)));
@@ -226,6 +251,7 @@ const ModRack = (() => {
       for (const fx of holder.fx || []) {
         const wanted = links(holder).filter((l) => l.where === 'fx' && l.fx === fx.id);
         const made = wanted.length && Engine.modKeys(fx.type).length ? compiled(holder, wanted, fxTargets(fx), (wired = wired || wiring()).blocked) : [];
+        if (typeof macroDriven === 'function') made.push(...macroDriven(fx));
         if (made.length) fx.driven = made;
         else if (fx.driven) delete fx.driven;
       }
@@ -282,15 +308,19 @@ const ModRack = (() => {
   }
   function remove(holder, m) {
     holder.modulators = list(holder).filter((x) => x !== m);
-    holder.modLinks = links(holder).filter((l) => l.mod !== m.id);
+    holder.modLinks = links(holder).filter((l) => l.mod !== m.id && !(l.where === 'mod' && l.fx === m.id));
     changed(holder);
     showChain();
   }
 
   // Assigns a modulator to a setting. `target`: { where, fx, key, lo, hi, log, base() }.
   function assign(holder, m, target) {
-    const fx = target.where === 'fx' ? target.fx : null;
+    const fx = target.where === 'inst' ? null : target.fx;
     if (fx) fx.id = fx.id || newId();
+    if (target.where === 'mod' && movedBy(holder, m.id, fx.id)) {
+      status(m.id === fx.id ? 'A modulator cannot move itself.' : `That would loop: ${nameOf(holder, fx)} already moves ${nameOf(holder, m)}.`);
+      return;
+    }
     const { key } = target;
     if (links(holder).some((l) => l.mod === m.id && l.where === target.where && l.key === key && (!fx || l.fx === fx.id))) {
       status(`${nameOf(holder, m)} is already on ${target.label}.`);
@@ -355,7 +385,7 @@ const ModRack = (() => {
     for (const [type, info] of Object.entries(TYPES)) {
       if (list(holder).filter((m) => m.type === type).length < MOST) items.push(item(`New ${info.title.toLowerCase()} on this`, () => { const m = add(holder, type); ui(holder).open.add(spec.device); if (m) assign(holder, m, spec); }));
     }
-    for (const link of links(holder).filter((l) => l.where === spec.where && l.key === key && (spec.where !== 'fx' || l.fx === spec.fx.id))) {
+    for (const link of links(holder).filter((l) => l.where === spec.where && l.key === key && (spec.where === 'inst' || l.fx === spec.fx.id))) {
       const m = list(holder).find((x) => x.id === link.mod);
       if (m) items.push(item(`Remove ${nameOf(holder, m)}`, () => unassign(holder, link)));
     }
@@ -425,13 +455,23 @@ const ModRack = (() => {
     return picture;
   }
 
+  // A knob of a modulator that another modulator can be put on, as on any setting.
+  let drawing = ''; // the device whose panel is being built
+  function movable(holder, m, key, el) {
+    const k = modKeysOf(m).find((x) => x[0] === key);
+    if (!k) return el;
+    const [, name, lo, hi, start] = k;
+    return target(el, { holder, where: 'mod', fx: m, key, device: drawing, label: `${nameOf(holder, m)} ${name}`, lo, hi, log: lo > 0 && hi / lo >= 50, base: () => m[key] ?? start });
+  }
   function knob(holder, m, key, label, min, max, step, show) {
     const input = make('input', { type: 'range', min, max, step, value: m[key] });
     input.knobDefault = DEFAULTS[m.type]?.()[key];
     const out = make('output', { textContent: show(m[key]) });
     input.oninput = () => { m[key] = Number(input.value); out.textContent = show(m[key]); changed(holder, false); };
     input.onchange = () => changed(holder, true);
-    return { el: make('label', { className: 'modKnob' }, out, input, make('span', { textContent: label })), set() { input.value = m[key]; out.textContent = show(m[key]); } };
+    const el = make('label', { className: 'modKnob' }, out, input, make('span', { textContent: label }));
+    movable(holder, m, key, el);
+    return { el, set() { input.value = m[key]; out.textContent = show(m[key]); } };
   }
   const time = (v) => (v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${Math.round(v)} ms`);
   const pick = (holder, m, key, entries, after) => {
@@ -651,7 +691,7 @@ const ModRack = (() => {
       g.fillStyle = '#eaffee';
       for (const [x, y] of m.points || []) { g.beginPath(); g.arc(x * w, Y(y), 4, 0, 2 * Math.PI); g.fill(); }
       if (holder.sr !== null) { // where it is now
-        const src = compileSource(holder, m), at = position(), c = DSP.lfoCycles(src, at, state.sr);
+        const at = position(), src = DSP.moved(compileSource(holder, m), at, state.sr), c = DSP.lfoCycles(src, at, state.sr);
         g.fillStyle = '#fff';
         g.fillRect((c - Math.floor(c)) * w, 0, 1, h);
       }
@@ -796,6 +836,13 @@ const ModRack = (() => {
 
   // --------------------------------------------------------------- the panel
   const describe = (holder, link) => {
+    if (link.where === 'mod') {
+      const on = list(holder).find((x) => x.id === link.fx);
+      const k = on && modKeysOf(on).find((x) => x[0] === link.key);
+      // (In the units its knob shows.)
+      const target = k && { key: k[0], lo: k[2], hi: k[3], log: k[2] > 0 && k[3] / k[2] >= 50, base: () => on[k[0]] ?? k[4] };
+      return { label: on ? `${nameOf(holder, on)}: ${k ? k[1] : link.key}` : 'a removed modulator', target };
+    }
     if (link.where === 'inst') {
       const t = instTargets(holder).find((x) => x.key === link.key);
       return { label: t ? t.label : `${link.key} (not on this instrument)`, target: t };
@@ -859,9 +906,10 @@ const ModRack = (() => {
   // The panel for a device. `device` names it (for folding); `targets` are what of this device can
   // be modulated, offered as a list and, for those in `chips`, as places to drop a handle on.
   function panel(holder, device, targets, chips = []) {
+    drawing = device;
     const state_ = ui(holder), open = state_.open.has(device);
     for (const t of targets) Object.assign(t, { holder, device });
-    const mine = links(holder).filter((l) => targets.some((t) => t.key === l.key && t.where === l.where && (t.where !== 'fx' || t.fx.id === l.fx)));
+    const mine = links(holder).filter((l) => targets.some((t) => t.key === l.key && t.where === l.where && (t.where === 'inst' || t.fx.id === l.fx)));
     const head = make('button', { className: 'modHead', textContent: `${open ? '▾' : '▸'} Modulators${mine.length ? ` (${mine.length} here)` : ''}`,
       title: 'Envelopes, LFOs, volume followers, note pitch and velocity for this track, to move the settings here', onclick: () => { state_.open[open ? 'delete' : 'add'](device); showChain(); } });
     const root = make('div', { className: 'modRack' }, head);
@@ -901,7 +949,10 @@ const ModRack = (() => {
     targets.forEach((t, i) => to.add(new Option(t.label, i)));
     to.onchange = () => { if (to.value !== '') assign(holder, m, targets[Number(to.value)]); };
     const on = make('input', { type: 'checkbox', checked: m.on !== false, onchange() { m.on = this.checked; changed(holder); } });
-    root.append(...editor, make('div', { className: 'modOptions' }, make('label', {}, on, 'On'), to,
+    m.amp = m.amp ?? 1;
+    const amount = knob(holder, m, 'amp', 'AMOUNT', 0, 4, 0.01, (v) => `×${v}`);
+    amount.el.querySelector('input').knobDefault = 1;
+    root.append(...editor, make('div', { className: 'modKnobs' }, amount.el), make('div', { className: 'modOptions' }, make('label', {}, on, 'On'), to,
       make('button', { textContent: 'Remove', title: `Remove ${nameOf(holder, m)} and its assignments`, onclick: () => remove(holder, m) })), assignments(holder, m));
     requestAnimationFrame(() => pictures.forEach((p) => p.canvas.isConnected && p.paint()));
     return root;
@@ -914,7 +965,7 @@ const ModRack = (() => {
   // ------------------------------------------------- the rings on the knobs
   function ring(row) {
     const spec = row.modt, input = row.querySelector('input[type=range]'), dial = row.querySelector('.knob');
-    const mine = links(spec.holder).filter((l) => l.where === spec.where && l.key === spec.key && (spec.where !== 'fx' || l.fx === spec.fx.id));
+    const mine = links(spec.holder).filter((l) => l.where === spec.where && l.key === spec.key && (spec.where === 'inst' || l.fx === spec.fx.id));
     row.classList.toggle('modded', mine.length > 0);
     if (mine.length) row.style.setProperty('--mod', TYPES[(list(spec.holder).find((m) => m.id === mine[0].mod) || { type: 'env' }).type].colour);
     const svg = dial && dial.querySelector('svg');

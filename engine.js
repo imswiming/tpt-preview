@@ -241,8 +241,9 @@
       params: () => ({ mix: 1, hitMs: 80, attackDb: 0, sustainDb: 0, driveDb: 0, pitchAmount: 0, layer: 0, layerDb: -12, layerHz: 55, layerMs: 180, noiseHz: 6000, noiseMs: 25, pitchEnv: [[0, 24], [0.2, 0], [1, 0]] }),
       get choices() { return { layer: ['None', 'Sine thump', 'Noise click', 'Thump and click'] }; },
       // Works from the hit markers, which the player is given along with the settings.
-      live: (p) => ({ type: 'transient', ...p }),
-      apply: (DSP, t, sr, p, onsets) => DSP.transientDesign(t, sr, p, onsets || []),
+      // With `spectral` on it finds the hits itself and works per frequency (BlockFx.hitStream).
+      live: (p) => ({ type: p.spectral ? 'hitspec' : 'transient', ...p }),
+      apply: (DSP, t, sr, p, onsets) => (p.spectral ? (root.BlockFx || require('./blockfx.js')).hitApply(t, sr, p) : DSP.transientDesign(t, sr, p, p.useHits || onsets || [])),
     },
     sublevel: {
       name: 'Sub leveler', controls: [['freqHz', 'Below', 30, 300, 1, 120, ' Hz'], ['targetDb', 'Target', -40, -3, 0.5, -20, ' dB'],
@@ -585,6 +586,18 @@
   // A short sound on a long timeline is mostly silence after it: only the part with sound (and two
   // seconds for filters to ring out) is worked on. The start is left where it is, so anything that
   // goes by position in the song is unchanged. Plugins may ring for longer, so they get it all.
+  // The largest a setting gets, with its curves and modulators.
+  const most = (fx, key) => [...(fx.auto || []), ...(fx.curves || [])].reduce((v, a) => (a.key === key && a.points?.length ? Math.max(v, ...[a.max].filter(Number.isFinite)) : v),
+    (fx.mods || []).reduce((v, m) => (m.key === key && m.on !== false ? Math.max(v, ...[m.min, m.max].filter(Number.isFinite)) : v), fx.params[key] || 0));
+  // How often something fed back goes round before it is 60 dB down.
+  const passes = (feedback) => (feedback > 0 ? Math.log(0.001) / Math.log(Math.min(0.97, feedback)) : 0);
+  // Seconds an echo or a reverb goes on after the sound.
+  function echoTail(fx) {
+    if (fx.type === 'delayfx') return (most(fx, 'timeMs') / 1000) * (1 + passes(most(fx, 'feedback')));
+    if (fx.type === 'reverb') return most(fx, 'preMs') / 1000 + most(fx, 'decay') * Math.max(1, most(fx, 'bass'));
+    if (fx.type === 'flanger') return (Math.max(43, most(fx, 'delayMs')) * 2 * passes(Math.abs(most(fx, 'feedback')))) / 1000;
+    return 0;
+  }
   function chainSpan(track, sr, on) {
     const total = track[0].length;
     if (inside(on).some((fx) => fx.type === 'vst')) return total;
@@ -605,7 +618,8 @@
     const patched = inside(on).reduce((s, f) => s + (f.type === 'patch' && f.params.patch ? (root.Modular || require('./modular.js')).ringing(f.params.patch) : 0), 0);
     // (And whatever else says it rings on.)
     const tails = inside(on).reduce((s, f) => s + (FX[f.type]?.more?.tail ? FX[f.type].more.tail(f.params) : 0), 0);
-    end += Math.round((2 + rung + echoed + patched + tails + ringing / 1000) * sr);
+    const ringOn = inside(on).reduce((s, f) => s + echoTail(f), 0);
+    end += Math.round((2 + rung + echoed + patched + tails + ringOn + ringing / 1000) * sr);
     return end > 0.8 * total ? total : end;
   }
   function applyChain(DSP, track, sr, chain, onsets) {

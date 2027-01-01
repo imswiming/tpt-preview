@@ -91,15 +91,19 @@ function feedMods() {
   // Spectral Blocks' bands have their own modulators too.
   const blockBands = (holder) => (holder.fx || []).filter((f) => f.type === 'blockfx').flatMap((f) => f.params.slots || []);
   // (Those set to follow their signal have its window worked out once they have been fed.)
+  // (Modulators on modulators are fed like any other; those on a macro listen as the master's do.)
+  const deep = (list) => list.flatMap((o) => [o, ...deep((o.mods || []).filter((m) => m.mods && m.mods.length))]);
+  const owners = (holder) => deep([...(holder.fx || []), ...eqBands(holder), ...blockBands(holder),
+    ...(holder === state.masterTrack ? state.macros || [] : [])]);
   queueMicrotask(() => {
-    for (const holder of holders) for (const fx of [...(holder.fx || []), ...eqBands(holder), ...blockBands(holder)]) for (const m of fx.mods || []) {
+    for (const holder of holders) for (const fx of owners(holder)) for (const m of fx.mods || []) {
       const span = m.auto && modSpan(m);
       if (span) m.from = span;
     }
   });
   for (const holder of holders) {
     for (const fx of holder.fx || []) followNotes(fx);
-    for (const fx of [...(holder.fx || []), ...[...eqBands(holder), ...blockBands(holder)].map((b) => ({ mods: b.mods }))]) {
+    for (const fx of owners(holder)) {
       for (const m of fx.mods || []) {
         m.bpm = bpm;
         if (m.kind === 'hits') { // the hits of the track it listens to: its notes, for an instrument
@@ -311,6 +315,9 @@ function modPanel(track, fx) {
 }
 // The list for any owner of modulators: `info(key)` says what a setting is called and how far it goes;
 // `refresh` draws the owner again after a change of structure.
+// The settings of each kind of modulator that are read as the song goes (so can be modulated).
+const MOVED_KEYS = { lfo: ['rateHz', 'beatsCustom', 'phase'], seq: ['rateHz', 'beatsCustom', 'glide'], hits: ['shift', 'attack', 'hold', 'release'],
+  pitch: ['shift', 'lowNote', 'highNote', 'glide'], vel: ['shift', 'glide'] };
 function modList(fx, info, track, refresh) {
   const mods = (fx.mods || []).filter((m) => !m.hidden);
   const head = make('button', { className: 'modHead', textContent: `${fx.modOpen ? '▾' : '▸'} Modulation${mods.length ? ` (${mods.length})` : ''}`,
@@ -320,13 +327,19 @@ function modList(fx, info, track, refresh) {
   if (!mods.length) panel.append(make('small', { textContent: 'Right-click a setting to add an LFO, or an envelope follower that follows how loud a track is.' }));
   const other = state.tracks.filter((t) => t !== track);
   for (const m of mods) {
-    const [, lo, hi, step, unit] = info(m.key);
+    const [, lo, hi, step, unit] = info(m.key), own = {};
     const dial = (label, key, min, max, stepBy, show, title) => {
       const input = make('input', { type: 'range', min, max, step: stepBy, value: m[key] ?? min });
       const out = make('output', { textContent: show(Number(input.value)) });
       input.knobDefault = { amp: 1, ...KIND_DEFAULTS[m.kind || 'lfo'] }[key];
       input.oninput = () => { m[key] = Number(input.value); out.textContent = show(m[key]); audioChanged(); };
-      return make('label', { title }, label, input, out);
+      const box = make('label', { title }, label, input, out);
+      // A setting read as the song goes can be modulated in its turn.
+      if ((MOVED_KEYS[m.kind || 'lfo'] || []).includes(key) || key === 'amp') {
+        own[key] = [`${m.label} ${label}`, Number(min), Number(max), Number(stepBy), ''];
+        box.oncontextmenu = (e) => { e.stopPropagation(); modMenuFor(e, m, (k) => own[k], key, refresh); };
+      }
+      return box;
     };
     const pick = (key, entries, change) => {
       const list = make('select');
@@ -455,6 +468,15 @@ function modList(fx, info, track, refresh) {
     }
     m.amp = m.amp ?? 1;
     row.append(dial('Amplitude', 'amp', 0, 4, 0.01, (v) => `×${v}`, 'Multiplies what this modulator sends'));
+    if (m.mods && m.mods.length) {
+      m.modOpen = m.modOpen ?? true;
+      // (A setting whose dial is not showing just now still has its name and range.)
+      const about = (k) => own[k] || [`${m.label} ${k}`, 0, 1, 0.01, ''];
+      const inner = modList(m, about, track, refresh);
+      inner.style.gridColumn = '1 / -1';
+      inner.classList.add('modNested');
+      row.append(inner);
+    }
     panel.append(row);
   }
   return panel;
@@ -538,9 +560,10 @@ function drawModPreviews() {
   for (const [canvas, { m, track }] of modPreviews) {
     if (!canvas.isConnected) { modPreviews.delete(canvas); continue; }
     if (!canvas.clientWidth) continue;
+    const now_ = DSP.moved(m, at, state.sr); // (as its own modulators have it just now)
     const { g, w, h, ratio } = fit(canvas), pad = 5 * ratio, top = pad, bottom = h - pad;
     if (m.kind === 'hits' || m.kind === 'pitch' || m.kind === 'vel') { drawHitView(g, w, h, ratio, m, track, at); continue; }
-    if (m.kind === 'seq') { drawSteps(g, w, h, m, at); continue; }
+    if (m.kind === 'seq') { drawSteps(g, w, h, now_, at); continue; }
     if (m.kind === 'resbank' || m.kind === 'physics') continue;
     g.fillStyle = '#15171b';
     g.fillRect(0, 0, w, h);
@@ -553,7 +576,7 @@ function drawModPreviews() {
     if (m.kind === 'lfo') {
       for (let x = 0; x <= w; x++) { const u = DSP.lfoShape(m, x / w, 0); if (x) g.lineTo(x, y(u)); else g.moveTo(x, y(u)); }
       g.stroke();
-      const p = DSP.lfoCycles(m, at, state.sr), now = DSP.lfoShape(m, p - Math.floor(p), Math.floor(p));
+      const p = DSP.lfoCycles(now_, at, state.sr), now = DSP.lfoShape(m, p - Math.floor(p), Math.floor(p));
       g.fillStyle = '#fff';
       g.fillRect((p - Math.floor(p)) * w - ratio / 2, 0, ratio, h);
       g.beginPath();

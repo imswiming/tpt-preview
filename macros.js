@@ -66,6 +66,24 @@ function macroPush(m) {
   Frame.ask(macroApply);
 }
 
+// A macro's knob or dot can have modulators of its own (m.mods, on 'x' or 'y'). What one of its
+// settings then does over the song is handed to the effect as data (see ModRack.compile).
+function macroDriven(fx) {
+  const out = [];
+  for (const m of state.macros || []) {
+    if (!(m.mods || []).some((q) => q.on !== false)) continue;
+    for (const t of m.targets) {
+      const axis = m.kind === 'knob' ? 'x' : t.axis || 'x';
+      if (!m.mods.some((q) => q.key === axis && q.on !== false) || macroFind(t)?.fx !== fx || !Engine.modKeys(fx.type).includes(t.key)) continue;
+      const [, , step] = macroRange(t, { fx });
+      out.push({ kind: 'macro', key: t.key, axis, x: m.x, y: m.y, lo: t.min, hi: t.max, min: Math.min(t.min, t.max), max: Math.max(t.min, t.max), step, invert: !!t.invert, mods: m.mods });
+    }
+  }
+  return out;
+}
+const macroModInfo = (m) => (key) => [`${m.name} ${m.kind === 'knob' ? '' : key.toUpperCase()}`.trim(), 0, 1, 0.001, ''];
+const macroModMenu = (e, m, key) => { e.preventDefault(); e.stopPropagation(); modMenuFor(e, m, macroModInfo(m), key, () => { audioChanged(); macroDraw(); }); };
+
 function macroTargetRows(m, card) {
   const box = make('div', { className: 'macroTargets' });
   const holderOptions = () => macroHolders().map(([h, key]) => new Option(key === 'master' ? 'Master' : h.name, key));
@@ -144,30 +162,65 @@ function macroCard(m) {
   const name = make('input', { value: m.name, title: 'Name' });
   name.onchange = () => { m.name = name.value; };
   const head = make('div', { className: 'macroHead' }, name, make('button', { textContent: '✕', title: 'Delete this macro', onclick: () => { state.macros.splice(state.macros.indexOf(m), 1); macroDraw(); } }));
-  let control;
+  let control, xyKnobs = null, show = () => {}, redraw = (set) => { control.value = set.x ?? m.x; };
   if (m.kind === 'knob') {
     control = make('input', { type: 'range', min: 0, max: 1, step: 0.005, value: m.x, className: 'macroKnob' });
     control.knobDefault = 0.5;
     control.oninput = () => { m.x = Number(control.value); macroPush(m); };
+    control.oncontextmenu = (e) => macroModMenu(e, m, 'x');
+    control.title = 'Right-click to modulate it';
   } else {
-    control = make('canvas', { className: 'macroPad', width: 160, height: 160, title: 'Drag: across is X, up is Y' });
-    const paint = () => {
+    control = make('canvas', { className: 'macroPad', width: 160, height: 160, title: 'Drag: across is X, up is Y. Right-click to modulate X or Y' });
+    const paint = (x = m.x, y = m.y) => {
       const g = control.getContext('2d');
       g.fillStyle = '#15171b'; g.fillRect(0, 0, 160, 160);
       g.strokeStyle = '#2a2f38'; g.beginPath(); g.moveTo(80, 0); g.lineTo(80, 160); g.moveTo(0, 80); g.lineTo(160, 80); g.stroke();
-      g.fillStyle = '#ff9d2e'; g.beginPath(); g.arc(m.x * 160, (1 - m.y) * 160, 8, 0, 7); g.fill();
+      g.fillStyle = '#ff9d2e'; g.beginPath(); g.arc(x * 160, (1 - y) * 160, 8, 0, 7); g.fill();
     };
     const put = (e) => {
       const b = control.getBoundingClientRect();
       m.x = Math.max(0, Math.min(1, (e.clientX - b.left) / b.width));
       m.y = Math.max(0, Math.min(1, 1 - (e.clientY - b.top) / b.height));
-      paint(); macroPush(m);
+      paint(); show(); macroPush(m);
     };
-    control.onpointerdown = (e) => { control.setPointerCapture(e.pointerId); put(e); control.onpointermove = put; control.onpointerup = () => { control.onpointermove = null; }; };
-    requestAnimationFrame(paint);
+    control.onpointerdown = (e) => { if (e.button) return; control.setPointerCapture(e.pointerId); put(e); control.onpointermove = put; control.onpointerup = () => { control.onpointermove = null; }; };
+    control.oncontextmenu = (e) => {
+      // Which way first, then which modulator.
+      e.preventDefault(); e.stopPropagation(); closeModMenu();
+      const at = { clientX: e.clientX, clientY: e.clientY };
+      modMenuBox = make('div', { className: 'modMenu' }, ...['x', 'y'].map((key) => make('button', { textContent: `Modulate ${key.toUpperCase()}…`,
+        onclick: () => modMenuFor({ ...at, preventDefault() {} }, m, macroModInfo(m), key, () => { audioChanged(); macroDraw(); }) })));
+      Object.assign(modMenuBox.style, { left: `${at.clientX}px`, top: `${at.clientY}px` });
+      document.body.append(modMenuBox);
+    };
+    // X and Y as knobs of their own, in step with the dot.
+    const knobs = ['x', 'y'].map((key) => {
+      const input = make('input', { type: 'range', min: 0, max: 1, step: 0.001, value: m[key] });
+      input.knobDefault = 0.5;
+      input.oninput = () => { m[key] = Number(input.value); paint(); macroPush(m); };
+      input.oncontextmenu = (e) => macroModMenu(e, m, key);
+      return input;
+    });
+    show = (x = m.x, y = m.y) => { knobs[0].value = x; knobs[1].value = y; };
+    xyKnobs = make('div', { className: 'macroXy' }, ...knobs.map((input, i) => make('label', {}, i ? 'Y ' : 'X ', input)));
+    redraw = (set) => { const x = set.x ?? m.x, y = set.y ?? m.y; paint(x, y); show(x, y); };
+    requestAnimationFrame(() => paint());
+  }
+  // Modulated, the dot and knobs go where the song has them.
+  if (m.mods && m.mods.length) {
+    const follow = () => {
+      if (!card.isConnected) return;
+      if (state.sr) redraw(DSP.modValues(m.mods, position(), state.sr, m));
+      requestAnimationFrame(follow);
+    };
+    requestAnimationFrame(follow);
   }
   const toggle = make('button', { className: 'macroToggle', textContent: `${m.open ? '▾' : '▸'} Settings it moves (${m.targets.length})`, onclick: () => { m.open = !m.open; macroDraw(); } });
-  card.append(head, control, toggle);
+  card.append(head, control, ...(xyKnobs ? [xyKnobs] : []), toggle);
+  if (m.mods && m.mods.length) {
+    m.modOpen = m.modOpen ?? true;
+    card.append(modList(m, macroModInfo(m), state.masterTrack, () => { audioChanged(); macroDraw(); }));
+  }
   if (m.open) card.append(macroTargetRows(m, card));
   return card;
 }

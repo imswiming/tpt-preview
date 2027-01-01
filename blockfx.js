@@ -535,7 +535,229 @@
     return out;
   }
 
-  const api = { SLOTS, HARMONICS, BLOCKS, OVERLAPS, LOW, HIGH, TYPES, MASKS, FACTORY, fresh, slot, blockOf, delayOf, latency, reach, semisOf, hzShiftOf, noteOf, noteHz, thresholdDbOf, contrastOf, detectPitch, stream, apply };
+  // ------------------------------------------------------------------ the transient designer, spectrally
+  // The transient designer with "Spectral" on. Short blocks are put through the same windows and
+  // ranges as the slots above, but only round each hit, which it finds itself: from `specBefore` ms
+  // ahead of a hit to `specAfter` ms past it, fading in over `specAttack` ms and out over
+  // `specRelease` ms. Inside that, the frequencies that jumped at the hit get `attackDb` and the
+  // others `sustainDb`, each band adding its own. Outside it the sound is handed on untouched.
+  const HIT_MARGIN = 0.002, HIT_BANDS = 8;
+  const HIT_DEFAULTS = { specBefore: 5, specAfter: 60, specAttack: 2, specRelease: 30, specBlock: 1, specBands: 3 };
+  function hitShape(p, sr) {
+    const ms = (key, most) => Math.round((clamp(+(p[key] ?? HIT_DEFAULTS[key]) || 0, 0, most) / 1000) * sr);
+    const n = BLOCKS[clamp(Math.round(p.specBlock ?? 1), 0, 3)], hop = n / 4;
+    const before = ms('specBefore', 200), after = ms('specAfter', 1000), fadeIn = ms('specAttack', 200), fadeOut = ms('specRelease', 1000);
+    const early = Math.ceil(before / hop) + 3; // blocks looked ahead of the one being made
+    // (With a threshold, a hit's level is read for a moment before it is judged.)
+    const margin = (p.trigDb ?? -60) > -60 ? 0.012 : HIT_MARGIN;
+    const late = Math.max(n + early * hop, before + fadeIn + Math.round(margin * sr));
+    return { n, hop, before, after, fadeIn, fadeOut, early, late };
+  }
+  const hitLatency = (p, sr) => hitShape(p, sr).late;
+  const hitReach = (p, sr) => { const { late } = hitShape(p, sr); return { past: late + sr, ahead: late }; };
+  const hitBandCount = (p) => clamp(Math.round(p.specBands ?? HIT_DEFAULTS.specBands), 1, HIT_BANDS);
+  // The range of band i of `count`: equal shares of the octaves from 20 Hz to 20 kHz.
+  const hitBandRange = (i, count) => [LOW * (HIGH / LOW) ** (i / count), LOW * (HIGH / LOW) ** ((i + 1) / count)];
+
+  // `songOf` says where in the song a sample of the stream is (it goes round with a loop).
+  function hitStream(sr, at = 0, songOf = (s) => s) {
+    const DSP = DSPof();
+    let pos = at, n = 0, early = -1, ws = null, frames = null, size = 0, mask = 0, made = 0;
+    let inp = null, ola = null, slow = null, held = null, until = null, gain = null, rise = null, fall = null;
+    let weights = null, bands = 0, strong = null;
+    // Where hits are: a quick follower jumping well above a slower one, on the sound itself and on
+    // its sample-to-sample changes (so a hat over a held bass is still seen).
+    const followers = [0, 1].map(() => ({ fast: 0, slow: 0 }));
+    const hits = [];
+    let last = -1e9, latest = null, prevL = 0, prevR = 0;
+    const fall30 = Math.exp(-1 / (0.03 * sr)), up = 1 - Math.exp(-1 / (0.03 * sr)), down = 1 - Math.exp(-1 / (0.08 * sr));
+
+    function detect(l, r) {
+      const x = [Math.max(Math.abs(l), Math.abs(r)), Math.max(Math.abs(l - prevL), Math.abs(r - prevR))];
+      prevL = l; prevR = r;
+      let found = false;
+      for (let b = 0; b < 2; b++) {
+        const f = followers[b];
+        f.fast = Math.max(x[b], f.fast * fall30);
+        if (f.fast > 2 * f.slow && f.fast > 0.005) found = true;
+        f.slow += (f.fast - f.slow) * (f.fast > f.slow ? up : down);
+      }
+      if (found) {
+        if (pos - last > 0.04 * sr) { latest = { at: pos - Math.round(0.001 * sr), peak: 0 }; hits.push(latest); }
+        last = pos;
+      }
+      if (latest && pos - latest.at < 0.011 * sr) latest.peak = Math.max(latest.peak, x[0]);
+    }
+
+    function resize(p, shape) {
+      n = shape.n; early = shape.early;
+      ws = workspace(n);
+      size = 1;
+      while (size < shape.late + 2 * n + 16) size *= 2;
+      mask = size - 1;
+      inp = [new Float32Array(size), new Float32Array(size)];
+      ola = [new Float64Array(size), new Float64Array(size)];
+      const F = () => new Float32Array(ws.h);
+      frames = Array.from({ length: early + 1 }, () => ({ X: [F(), F(), F(), F()], t: F() }));
+      slow = F(); held = F(); strong = F(); gain = F(); rise = F(); fall = F();
+      until = new Float64Array(ws.h);
+      made = 0;
+      bands = 0;
+    }
+
+    // Each band's share of each bin.
+    function ranges(count) {
+      bands = count;
+      weights = Array.from({ length: count }, (_, i) => {
+        const w = new Float64Array(ws.h), [lo, hi] = hitBandRange(i, count);
+        rangeWeights({ lo: i ? lo : LOW, hi: i < count - 1 ? hi : HIGH }, w, sr / n, count > 1 ? 0.25 : 0);
+        return w;
+      });
+    }
+
+    // The block ending with the newest sample: its spectra, and how much each bin has just jumped.
+    function analyse(frame, hop) {
+      const start = pos + 1 - n, { re, im, h } = ws, window = windowOf(n), [Lr, Li, Rr, Ri] = frame.X;
+      for (let i = 0; i < n; i++) {
+        const k = (start + i) & mask;
+        re[i] = inp[0][k] * window[i];
+        im[i] = inp[1][k] * window[i];
+      }
+      DSP.fft(re, im);
+      const sum = ws.sum;
+      sum[0] = 0;
+      for (let k = 0; k < h; k++) {
+        const j = (n - k) % n;
+        Lr[k] = (re[k] + re[j]) / 2; Li[k] = (im[k] - im[j]) / 2;
+        Rr[k] = (im[k] + im[j]) / 2; Ri[k] = (re[j] - re[k]) / 2;
+        sum[k + 1] = sum[k] + Lr[k] * Lr[k] + Li[k] * Li[k] + Rr[k] * Rr[k] + Ri[k] * Ri[k];
+      }
+      // Levels are read over a few neighbouring bins, so that noise does not count as a row of hits.
+      const follow = 1 - Math.exp(-hop / (0.04 * sr)), floor = n * 5e-5;
+      for (let k = 0; k < h; k++) {
+        const half = Math.max(3, Math.round(k * 0.06)), a = Math.max(0, k - half), b = Math.min(h, k + half + 1);
+        const m = Math.sqrt(Math.max(0, sum[b] - sum[a]) / (b - a));
+        frame.t[k] = clamp((20 * Math.log10((m + 1e-12) / (slow[k] + floor)) - 3) / 9, 0, 1);
+        slow[k] += (m - slow[k]) * follow;
+      }
+    }
+
+    // The block `early` blocks back, with each bin turned up or down, added into what comes out.
+    function synthesise(p, drive, shape) {
+      const { n: N, hop } = shape, { re, im, h } = ws, window = windowOf(N);
+      const j = made - early, frame = frames[j % (early + 1)];
+      const start = pos + 1 - early * hop - N;
+      const count = hitBandCount(p);
+      if (count !== bands) ranges(count);
+      const now = Math.max(0, start + N / 2), att = drive.attAt(now), sus = drive.susAt(now);
+      rise.fill(0); fall.fill(0);
+      for (let i = 0; i < count; i++) {
+        const set = (p.specBandSet && p.specBandSet[i]) || {}, on = set.on !== false;
+        const a = on ? att * db(set.attackDb || 0) : 1, s = on ? sus * db(set.sustainDb || 0) : 1, w = weights[i];
+        for (let k = 0; k < h; k++) { rise[k] += w[k] * a; fall[k] += w[k] * s; }
+      }
+      // A bin counts as part of the hit if it jumps within the blocks ahead, and for `after` past it.
+      strong.set(frame.t);
+      for (let i = 1; i <= early; i++) {
+        const t = frames[(j + i) % (early + 1)].t;
+        for (let k = 0; k < h; k++) if (t[k] > strong[k]) strong[k] = t[k];
+      }
+      const stay = Math.ceil((shape.after + shape.fadeOut) / hop);
+      for (let k = 0; k < h; k++) {
+        if (frame.t[k] >= held[k] || j > until[k]) { held[k] = frame.t[k]; until[k] = j + stay; }
+        const t = Math.max(strong[k], held[k]);
+        gain[k] = fall[k] + (rise[k] - fall[k]) * t;
+      }
+      const [Lr, Li, Rr, Ri] = frame.X;
+      for (let k = 0; k < h; k++) {
+        const g = gain[k], lr = Lr[k] * g, li = k && k < h - 1 ? Li[k] * g : 0, rr = Rr[k] * g, ri = k && k < h - 1 ? Ri[k] * g : 0;
+        re[k] = lr - ri; im[k] = li + rr;
+        if (k && k < h - 1) { re[N - k] = lr + ri; im[N - k] = rr - li; }
+      }
+      DSP.fft(re, im, true);
+      for (let i = 0; i < N; i++) {
+        const k = (start + i) & mask, g = window[i] * 0.5; // four overlaps, windowed twice
+        ola[0][k] += re[i] * g;
+        ola[1][k] += im[i] * g;
+      }
+    }
+
+    // How far into a hit's window sample s is: 0 outside, 1 from `before` to `after`.
+    function open(s, p, shape) {
+      const { before, after, fadeIn, fadeOut } = shape;
+      const shapeAt = (x, o) => {
+        const from = o - before, to = o + after;
+        if (x < from - fadeIn || x >= to + fadeOut) return 0;
+        return x < from ? (x - from + fadeIn + 1) / (fadeIn + 1) : x < to ? 1 : 1 - (x - to + 1) / (fadeOut + 1);
+      };
+      let most = 0;
+      if (p.useHits) { // the markers it was given, in order
+        const list = p.useHits, x = songOf(s);
+        let lo = 0, hi = list.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid] + after + fadeOut > x) hi = mid; else lo = mid + 1; }
+        for (let i = lo; i < list.length && list[i] - before - fadeIn <= x; i++) most = Math.max(most, shapeAt(x, list[i]));
+        return most;
+      }
+      // Those it found itself, but for the quiet ones and the places it is told to pass over.
+      while (hits.length && s >= hits[0].at + after + fadeOut) hits.shift();
+      const least = (p.trigDb ?? -60) > -60 ? db(p.trigDb) : 0;
+      for (const hit of hits) {
+        if (s < hit.at - before - fadeIn) break;
+        if (hit.peak < least && least) continue;
+        if (p.skipHits) { const x = songOf(hit.at); if (p.skipHits.some((o) => Math.abs(o - x) <= 0.02 * sr)) continue; }
+        most = Math.max(most, shapeAt(s, hit.at));
+      }
+      return most;
+    }
+
+    // As many samples out as in, `hitLatency(p, sr)` samples late.
+    function process(p, left, right, out) {
+      const shape = hitShape(p, sr);
+      if (shape.n !== n || shape.early !== early || shape.late + 2 * shape.n + 16 > size) resize(p, shape);
+      const drive = DSP.transientDrive(p, sr, { mix: p.mix ?? 1, attackDb: p.attackDb || 0, sustainDb: p.sustainDb || 0, driveDb: 0, pitchAmount: 0, layerHz: 55, noiseHz: 6000 });
+      if (!out) out = [new Float32Array(left.length), new Float32Array(left.length)];
+      for (let i = 0; i < left.length; i++) {
+        const l = left[i], r = right[i];
+        inp[0][pos & mask] = l;
+        inp[1][pos & mask] = r;
+        detect(l, r);
+        if (((pos + 1) & (shape.hop - 1)) === 0) {
+          analyse(frames[made % (early + 1)], shape.hop);
+          if (made >= early) synthesise(p, drive, shape);
+          made++;
+        }
+        const s = pos - shape.late, k = s & mask;
+        const dryL = inp[0][k], dryR = inp[1][k], wetL = ola[0][k], wetR = ola[1][k];
+        ola[0][k] = ola[1][k] = 0;
+        const e = open(s, p, shape), by = e > 0 ? e * drive.mixAt(Math.max(0, s)) : 0;
+        out[0][i] = by ? dryL + (wetL - dryL) * by : dryL;
+        out[1][i] = by ? dryR + (wetR - dryR) * by : dryR;
+        pos++;
+      }
+      return out;
+    }
+    return { process };
+  }
+
+  // A whole recording through it, from its start and in time with it.
+  function hitApply(track, sr, p) {
+    const l = track[0], r = track[1] || track[0], total = l.length, late = hitLatency(p, sr), s = hitStream(sr);
+    const out = [new Float32Array(total), new Float32Array(total)], PIECE = 4096;
+    const a = new Float32Array(PIECE), b = new Float32Array(PIECE), made = [new Float32Array(PIECE), new Float32Array(PIECE)];
+    for (let done = 0; done < total + late; done += PIECE) {
+      a.fill(0);
+      b.fill(0);
+      if (done < total) { a.set(l.subarray(done, done + PIECE)); b.set(r.subarray(done, done + PIECE)); }
+      s.process(p, a, b, made);
+      for (let c = 0; c < 2; c++) {
+        const from = Math.max(0, late - done), to = Math.min(PIECE, late + total - done);
+        if (to > from) out[c].set(made[c].subarray(from, to), done + from - late);
+      }
+    }
+    return track.length > 1 ? out : [out[0]];
+  }
+
+  const api = { HIT_DEFAULTS, HIT_BANDS, hitShape, hitLatency, hitReach, hitBandCount, hitBandRange, hitStream, hitApply, SLOTS, HARMONICS, BLOCKS, OVERLAPS, LOW, HIGH, TYPES, MASKS, FACTORY, fresh, slot, blockOf, delayOf, latency, reach, semisOf, hzShiftOf, noteOf, noteHz, thresholdDbOf, contrastOf, detectPitch, stream, apply };
   api.source = String(blockFxModule); // for the audio thread and the workers (after DSP's)
   if (typeof module !== 'undefined') module.exports = api;
   else root.BlockFx = api;

@@ -2780,8 +2780,42 @@
 
   // Settings moved by hits are worked in blocks this short: they move in milliseconds.
   const HIT_BLOCK = 32;
-  const quick = (mods) => !!mods && mods.some((m) => (m.kind === 'hits' || m.kind === 'pitch' || m.kind === 'vel') && m.on !== false);
+  const quick = (mods) => !!mods && mods.some((m) => (m.kind === 'hits' || m.kind === 'pitch' || m.kind === 'vel' || quick(m.mods)) && m.on !== false);
+  // ------------------------------------------------- modulators on modulators
+  // A modulator (or a compiled source) may carry `mods` of its own: they move its settings at each
+  // moment it is read. A moved rate is added up from the start of the song (every RATE_STEP samples),
+  // so the cycle runs on smoothly, and comes out the same wherever it is asked from.
+  const RATE_STEP = 8, RATE_MARK = 512;
+  const rateKept = new WeakMap(); // the mods list -> { text, marks (cycles at each mark), at, sum }
+  function cyclesMoved(m, at, sr) {
+    const rate = (t) => {
+      const p = { ...m, ...modValues(m.mods, t, sr, m), mods: null, phase: 0, turned: null };
+      return lfoCycles(p, 1, sr); // cycles a sample
+    };
+    if (at <= 0) return at * rate(0);
+    const text = JSON.stringify([sr, m.rateHz, m.beats, m.beatsCustom, m.bpm, m.mods], (k, v) => (ArrayBuffer.isView(v) ? v.length : v));
+    let kept = rateKept.get(m.mods);
+    if (!kept || kept.text !== text) rateKept.set(m.mods, (kept = { text, marks: [0], at: 0, sum: 0 }));
+    const step = Math.floor(at / RATE_STEP), mark = Math.min(Math.floor(step / RATE_MARK), kept.marks.length - 1);
+    let k = mark * RATE_MARK, sum = kept.marks[mark];
+    if (kept.at <= step && kept.at > k) { k = kept.at; sum = kept.sum; }
+    for (; k < step; k++) {
+      sum += RATE_STEP * rate((k + 0.5) * RATE_STEP);
+      if ((k + 1) % RATE_MARK === 0) kept.marks[(k + 1) / RATE_MARK] = sum;
+    }
+    kept.at = step;
+    kept.sum = sum;
+    return sum + (at - step * RATE_STEP) * rate((step * RATE_STEP + at) / 2);
+  }
+  // The modulator as it is at sample `at`.
+  function moved(m, at, sr, voice) {
+    if (!m.mods || !m.mods.length) return m;
+    const set = modValues(m.mods, at, sr, m, voice), p = { ...m, ...set, mods: null };
+    if ('rateHz' in set || 'beatsCustom' in set) p.turned = (t) => cyclesMoved(m, t, sr);
+    return p;
+  }
   const lfoCycles = (m, at, sr) => {
+    if (m.turned) return m.turned(at) + (m.phase || 0) / 360;
     const beats = m.beats < 0 ? m.beatsCustom || 1 : m.beats;
     return (beats ? (at / sr) * ((m.bpm || 120) / 60) / beats : (at / sr) * (m.rateHz ?? 1)) + (m.phase || 0) / 360;
   };
@@ -2908,7 +2942,14 @@
   // What a modulator says (0..1) at sample `at` of the song. `voice` is a note being played,
   // { start, held } in samples, with its pitch and velocity: envelopes (and retriggered LFOs) then
   // follow that note alone.
-  function sourceValue(m, at, sr, voice) {
+  function sourceValue(given, at, sr, voice) {
+    const m = moved(given, at, sr, voice), u = rawValue(m, at, sr, voice);
+    if (m.amp === undefined || m.amp === 1) return u;
+    // (Its amount: an LFO swings about its middle.)
+    const middle = m.type === 'lfo' ? 0.5 : 0;
+    return Math.min(1, Math.max(0, middle + (u - middle) * m.amp));
+  }
+  function rawValue(m, at, sr, voice) {
     if (m.type === 'follow') return envAt(m, at);
     if (m.type === 'note') {
       if (!m.own || !voice) return pitchAt(m, at, sr);
@@ -2928,7 +2969,7 @@
       if (voice) since = at - voice.start;
       else { const k = triggerAt(m.trig, at); if (k >= 0) since = at - m.trig[2 * k]; }
     }
-    const cycles = lfoCycles(m, since, sr) + shift, cycle = Math.floor(cycles);
+    const cycles = (m.turned ? m.turned(at) - m.turned(at - since) + (m.phase || 0) / 360 : lfoCycles(m, since, sr)) + shift, cycle = Math.floor(cycles);
     return lfoHeight(m, cycles - cycle, cycle);
   }
 
@@ -2953,6 +2994,16 @@
   }
   // The samples at which it sends a trigger, over the first `total` of the song: each step that has one.
   function seqHits(m, total, sr) {
+    if (m.mods && m.mods.length) { // its speed or steps may move: looked at as it goes
+      const out = [];
+      let last = null;
+      for (let at = 0; at < total && out.length < 100000; at += 32) {
+        const p = moved(m, at, sr), n = Math.max(1, Math.round(p.steps || 8)), k = Math.floor(lfoCycles(p, at, sr) + 1e-9);
+        if (k !== last && (!p.trig || p.trig[((k % n) + n) % n])) out.push(at);
+        last = k;
+      }
+      return out;
+    }
     const n = Math.max(1, Math.round(m.steps || 8)), first = lfoCycles(m, 0, sr), per = lfoCycles(m, sr, sr) - first;
     const out = [];
     if (!(per > 0)) return out;
@@ -3007,10 +3058,17 @@
     }
     return out;
   }
-  const modSignal = (m, at, sr) => (m.kind === 'seq' ? seqAt(m, at, sr) : m.kind === 'env' || m.kind === 'resbank' || m.kind === 'physics' ? envAt(m, at) : m.kind === 'hits' ? hitAt(m, at, sr) : m.kind === 'pitch' || m.kind === 'vel' ? pitchAt(m, at, sr) : lfoAt(m, at, sr));
+  const modSignal = (m, at, sr) => (m.mods && m.mods.length ? modSignal(moved(m, at, sr), at, sr) : m.kind === 'seq' ? seqAt(m, at, sr) : m.kind === 'env' || m.kind === 'resbank' || m.kind === 'physics' ? envAt(m, at) : m.kind === 'hits' ? hitAt(m, at, sr) : m.kind === 'pitch' || m.kind === 'vel' ? pitchAt(m, at, sr) : lfoAt(m, at, sr));
   // A setting with its assignments: `link` is { lo, hi, log, base, parts: [{ depth, src }] }. Each
   // adds `depth` of the whole range, times what its modulator says.
   function linkValue(link, base, at, sr, voice) {
+    // (A macro whose knob or dot is modulated: `axis` of it, over the range the setting was given.)
+    if (link.kind === 'macro') {
+      let u = modValues(link.mods, at, sr, link, voice)[link.axis] ?? link[link.axis];
+      if (link.invert) u = 1 - u;
+      const v = link.lo + u * (link.hi - link.lo);
+      return link.step ? Math.round(v / link.step) * link.step : v;
+    }
     // An automation curve drawn for the setting says where it stands; modulators add to that.
     if (link.curve) base = back(link, curveAt(link.curve, at));
     let add = 0;
@@ -3019,12 +3077,13 @@
     return back(link, Math.min(1, Math.max(0, along(link, Math.min(link.hi, Math.max(link.lo, base))) + add)));
   }
 
-  function modValues(mods, at, sr, now) {
+  function modValues(mods, at, sr, now, voice) {
     const out = {};
-    for (const m of mods || []) {
+    for (let m of mods || []) {
       if (m.on === false) continue;
+      if (m.kind === 'macro') { out[m.key] = linkValue(m, 0, at, sr, voice); continue; }
       if (m.kind === 'link') {
-        out[m.key] = linkValue(m, out[m.key] ?? (now && now[m.key]) ?? m.base, at, sr);
+        out[m.key] = linkValue(m, out[m.key] ?? (now && now[m.key]) ?? m.base, at, sr, voice);
         continue;
       }
       if (m.kind === 'notes') {
@@ -3033,6 +3092,7 @@
         if (ms !== null) out[m.key] = Math.min(m.max, Math.max(m.min, ms));
         continue;
       }
+      m = moved(m, at, sr, voice);
       let u = windowed(m.from, modSignal(m, at, sr));
       // The modulator's amplitude: its signal times a gain (an LFO about its middle, so it swings wider).
       if (m.amp !== undefined && m.amp !== 1) {
@@ -4397,7 +4457,7 @@
     return v.buffer;
   }
 
-  const api = { bankSections, bankLevels, seqAt, seqHits, windowed, partValue, modSignal, noteSteps, pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, REVERB_MODES, REVERB_PRESETS, REVERB_START, reverbUpgrade, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, withCurves, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, shiftTones, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
+  const api = { bankSections, bankLevels, seqAt, seqHits, windowed, partValue, modSignal, noteSteps, pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, transientDrive, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, REVERB_MODES, REVERB_PRESETS, REVERB_START, reverbUpgrade, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, withCurves, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, moved, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, shiftTones, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
   api.source = String(dspModule); // for the background worker
   if (typeof module !== 'undefined') module.exports = api;
   else root.DSP = api;

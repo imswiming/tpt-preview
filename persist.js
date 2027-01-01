@@ -114,6 +114,7 @@
     mode: state.mode, sr: state.sr, reference: state.reference, hear: state.hear,
     view: { ...state.view }, cursor: state.cursor, loop: state.loop && [...state.loop],
     regions: plain(state.regions),
+    ignored: plain(state.ignored || []),
     selected: state.selected ? state.tracks.indexOf(state.selected) : -1,
     devices: typeof devicesTab !== 'undefined' && devicesTab,
     masterFx: plain(state.masterTrack.fx),
@@ -228,6 +229,7 @@
     // loaded() starts from the top with the tempo set from the hits: put back what was there.
     state.gridAuto = false;
     state.regions = snap.regions || [];
+    state.ignored = snap.ignored || [];
     state.cursor = snap.cursor || 0;
     state.loop = snap.loop || null;
     setView(snap.view.start, snap.view.length);
