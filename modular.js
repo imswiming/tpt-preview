@@ -1083,8 +1083,10 @@
   // 4×, so that much late). Two inputs can each move one of its controls.
   const dsp = () => root.DSP || require('./dsp.js');
   const BLOCK = 64;
+  const More = root.MoreFx || (typeof require !== 'undefined' && typeof module !== 'undefined' ? require('./morefx.js') : null);
   const APP = { flanger: 'flangerStream', resonator: 'resonatorStream', body: 'bodyStream', formant: 'formantStream', sublevel: 'subLevelStream', compressor: 'compressorStream',
-    multiband: 'multibandStream', trash: 'trashStream', delayfx: 'delayStream', reverb: 'reverbStream', clipper: 'clipper' };
+    multiband: 'multibandStream', trash: 'trashStream', delayfx: 'delayStream', reverb: 'reverbStream', clipper: 'clipper',
+    ...Object.fromEntries(Object.keys(More ? More.defs : {}).map((type) => [type, type])) };
   // Takes samples in and gives the last block's back; `work(in, out)` is called each time one is full.
   function blocked(x, s, work) {
     if (!s.in) { s.in = [new Float32Array(BLOCK), new Float32Array(BLOCK)]; s.out = [new Float32Array(BLOCK), new Float32Array(BLOCK)]; s.at = 0; }
@@ -1125,7 +1127,7 @@
         for (let c = 0; c < 2; c++) for (let n = 0; n < from[c].length; n++) to[c][n] = dsp().clipOne(from[c][n], ceiling, p.softness || 0) * gain;
         return;
       }
-      made = made || (s.effect = s.effect || dsp()[APP[type]](x.sr));
+      made = made || (s.effect = s.effect || (More?.defs[type] ? More.defs[type].stream(x.sr, dsp()) : dsp()[APP[type]](x.sr)));
       const res = made.process(p, from[0], from[1]);
       to[0].set(res[0]);
       to[1].set(res[1] || res[0]);
@@ -1167,16 +1169,26 @@
   const bankSections = (b, sr) => dsp().bankSections(b, sr);
   MODULES.resbank = { name: 'Resonator bank', group: 'Filters', inputs: [['in', 'in'], ['sweep', 'sweep']],
     outputs: ['out', ...Array.from({ length: BANK_MOST }, (_, n) => `node ${n + 1}`)],
-    params: [k('sweep', 'Sweep in × oct', -5, 5, 2), k('a', 'Attack', 0.1, 500, 3, ms, true), k('r', 'Release', 1, 4000, 120, ms, true), k('amount', 'Amount', 0.1, 32, 4, show('×', 1), true), k('level', 'Out level', 0, 2, 1)],
+    params: [k('sweep', 'Sweep in × oct', -5, 5, 2), k('a', 'Attack', 0.1, 500, 3, ms, true), k('r', 'Release', 1, 4000, 120, ms, true), k('amount', 'Amount', 0.1, 32, 4, show('×', 1), true), k('level', 'Out level', 0, 2, 1),
+      // Each node's own shifts, for cables: added to where the node is on the graph.
+      ...Array.from({ length: BANK_MOST }, (_, n) => [k(`f${n + 1}`, `${n + 1}: freq shift (oct)`, -4, 4, 0), k(`q${n + 1}`, `${n + 1}: Q shift (oct)`, -4, 4, 0), k(`l${n + 1}`, `${n + 1}: level shift (dB)`, -48, 48, 0)].map((c) => ({ ...c, node: n }))).flat()],
     make(x, s) {
+      const shifts = new Float64Array(BANK_MOST * 3);
       s.nodes = s.nodes || [];
       let bands = null, moved = null, sr = 0, sets = [];
       return (i, out) => {
         const p = x.p, now = p.bands || BANK_START, sweep = x.wired(1) ? Math.round(i(1) * p.sweep * 96) / 96 : 0;
-        if (now !== bands || sweep !== moved || x.sr !== sr) {
-          bands = now; moved = sweep; sr = x.sr;
-          sets = bands.slice(0, BANK_MOST).map((b) => ({ gain: 10 ** ((b.gain || 0) / 20), sections: bankSections({ ...b, freq: b.freq * 2 ** moved }, sr) }));
+        // (A shift is taken in small steps, so the filters aren't worked out afresh for nothing.)
+        const all = now !== bands || sweep !== moved || x.sr !== sr;
+        if (all) { bands = now; moved = sweep; sr = x.sr; }
+        for (let n = 0; n < BANK_MOST && n < bands.length; n++) {
+          const f = Math.round((p[`f${n + 1}`] || 0) * 96) / 96, q = Math.round((p[`q${n + 1}`] || 0) * 48) / 48, l = p[`l${n + 1}`] || 0;
+          if (!all && f === shifts[n * 3] && q === shifts[n * 3 + 1] && l === shifts[n * 3 + 2]) continue;
+          shifts[n * 3] = f; shifts[n * 3 + 1] = q; shifts[n * 3 + 2] = l;
+          const b = bands[n];
+          sets[n] = { gain: 10 ** (((b.gain || 0) + l) / 20), sections: bankSections({ ...b, freq: b.freq * 2 ** (moved + f), q: (b.q || 1) * 2 ** q }, sr) };
         }
+        sets.length = Math.min(BANK_MOST, bands.length);
         const input = i(0), up = 1 - Math.exp(-1 / ((p.a / 1000) * x.sr)), down = 1 - Math.exp(-1 / ((p.r / 1000) * x.sr));
         let sum = 0;
         for (let n = 0; n < BANK_MOST; n++) {
@@ -1208,6 +1220,8 @@
     const params = [], targets = [];
     if (def) {
       const starts = def.params ? def.params() : {};
+      // (Settings that are not knobs go with the module as they are.)
+
       for (const [key, label, min, max, step, start, unit] of def.controls) {
         const names = def.choices && def.choices[key], first = starts[key] ?? start;
         if (names && names.length) params.push({ ...list(key, label, names, first), min: 0 });
@@ -2502,7 +2516,7 @@
     params: (() => {
       const S = phys(), D = S.DEFAULTS;
       return [list('sim', 'Simulation', S.SIMS.map((s) => s.name)), list('deep', 'Space', ['2D', '3D']), k('rate', 'Rate', 0.05, 200, D.rate, undefined, true),
-        k('force', 'Force', 0, 1, D.force), k('stiff', 'Stiffness', 0, 1, D.stiff), k('damp', 'Damping', 0, 2, D.damp), k('pos', 'Sensor', 0, 1, D.pos), k('strike', 'Strike', 0, 1, D.strike),
+        k('force', 'Force', 0, 1, D.force), k('stiff', 'Stiffness', 0, 1, D.stiff), k('damp', 'Damping', 0, 1, D.damp), k('pos', 'Sensor', 0, 1, D.pos), k('strike', 'Strike', 0, 1, D.strike),
         k('extra', 'Extra', 0, 1, D.extra), k('touch', 'Touch', 0, 1, D.touch), k('mute', 'Mute', 0, 1, D.mute), k('count', 'Count', 1, 8, D.count, (v) => `${Math.round(v)}`),
         k('every', 'Strike every', 0, 8, D.every, (v) => (v ? `${v.toFixed(2)} s` : 'only when told')), k('drive', 'Push amount', 0, 4, D.drive)];
     })(),

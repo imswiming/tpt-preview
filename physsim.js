@@ -6,6 +6,8 @@
 (function physModule(root) {
   const OUTS = 4;
   const clip = (v) => (v > 1 ? 1 : v < -1 ? -1 : v || 0);
+  // Damping: 0 loses nothing at all, 1 stops it dead. This is what is kept of a speed over `dt`.
+  const keptOf = (damp, dt) => (damp >= 1 ? 0 : Math.exp((-dt * 3 * Math.max(0, damp)) / (1 - Math.max(0, damp))));
   // `about` says what the shared knobs do for this one, and what the four signals are.
   const SIMS = [
     { name: 'Flag', about: 'A cloth held at its pole. Force: wind. Extra: turbulence, which grows away from the pole. Sensor and Strike: where on the cloth to listen (along, down).', outs: ['ripple', 'droop', 'stretch', 'speed'] },
@@ -45,6 +47,26 @@
       const k = (firm * (d - length)) / d / ((a.fixed ? 0 : 1) + (b.fixed ? 0 : 1) || 1);
       if (!a.fixed) { a.x += dx * k; a.y += dy * k; a.z += dz * k; }
       if (!b.fixed) { b.x -= dx * k; b.y -= dy * k; b.z -= dz * k; }
+    }
+
+    // A spring between two points, as a push on each (`push` is cleared for every step).
+    function spring(a, b, length, k, push, i, j) {
+      const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, d = Math.hypot(dx, dy, dz) || 1e-9, f = (k * (d - length)) / d;
+      push[i * 3] += dx * f; push[i * 3 + 1] += dy * f; push[i * 3 + 2] += dz * f;
+      push[j * 3] -= dx * f; push[j * 3 + 1] -= dy * f; push[j * 3 + 2] -= dz * f;
+    }
+    function sprung(dt, k, force, drag) {
+      const push = sim.body.push || (sim.body.push = new Float64Array(sim.dots.length * 3));
+      push.fill(0);
+      for (const [i, j, length] of sim.links) spring(sim.dots[i], sim.dots[j], length, k, push, i, j);
+      let n = 0;
+      for (const d of sim.dots) { d.n = n++; }
+      fall(sim.dots, dt, (d) => { const [x, y, z] = force(d); return [x + push[d.n * 3], y + push[d.n * 3 + 1], z + push[d.n * 3 + 2]]; }, drag);
+      // (Only a safety: nothing ordinary moves this fast.)
+      for (const d of sim.dots) {
+        const v = Math.hypot(d.x - d.px, d.y - d.py, d.z - d.pz);
+        if (v > 0.08) { d.px = d.x - ((d.x - d.px) * 0.08) / v; d.py = d.y - ((d.y - d.py) * 0.08) / v; d.pz = d.z - ((d.z - d.pz) * 0.08) / v; }
+      }
     }
 
     // ---- set up ----
@@ -99,6 +121,7 @@
     // ---- strikes ----
     function strike(p, how) {
       const b = sim.body, kind = sim.kind;
+      b.energy = undefined; // (a strike adds to it)
       if (kind === 0) for (const d of sim.dots) { if (!d.fixed) d.pz += 0.03 * how * ((d.x + 0.8) / 1.6); }
       else if (kind === 1) {
         const at = 0.03 + 0.94 * p.strike;
@@ -129,7 +152,8 @@
         const times = string ? m : Math.hypot(m, k) / Math.SQRT2;
         // A palm kills high overtones fastest; a finger resting at a point spares only those still there.
         const finger = string && p.touch > 0 ? 40 * Math.sin(m * Math.PI * p.touch) ** 2 : 0;
-        const decay = Math.exp(-(p.damp * 3 * (1 + 0.15 * times * times) + (string ? p.mute * (4 + 2 * m) : p.mute * 20) + finger) * dt);
+        // (High overtones die sooner, as on a real string, unless nothing is lost at all.)
+        const decay = keptOf(p.damp, dt * (1 + 0.15 * times * times)) * Math.exp(-((string ? p.mute * (4 + 2 * m) : p.mute * 20) + finger) * dt);
         const w = base * times * dt, c = Math.cos(w), s = Math.sin(w), a = b.a[i], v = b.b[i];
         b.a[i] = (a * c + v * s) * decay;
         b.b[i] = (v * c - a * s) * decay;
@@ -153,16 +177,15 @@
     }
 
     function advance(p, dt, drive) {
-      const b = sim.body, kind = sim.kind, deep = sim.deep, drag = Math.exp(-p.damp * dt * 2);
+      const b = sim.body, kind = sim.kind, deep = sim.deep, drag = keptOf(p.damp, dt);
       sim.t += dt;
       if (kind === 0) {
         const wind = p.force * 8 + drive * 6, [a, c, e] = b.phase, t = sim.t;
-        fall(sim.dots, dt, (d) => {
+        sprung(dt, 600 + 3000 * p.stiff, (d) => {
           const u = (d.x + 0.8) / 1.6, rough = p.extra * wind * 2 * u * u;
           const gust = Math.sin(t * 7 + d.x * 5 + d.y * 3 + a) + Math.sin(t * 11.3 - d.y * 7 + c) * 0.6 + Math.sin(t * 19.7 + d.x * 11 + e) * 0.4;
           return [wind, -2.5, gust * (0.4 * wind * u + rough)];
         }, drag);
-        for (let pass = 0; pass < 3; pass++) for (const [i, j, length] of sim.links) hold(sim.dots[i], sim.dots[j], length, 0.4 + 0.6 * p.stiff);
         const c0 = 1 + Math.round((COLS - 2) * p.pos), r0 = Math.round((ROWS - 1) * p.strike), d = sim.dots[r0 * COLS + c0];
         out[0] = clip(d.z * 2.5);
         out[1] = clip((d.y - (0.45 - (0.9 * r0) / (ROWS - 1))) * 2.5);
@@ -170,21 +193,37 @@
         out[3] = loud(Math.hypot(d.x - d.px, d.y - d.py, d.z - d.pz) / dt / 2);
       } else if (kind === 3 || kind === 4) {
         const g = 1 + 12 * p.force;
-        fall(sim.dots, dt, () => [drive * 4, -g, 0], Math.exp(-p.damp * dt * 0.5));
+        const moving = () => sim.dots.reduce((e, d) => (d.fixed ? e : e + ((d.x - d.px) ** 2 + (d.y - d.py) ** 2 + (d.z - d.pz) ** 2) / (2 * dt * dt)), 0);
+        const height = () => sim.dots.reduce((e, d) => (d.fixed ? e : e + (g * (d.y + d.py)) / 2), 0);
+        // With nothing lost the swing's energy is held to what it was: holding the rods would
+        // otherwise wear it away.
+        const keeping = p.damp <= 0 && drive < 0.001;
+        if (!keeping) b.energy = undefined;
+        else if (b.energy === undefined) b.energy = moving() + height();
+        fall(sim.dots, dt, () => [drive * 4, -g, 0], drag);
         for (let pass = 0; pass < 8; pass++) for (const [i, j, length] of sim.links) hold(sim.dots[i], sim.dots[j], length, 1);
         if (!deep) for (const d of sim.dots) d.z = d.pz = 0;
+        if (keeping) {
+          const now = moving(), want = b.energy - height();
+          if (now > 1e-9) {
+            const k = Math.max(0.98, Math.min(1.02, Math.sqrt(Math.max(0, want) / now)));
+            for (const d of sim.dots) if (!d.fixed) { d.px = d.x - (d.x - d.px) * k; d.py = d.y - (d.y - d.py) * k; d.pz = d.z - (d.z - d.pz) * k; }
+          }
+        }
         const tip = sim.dots[sim.dots.length - 1];
         out[0] = clip(tip.x); out[1] = clip(tip.y - 0.15); out[2] = clip(tip.z);
         out[3] = kind === 3 ? loud(Math.hypot(tip.x - tip.px, tip.y - tip.py, tip.z - tip.pz) / dt / 4) : clip(sim.dots[1].x / 0.85);
       } else if (kind === 5) {
-        fall(sim.dots, dt, () => [drive * 5 * Math.sin(sim.t * 9), -p.force * 6, 0], drag);
-        for (let pass = 0; pass < 2; pass++) for (const [i, j, length] of sim.links) hold(sim.dots[i], sim.dots[j], length, 0.02 + 0.4 * p.stiff * p.stiff);
+        sprung(dt, 20 + 900 * p.stiff * p.stiff, () => [drive * 5 * Math.sin(sim.t * 9), -p.force * 6, 0], drag);
+        const back = 1 - Math.min(1, p.damp); // how much a bounce gives back
         let x = 0, y = 0, high = -9, low = 9, speed = 0;
         for (const d of sim.dots) {
-          if (d.y < -0.9) { d.py = d.y + (d.y - d.py) * 0.8; d.y = -0.9; d.px += (d.x - d.px) * 0.1; }
-          if (d.y > 0.9) d.y = 0.9;
-          if (Math.abs(d.x) > 0.9) { d.x = Math.sign(d.x) * 0.9; d.px = d.x; }
-          if (Math.abs(d.z) > 0.9) { d.z = Math.sign(d.z) * 0.9; d.pz = d.z; }
+          for (const [at, was] of [['x', 'px'], ['y', 'py'], ['z', 'pz']]) {
+            if (Math.abs(d[at]) <= 0.9) continue;
+            const v = d[at] - d[was];
+            d[at] = Math.sign(d[at]) * 0.9;
+            d[was] = d[at] + v * back;
+          }
           x += d.x / sim.dots.length; y += d.y / sim.dots.length;
           high = Math.max(high, d.y); low = Math.min(low, d.y);
           speed += Math.hypot(d.x - d.px, d.y - d.py, d.z - d.pz) / dt / sim.dots.length;
@@ -193,7 +232,7 @@
       } else if (kind === 6) {
         // Waves move a fixed share of a cell each time, as often as the time passed calls for.
         sim.rest = Math.min(20, sim.rest + dt * (20 + 100 * p.stiff));
-        const keep = Math.exp(-p.damp * 0.05);
+        const keep = keptOf(p.damp, 1 / (20 + 100 * p.stiff));
         while (sim.rest >= 1) {
           sim.rest -= 1;
           const a = b.a, was = b.b;
@@ -212,7 +251,7 @@
             const dx = e.x - d.x, dy = e.y - d.y, dz = e.z - d.z, s = (p.extra * 0.06) / Math.pow(dx * dx + dy * dy + dz * dz + 0.01, 1.5);
             ax += dx * s; ay += dy * s; az += dz * s;
           }
-          d.vx = (d.vx + ax * dt) * Math.exp(-p.damp * dt * 0.1); d.vy = (d.vy + ay * dt) * Math.exp(-p.damp * dt * 0.1); d.vz = (d.vz + az * dt) * Math.exp(-p.damp * dt * 0.1);
+          d.vx = (d.vx + ax * dt) * drag; d.vy = (d.vy + ay * dt) * drag; d.vz = (d.vz + az * dt) * drag;
         }
         for (const d of sim.dots) {
           d.x += d.vx * dt; d.y += d.vy * dt; d.z += d.vz * dt;
@@ -245,8 +284,7 @@
             }
             d.vx += (p.pos * 2 - 1) * 2 * dt; d.vy -= (p.force * 4 - 1) * dt;
           }
-          const slow = Math.exp(-p.damp * dt * (magnets ? 6 : 1));
-          d.vx *= slow; d.vy *= slow; d.vz *= slow;
+          d.vx *= drag; d.vy *= drag; d.vz *= drag;
           const fast = Math.hypot(d.vx, d.vy, d.vz);
           if (fast > 6) { d.vx *= 6 / fast; d.vy *= 6 / fast; d.vz *= 6 / fast; }
           d.x += d.vx * dt; d.y += d.vy * dt; d.z = deep ? d.z + d.vz * dt : 0;
@@ -254,7 +292,7 @@
             if (Math.abs(d[axis]) <= 0.95) continue;
             d[axis] = Math.sign(d[axis]) * 0.95;
             if (Math.abs(d[v]) > 0.3) b.hits = Math.min(1, b.hits + 0.08);
-            d[v] *= -0.6;
+            d[v] *= -(1 - Math.min(1, p.damp));
           }
           cx += d.x / sim.dots.length; cy += d.y / sim.dots.length;
           near += 1 / (1 + 6 * Math.hypot(d.x - mx, d.y - my, d.z)) / sim.dots.length;
@@ -271,6 +309,11 @@
         build(p);
         sim.since = 1e9;
       }
+      if (p.damp >= 1) { // dead still
+        if (sim.still !== true) { build(p); out.fill(0); sim.still = true; }
+        return;
+      }
+      sim.still = false;
       const level = Math.max(0, Math.min(2, Math.abs(drive) * p.drive));
       // It is struck by each rise in `hit`, and on its own every `every` seconds (0: never).
       const now = hit > 0.1 ? 1 : 0;
@@ -282,6 +325,13 @@
         ring(p, dt);
         // What drives it shakes it at the strike point.
         if (level > 0.001) strike(p, level * dt * p.rate * 8);
+        // (With nothing lost, strike after strike would pile up for ever.)
+        const size = sim.body.a;
+        if (sim.since === 0) {
+          let sum = 0;
+          for (let i = 0; i < size.length; i++) sum += size[i] * size[i] + sim.body.b[i] * sim.body.b[i];
+          if (sum > 1) { const k = 1 / Math.sqrt(sum); for (let i = 0; i < size.length; i++) { size[i] *= k; sim.body.b[i] *= k; } }
+        }
         ringOut(p);
         return;
       }

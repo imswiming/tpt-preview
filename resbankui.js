@@ -13,7 +13,7 @@ const ResBankUI = (() => {
 
   // `get()` the nodes; `set(next, removed)` takes new ones (`removed` is the number of the one taken
   // out, if any); `sound(w)` may give the level in dB at each of w places across, for the backdrop.
-  function editor({ get, set, most, sound, key }) {
+  function editor({ get, set, most, sound, key, picked }) {
     const kept = (key && open.get(key)) || { picked: 0, big: false, range: 24 };
     if (key) open.set(key, kept);
     let levels = [];
@@ -81,6 +81,7 @@ const ResBankUI = (() => {
 
     // The chosen node's settings.
     function fill() {
+      if (picked && root.isConnected) setTimeout(() => picked(kept.picked), 0); // (after the press is over)
       const b = get()[kept.picked];
       if (!b) { panel.replaceChildren(node('small', { textContent: 'Double-click the graph to add a resonator.' })); return; }
       const pick = (value, entries, change) => {

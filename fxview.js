@@ -409,6 +409,13 @@ function fxViewNow(canvas, view) {
 
   if (!seen) { if (view.fx.type === 'multifilter') filterShape(g, w, h, ratio, view.fx); return; }
   if (view.fx.type === 'compressor') { compressorView(g, w, h, ratio, view, seen); return; }
+  const own = Engine.FX[view.fx.type]?.more;
+  if (own?.draw) { // an effect that draws its own picture, from the sound going into it at the playback bar
+    const to = Math.max(1, Math.min(seen.into[0].length, Math.round(position() - seen.from))), from = Math.max(0, to - 8192);
+    const right = seen.into[1] || seen.into[0];
+    own.draw(g, w, h, seen.into[0].slice(from, to).map((v, i) => (v + right[from + i]) / 2), state.sr, view.fx.params);
+    return;
+  }
   const spec = h - tall, yOf = (db) => Math.min(spec, ((6 - db) / 90) * spec);
   g.fillStyle = '#30353e';
   for (const f of [100, 1000, 10000]) g.fillRect((Math.log(f / 20) / Math.log(1000)) * w, 0, 1, spec);

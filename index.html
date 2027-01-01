@@ -324,6 +324,11 @@
   #patchMenu button { height: 22px; flex: none; text-align: left; background: none; border: 0; padding: 0 10px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #patchMenu .grow { height: 10px; margin-top: 2px; cursor: ns-resize; touch-action: none; background: linear-gradient(#0000 3px, #6b7385 3px, #6b7385 5px, #0000 5px) center / 40px 100% no-repeat; }
   #patchMenu button:hover { background: #3a414e; }
+  #patchMenu .item { display: flex; flex: none; height: 22px; }
+  #patchMenu .item .pick { flex: 1; min-width: 0; }
+  #patchMenu .item .star { padding: 0 5px; opacity: 0; color: #ffd45e; }
+  #patchMenu .item:hover .star, #patchMenu .star.on { opacity: 1; }
+  @media (hover: none) { #patchMenu .item .star { opacity: .6; } }
   .patchModule .knobCell.wired { border: 1px dashed var(--hue); border-radius: 6px; position: relative; }
   .patchModule .knobCell > .port { position: absolute; left: -2px; top: 2px; }
   .patchModule .knobCell > .port i { margin: 0; }
@@ -334,6 +339,10 @@
   .patchModule .life { display: flex; flex-direction: column; align-items: center; gap: 4px; padding-bottom: 6px; }
   .patchModule.shape, .patchModule.fx_graph, .patchModule.physics { width: 340px; }
   .patchModule .physView { width: calc(100% - 12px); }
+  .patchModule.resbank { width: 340px; }
+  .patchModule.resbank:has(canvas.eqDraw[width="640"]) { width: 660px; }
+  .patchModule.resbank .bankGraph, .patchModule.resbank .bankNode { width: 100%; }
+  .patchModule.resbank canvas.eqDraw { width: 100%; height: auto; aspect-ratio: auto 2 / 1; }
   .patchModule .drawn { display: flex; flex-direction: column; align-items: center; gap: 4px; padding-bottom: 6px; }
   .patchModule .drawn canvas { cursor: crosshair; touch-action: none; }
   .patchModule .drawn .curveZoom button, .patchModule .drawn .curveZoom select { font-size: 11px; }
@@ -996,9 +1005,15 @@
 </div>
 
 <script src="log.js"></script>
+<script src="addmenu.js"></script>
 <script src="dsp.js"></script>
 <script src="vst.js"></script>
 <script src="vstlive.js"></script>
+<script src="morefx.js"></script>
+<script src="fx_dynamics.js"></script>
+<script src="fx_colour.js"></script>
+<script src="fx_time.js"></script>
+<script src="fx_pitch.js"></script>
 <script src="engine.js"></script>
 <script src="tape.js"></script>
 <script src="pool.js"></script>

@@ -534,73 +534,13 @@ const PatchUI = (() => {
     event.stopPropagation();
     shut();
     const box = world.getBoundingClientRect(), x = event.clientX - box.left, y = event.clientY - box.top;
-    const items = [];
-    for (const group of Object.keys(HUES)) {
-      const list = Object.entries(MODULES).filter(([type, def]) => def.group === group && !def.hidden && (open.kind === 'effect' ? type !== 'midi' : type !== 'audioin')
-        && (cable === undefined || (def.inputs.length && def.outputs.length && !def.quiet)));
-      if (!list.length) continue;
-      items.push(make('small', { textContent: group }), ...list.map(([type, def]) => make('button', { textContent: def.name, onclick: () => { shut(); insert(type, x, y, cable); } })));
-    }
-    const columns = make('div', { className: 'columns' }), handle = make('div', { className: 'grow', title: 'Drag up or down to set how tall the columns are' });
-    // Typing narrows the list to what matches (by name or by group); Enter takes the first.
-    const find = make('input', { type: 'text', className: 'menuFind', placeholder: 'Type to search…', autocomplete: 'off', spellcheck: false });
-    menu = make('div', { id: 'patchMenu' }, make('b', { textContent: cable === undefined ? 'Add here' : 'Insert into this cable' }), find, columns, handle);
-    panel.append(menu);
-    // The list runs down one column and on into the next; a heading never ends a column.
-    const ROW = 22;
-    const shown = () => {
-      const q = find.value.trim().toLowerCase();
-      if (!q) return items;
-      let group = '';
-      const found = [];
-      for (const item of items) {
-        if (item.tagName === 'SMALL') { group = item.textContent.toLowerCase(); continue; }
-        const name = item.textContent.toLowerCase();
-        if (name.includes(q) || group.includes(q)) found.push([name.startsWith(q) ? 0 : name.includes(q) ? 1 : 2, item]);
-      }
-      found.sort((a, b) => a[0] - b[0]);
-      return found.length ? found.map((f) => f[1]) : [make('small', { textContent: 'Nothing matches' })];
-    };
-    const lay = (tall) => {
-      const rows = Math.max(3, Math.floor(tall / ROW));
-      let column = null;
-      columns.replaceChildren();
-      for (const item of shown()) {
-        if (!column || column.children.length >= rows || (item.tagName === 'SMALL' && column.children.length >= rows - 1)) columns.append((column = make('div')));
-        column.append(item);
-      }
-      columns.style.height = `${rows * ROW}px`;
-    };
-    // Kept on the screen.
-    const place = () => {
-      menu.style.left = `${Math.max(4, Math.min(event.clientX, innerWidth - menu.offsetWidth - 4))}px`;
-      menu.style.top = `${Math.max(4, Math.min(event.clientY, innerHeight - menu.offsetHeight - 4))}px`;
-    };
-    const most = () => innerHeight - 80;
-    const wanted = () => Math.min(most(), Number(localStorage.getItem('tpt.menuHeight')) || 360);
-    lay(wanted());
-    place();
-    find.oninput = () => { lay(wanted()); columns.querySelector('button')?.classList.toggle('first', !!find.value.trim()); };
-    find.onkeydown = (e) => {
-      e.stopPropagation();
-      if (e.key === 'Enter') columns.querySelector('button')?.click();
-      if (e.key === 'Escape') shut();
-    };
-    find.focus({ preventScroll: true });
-    handle.onpointerdown = (down) => {
-      down.preventDefault();
-      const from = columns.offsetHeight - down.clientY;
-      const move = (ev) => {
-        const tall = Math.max(3 * ROW, Math.min(most(), from + ev.clientY));
-        lay(tall);
-        localStorage.setItem('tpt.menuHeight', columns.offsetHeight);
-        menu.style.left = `${Math.max(4, Math.min(parseFloat(menu.style.left), innerWidth - menu.offsetWidth - 4))}px`;
-        menu.style.top = `${Math.max(4, Math.min(parseFloat(menu.style.top), innerHeight - menu.offsetHeight - 4))}px`;
-      };
-      const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
-      window.addEventListener('pointermove', move);
-      window.addEventListener('pointerup', up);
-    };
+    const groups = Object.keys(HUES).map((group) => [group, Object.entries(MODULES).filter(([type, def]) => def.group === group && !def.hidden && (open.kind === 'effect' ? type !== 'midi' : type !== 'audioin')
+      && (cable === undefined || (def.inputs.length && def.outputs.length && !def.quiet))).map(([type, def]) => [type, def.name])]);
+    menu = AddMenu.open({
+      x: event.clientX, y: event.clientY, parent: panel, kind: 'module', groups,
+      title: cable === undefined ? 'Add here' : 'Insert into this cable',
+      pick: (type) => { menu = null; insert(type, x, y, cable); },
+    }).el;
   }
 
   function marks() {
@@ -1534,7 +1474,7 @@ const PatchUI = (() => {
     const v = Modular.valueAt(c, Math.random());
     return type === 'pitchseq' && /^s\d+$/.test(c.key) ? Math.round(v) : Number(v.toPrecision(4));
   }
-  const canRandom = (c) => !KEPT.test(c.key) && !c.tracks && !c.targets && Number.isFinite(c.min ?? (c.names ? 0 : NaN));
+  const canRandom = (c) => c.node === undefined && !KEPT.test(c.key) && !c.tracks && !c.targets && Number.isFinite(c.min ?? (c.names ? 0 : NaN));
   function randomSteps(m) {
     edit((p) => {
       const q = p.modules.find((x) => x.id === m.id);
@@ -1922,11 +1862,15 @@ const PatchUI = (() => {
     el.paint = () => {};
     return el;
   }
+  // Of a bank's shifting knobs, those of the chosen node show, and any with something on them.
+  const bankPick = new Map(); // module id -> the chosen node
+  const nodeShown = (m, c) => c.node === (bankPick.get(m.id) || 0) || cabled(open.patch(), m.id, c.key) || !!assignOf(open.patch(), m.id, c.key);
   // A resonator bank is the same graph the effects' modulator has.
   function bankEditor(m) {
     const el = ResBankUI.editor({
       get: () => settings(m.id).bands || Modular.BANK_START,
       most: Modular.BANK_MOST,
+      picked: (n) => { if ((bankPick.get(m.id) || 0) !== n) { bankPick.set(m.id, n); show(); } },
       key: open.patch().modules.find((q) => q.id === m.id),
       set: (next, removed) => {
         if (removed === undefined) {
@@ -1939,6 +1883,9 @@ const PatchUI = (() => {
         edit((p) => {
           p.modules.find((q) => q.id === m.id).params.bands = next;
           p.cables = p.cables.filter((x) => x.from[0] !== m.id || x.from[1] !== removed + 1).map((x) => (x.from[0] === m.id && x.from[1] > removed + 1 ? { ...x, from: [m.id, x.from[1] - 1] } : x));
+          // The cables on the shifting knobs go the same way.
+          const of = (x) => (x.to[0] === m.id && /^[fql]\d+$/.test(x.to[1]) ? Number(x.to[1].slice(1)) - 1 : -1);
+          p.cables = p.cables.filter((x) => of(x) !== removed).map((x) => (of(x) > removed ? { ...x, to: [m.id, x.to[1][0] + of(x)] } : x));
         }, true);
       },
     });
@@ -1965,7 +1912,7 @@ const PatchUI = (() => {
         make('div', { className: 'ports' },
           make('div', {}, ...(sidesIn(m.type) ? [port(m.id, false, 'lr', 'stereo')] : []), ...def.inputs.map(([, label], i) => port(m.id, false, i, label))),
           make('div', {}, ...(sidesOut(m.type) ? [port(m.id, true, 'lr', 'stereo')] : []), ...(def.quiet ? [] : def.outputs.slice(0, m.type === 'resbank' ? 1 + (m.params.bands || Modular.BANK_START).length : undefined).map((label, i) => port(m.id, true, i, label))))),
-        make('div', { className: 'params' }, ...def.params.filter((c) => !(STEPPED.includes(m.type) && /^[st]\d+$/.test(c.key))).map((c) => control(m, c))));
+        make('div', { className: 'params' }, ...def.params.filter((c) => !(STEPPED.includes(m.type) && /^[st]\d+$/.test(c.key)) && (c.node === undefined || nodeShown(m, c))).map((c) => control(m, c))));
       box.dataset.id = m.id;
       if (PICTURED.includes(m.type)) {
         const seen = picture(m);

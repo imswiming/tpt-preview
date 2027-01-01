@@ -1173,6 +1173,20 @@
     // What a stage reads beyond the sample it is making (`ahead`), and what it must be given of the
     // sound before its first one (`past`). The player starts such a stage that much early and throws
     // away what it makes of it, and keeps enough of each node's output for one that joins late.
+    // The effects from the fx_*.js files: worked as they go, their lateness dropped at the start.
+    const More = root.MoreFx || (typeof require !== 'undefined' ? require('./morefx.js') : null);
+    for (const [type, def] of Object.entries(More ? More.defs : {})) {
+      STAGES[type] = (pull) => {
+        const stream = def.stream(sr, DSP);
+        return lateStage(pull, (p, l, r, made) => {
+          const out = stream.process(p, l, r);
+          made[0].set(out[0].subarray(0, l.length));
+          made[1].set((out[1] || out[0]).subarray(0, l.length));
+          return made;
+        }, (p) => (def.latency ? def.latency(p, sr) : 0));
+      };
+    }
+
     const NONE = { past: 0, ahead: 0 };
     const REACH = {
       fshift: () => ({ past: DSP.SHIFT.HALF, ahead: DSP.SHIFT.HALF + DSP.SHIFT.BLOCK }),
@@ -1195,6 +1209,7 @@
         : { past: 1 << 14, ahead: 0 }),
       shifter: (p) => DSP.shiftRun(sr, p),
       vst: (p) => ({ past: 0, ahead: p.latency + root.VSTLive.margin }),
+      ...Object.fromEntries(Object.entries(More ? More.defs : {}).map(([type, def]) => [type, (p) => ({ past: Math.round((def.tail ? def.tail(p) : 0) * sr), ahead: def.latency ? def.latency(p, sr) : 0 })])),
       linear: () => ({ past: DSP.LINEAR.HALF, ahead: DSP.LINEAR.HALF + PART }),
       bands: ({ hz }) => ({ past: DSP.bandSpan(sr, hz) + 1, ahead: DSP.bandSpan(sr, hz) + PART }),
     };
@@ -1228,6 +1243,7 @@
             // (So is another delay: the look-ahead or the oversampling changed.)
             : fx.type === 'vise' ? `:${(root.Vise || require('./vise.js')).latency(fx, sr)}`
             : fx.type === 'ridgeline' ? `:${(root.Ridgeline || require('./ridgeline.js')).latency(fx, sr)}`
+            : More?.defs[fx.type]?.latency ? `:${More.defs[fx.type].latency(fx, sr)}`
             : fx.type === 'spectralEq' && noisy(fx.bands) ? ':noise' : fx.type === 'vst' ? `:${fx.plugin}:${fx.latency}` : '';
           const name = `${prefix}/${fx.sid || `${fx.type}#${nth[fx.type]}`}${size}`;
           end = [{ key: add(name, fx.type, end, { settings: fx }), gain: 1 }];
@@ -1692,7 +1708,7 @@
   async function load(context, DSP) {
     try {
       // The instruments go with it: each module's own source, the ones it leans on first.
-      const modules = [DSP, root.PhysSim, root.BlockFx, root.Modular, root.Synth, root.Shatter, root.Vise, root.Ridgeline, root.Unmix, root.Cloud, root.Spectral, root.BeatSynth, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source);
+      const modules = [DSP, root.PhysSim, root.MoreFx, root.BlockFx, root.Modular, root.Synth, root.Shatter, root.Vise, root.Ridgeline, root.Unmix, root.Cloud, root.Spectral, root.BeatSynth, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source);
       const code = `${modules.map((m) => `(${m.source})(globalThis);`).join('\n')}\n(${liveModule})(globalThis);`;
       // A blob address is refused to a page opened from a file; a data address isn't.
       for (const address of [() => URL.createObjectURL(new Blob([code], { type: 'text/javascript' })),
@@ -1712,7 +1728,7 @@
   }
 
   // Everything a worker needs to play tracks as the audio thread does.
-  const workerSource = () => [root.DSP, root.PhysSim, root.BlockFx, root.Modular, root.Synth, root.Shatter, root.Vise, root.Ridgeline, root.Unmix, root.Cloud, root.Spectral, root.BeatSynth, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source)
+  const workerSource = () => [root.DSP, root.PhysSim, root.MoreFx, root.BlockFx, root.Modular, root.Synth, root.Shatter, root.Vise, root.Ridgeline, root.Unmix, root.Cloud, root.Spectral, root.BeatSynth, root.Midi, root.Tape, root.Pool, root.VSTLive].filter((m) => m && m.source)
     .map((m) => `(${m.source})(globalThis);`).join('\n') + `\n(${liveModule})(globalThis);`;
 
   // A worker that records tracks in the background (see Tape.renderer). It needs no shared memory,

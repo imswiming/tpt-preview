@@ -408,6 +408,26 @@ function addSampler() {
   lanes();
 }
 
+// A sound file an effect works with (a room's impulse response): its first seconds, kept in the settings.
+function fileSetting(fx, { label, key, seconds = 3 }) {
+  const input = make('input', { type: 'file', accept: 'audio/*', hidden: true });
+  const button = make('button', { textContent: fx.params[key] ? `${label} (loaded)` : label, onclick: () => input.click() });
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file) return;
+    try {
+      const sound = await new OfflineAudioContext(1, 1, state.sr).decodeAudioData(await file.arrayBuffer());
+      const side = (c) => Array.from(sound.getChannelData(Math.min(c, sound.numberOfChannels - 1)).subarray(0, Math.round(seconds * sound.sampleRate)));
+      fx.params[key] = { sr: sound.sampleRate, l: side(0), r: side(1) };
+      button.textContent = `${label} (${file.name})`;
+      audioChanged();
+    } catch {
+      button.textContent = `${label} (that file could not be read)`;
+    }
+  };
+  return make('div', {}, button, input);
+}
+
 function effectDevice(track, fx, index) {
   const def = Engine.FX[fx.type];
   const on = make('input', { type: 'checkbox', checked: fx.on });
@@ -498,6 +518,7 @@ function effectDevice(track, fx, index) {
   if (fx.type === 'glitch') ShatterUI.controls(body, track, fx);
   if (fx.type === 'unmix') UnmixUI.controls(body, track);
   if (fx.type === 'fshift') { typedControls(body, fx); toneList(body, fx); }
+  if (def.more?.load) body.append(fileSetting(fx, def.more.load));
   const modules = modPanel(track, fx);
   if (modules) body.append(modules);
   if (targets.length) body.append(ModRack.panel(track, device, targets));
@@ -863,16 +884,12 @@ function showChain() {
       ...(picked < 0 ? [] : [effectDevice(track, track.fx[picked], picked)]));
     return;
   }
-  const add = make('select');
-  add.add(new Option('+ Add effect…', ''));
-  for (const [type, def] of Object.entries(Engine.FX)) if (!def.hidden) add.add(new Option(def.name, type));
-  add.onchange = () => {
-    if (!add.value) return;
-    const fx = newEffect(add.value);
+  const add = AddMenu.effectButton('+ Add effect…', Engine.FX, (type) => {
+    const fx = newEffect(type);
     track.fx.push(fx);
     chainChanged();
     if (fx.type === 'graph') openGraph(fx);
-  };
+  });
   box.replaceChildren(
     ...(track.midi ? [MidiTools.device(track), instrumentDevice(track), ...(track.instrument === 'Sampler' && track.sample && padded(track.sample) ? [PadUI.device(track)] : [])] : (track !== state.masterTrack && track.audio && track.audio[0].length > 1 ? [notesDevice(track), DrumUI.fitDevice(track)] : [])),
     ...(subsFor(track) ? subsDevices(track) : []),
@@ -1018,10 +1035,7 @@ function subsDevices(track) {
   if (picked === null || !keys.includes(picked)) return [device];
   const sub = track.subs[picked] = track.subs[picked] || { fx: [] };
   const view = { fx: sub.fx, owner: track, name: subLabel(track, picked) };
-  const add = make('select');
-  add.add(new Option(`+ Add effect to ${view.name}…`, ''));
-  for (const [type, def] of Object.entries(Engine.FX)) if (!def.hidden && type !== 'map' && type !== 'bandsplit' && type !== 'duck') add.add(new Option(def.name, type));
-  add.onchange = () => { if (!add.value) return; sub.fx.push(newEffect(add.value)); chainChanged(); };
+  const add = AddMenu.effectButton(`+ Add effect to ${view.name}…`, Engine.FX, (type) => { sub.fx.push(newEffect(type)); chainChanged(); }, ['map', 'bandsplit', 'duck']);
   return [device, ...sub.fx.map((fx, i) => { const d = effectDevice(view, fx, i); d.classList.add('subFx'); return d; }),
     make('section', { className: 'device add subFx' }, make('div', { className: 'title', textContent: `Effects for ${view.name}` }), make('div', { className: 'body' }, add))];
 }

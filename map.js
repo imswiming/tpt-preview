@@ -173,10 +173,7 @@ function mapDevice(track) {
   const closeMenu = () => holder.querySelector('.mapMenu')?.remove();
 
   function drawBar() {
-    const add = make('select');
-    add.add(new Option(mapPick && mapPick.wire && mapPick.wire.back ? '+ Add to the loop’s chain…' : '+ Add effect…', ''));
-    for (const [type, def] of Object.entries(Engine.FX)) if (!def.hidden) add.add(new Option(def.name, type));
-    add.onchange = () => { if (add.value) insert(add.value); };
+    const add = AddMenu.effectButton(mapPick && mapPick.wire && mapPick.wire.back ? '+ Add to the loop’s chain…' : '+ Add effect…', Engine.FX, (type) => insert(type));
     const items = [add];
     const wire = mapPick && mapPick.wire;
     if (wire) {

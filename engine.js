@@ -603,7 +603,9 @@
     const echoed = inside(on).some((f) => f.type === 'glitch' || (f.type === 'blockfx' && f.params.delay)) ? 6 : 0;
     // (And a patch's feedback loops.)
     const patched = inside(on).reduce((s, f) => s + (f.type === 'patch' && f.params.patch ? (root.Modular || require('./modular.js')).ringing(f.params.patch) : 0), 0);
-    end += Math.round((2 + rung + echoed + patched + ringing / 1000) * sr);
+    // (And whatever else says it rings on.)
+    const tails = inside(on).reduce((s, f) => s + (FX[f.type]?.more?.tail ? FX[f.type].more.tail(f.params) : 0), 0);
+    end += Math.round((2 + rung + echoed + patched + tails + ringing / 1000) * sr);
     return end > 0.8 * total ? total : end;
   }
   function applyChain(DSP, track, sr, chain, onsets) {
@@ -620,6 +622,21 @@
   }
 
   const STAGES = { mastered: 'the master effects', equalised: 'master equalizer', unbanded: 'mixing the tracks', heard: 'what you hear', original: 'mixing the originals' };
+
+  // The effects defined in the fx_*.js files.
+  const More = root.MoreFx || (typeof require !== 'undefined' ? require('./morefx.js') : null);
+  for (const [type, def] of Object.entries(More ? More.defs : {})) {
+    FX[type] = {
+      name: def.name, group: def.group, controls: def.controls, params: () => More.startsOf(def), more: def,
+      get choices() { return def.choices || {}; },
+      stream: (DSP, sr) => def.stream(sr, DSP),
+      live: (p) => ({ ...p, type }),
+      apply: (DSP, t, sr, p) => {
+        const out = More.apply(def, DSP, t, sr, p);
+        return t.length > 1 || def.stereo ? out : [out[0]];
+      },
+    };
+  }
 
   function createEngine(DSP) {
     const audio = new Map(); // key -> track, sent by the page once
@@ -929,7 +946,7 @@
     let n = 0, worker = null, local = null;
     const inPage = () => (local = local || createEngine(DSP));
     try {
-      const code = `(${DSP.source})(self);\n${root.PhysSim ? `(${root.PhysSim.source})(self);\n` : ''}${root.BlockFx ? `(${root.BlockFx.source})(self);\n` : ''}${root.Modular ? `(${root.Modular.source})(self);\n` : ''}${root.VST ? `(${root.VST.source})(self);\n` : ''}${root.Shatter ? `(${root.Shatter.source})(self);\n` : ''}${root.Unmix ? `(${root.Unmix.source})(self);\n` : ''}${root.Vise ? `(${root.Vise.source})(self);\n` : ''}${root.Ridgeline ? `(${root.Ridgeline.source})(self);\n` : ''}(${engineModule})(self);`;
+      const code = `(${DSP.source})(self);\n${root.PhysSim ? `(${root.PhysSim.source})(self);\n` : ''}${root.BlockFx ? `(${root.BlockFx.source})(self);\n` : ''}${root.MoreFx ? `(${root.MoreFx.source})(self);\n` : ''}${root.Modular ? `(${root.Modular.source})(self);\n` : ''}${root.VST ? `(${root.VST.source})(self);\n` : ''}${root.Shatter ? `(${root.Shatter.source})(self);\n` : ''}${root.Unmix ? `(${root.Unmix.source})(self);\n` : ''}${root.Vise ? `(${root.Vise.source})(self);\n` : ''}${root.Ridgeline ? `(${root.Ridgeline.source})(self);\n` : ''}(${engineModule})(self);`;
       worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
       const got = new Map();
       worker.onmessage = ({ data }) => {

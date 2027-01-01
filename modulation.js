@@ -410,7 +410,7 @@ function modList(fx, info, track, refresh) {
         make('label', {}, 'Sends ', pick('out', S[m.sim].outs.map((o, i) => [i, o]))),
         make('label', { title: 'What pushes and strikes it' }, 'Pushed by ', pick('source', [['self', track === state.masterTrack ? 'The first track' : 'This track'], ...other.map((t) => [t.id, t.name])])),
         dial('Rate', 'rate', 0.05, 20, 0.05, (v) => `×${v}`, 'How fast it moves'), dial('Force', 'force', 0, 1, 0.01, (v) => v, 'Wind, gravity or pull'),
-        dial('Stiffness', 'stiff', 0, 1, 0.01, (v) => v, ''), dial('Damping', 'damp', 0, 2, 0.01, (v) => v, 'How soon it settles'),
+        dial('Stiffness', 'stiff', 0, 1, 0.01, (v) => v, ''), dial('Damping', 'damp', 0, 1, 0.01, (v) => v, '0 loses no energy at all; 1 stops it dead'),
         dial('Sensor', 'pos', 0, 1, 0.01, (v) => v, 'Where it is listened to'), dial('Strike', 'strike', 0, 1, 0.01, (v) => v, 'Where it is struck'),
         dial('Extra', 'extra', 0, 1, 0.01, (v) => v, ''), dial('Touch', 'touch', 0, 1, 0.01, (v) => v, 'String: a finger resting there leaves overtones'),
         dial('Mute', 'mute', 0, 1, 0.01, (v) => v, 'String: a palm on it'), dial('Count', 'count', 1, 8, 1, (v) => v, 'Bodies or particles'),
