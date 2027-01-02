@@ -87,7 +87,7 @@ const MidiClips = (() => {
         }
       }
     }
-    const key = (list) => JSON.stringify(list.map((n) => [n.pitch, n.start, n.length, n.velocity, n.glide, n.hold]).sort((a, b) => a[1] - b[1] || a[0] - b[0]));
+    const key = (list) => JSON.stringify(list.map((n) => [n.pitch, n.start, n.length, n.velocity, n.glide]).sort((a, b) => a[1] - b[1] || a[0] - b[0]));
     const have = track.notes.filter((n) => n.rep);
     if (key(have) === key(want)) return;
     track.notes = [...track.notes.filter((n) => !n.rep), ...want];

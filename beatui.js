@@ -51,15 +51,7 @@ const BeatUI = (() => {
     const seq = { ...old, patterns: old.patterns.map((p) => ({ ...p, rows: p.rows.map((r) => ({ ...r })) })), chain: old.chain.slice() };
     change(seq);
     seq.patterns = seq.patterns.map((p) => B.widen(p, count()));
-    // (A step that is taken out takes its held length with it.)
-    seq.patterns = seq.patterns.map((p) => ({ ...p, rows: p.rows.map((r) => (r.l ? { ...r, l: Object.fromEntries(Object.entries(r.l).filter(([i]) => (r.t >> i) & 1)) } : r)) }));
-    if (!sampled()) {
-      track.kit = { ...kit(), seq };
-      rewrite(old, seq);
-      notesChanged(track);
-      if (state.selected === track) showRoll();
-      seen.sig = noteSig();
-    }
+    if (!sampled()) { track.kit = { ...kit(), seq }; write(seq); }
     else {
       // (Notes drawn by hand stay until an edit changes what the steps themselves make.)
       track.sample.seq = seq;
@@ -89,243 +81,6 @@ const BeatUI = (() => {
     hitPad(track, i);
     show();
     (document.querySelector('.device.sampler .randomAll') || chains).scrollIntoView({ block: 'nearest' });
-  }
-
-  // ------------------------------------------------------------ the grid and the notes
-  // The drum machine's grid shows the track's notes, so what is drawn, moved or stretched in the
-  // piano roll is there too. The patterns are laid along the song in chain order from the start of
-  // each clip, and a change to the grid touches only the notes it is about.
-  const NEAR = 1e-3;
-  let occ = 0; // which time round of the pattern shown the grid has in view
-  const rateOf = (seq) => B.RATES[seq.rate][1];
-  const swungBy = (seq, i) => (i % 2 ? seq.swing * rateOf(seq) * 0.5 : 0);
-  const anchors = () => {
-    const clips = (track.midiClips || []).slice().sort((a, b) => a.start - b.start);
-    return clips.length ? clips.map((c) => ({ at: c.start, end: c.start + c.length, cut: !!c.cut })) : [{ at: 0, end: Infinity }];
-  };
-  // The stretches of the song that are pattern `which`.
-  function windows(seq, which) {
-    const out = [], rate = rateOf(seq), total = seq.loops * seq.chain.reduce((n, w) => n + seq.patterns[w].len * rate, 0);
-    for (const a of anchors()) {
-      let t = a.at;
-      const stop = a.end < Infinity ? a.end : a.at + total;
-      for (let n = 0; n < 512 && t < stop - NEAR; n++) {
-        const idx = seq.chain[n % seq.chain.length], size = seq.patterns[idx].len * rate;
-        if (idx === which && !out.some((w) => Math.abs(w.at - t) < NEAR)) out.push({ at: t, size });
-        t += size;
-      }
-    }
-    return out.sort((x, y) => x.at - y.at);
-  }
-  const notesIn = (w, seq, ch, i) => {
-    const rate = rateOf(seq);
-    return track.notes.filter((n) => n.pitch === B.BASE + ch && n.start >= w.at - NEAR && n.start < w.at + w.size - NEAR && Math.floor((n.start - w.at + NEAR) / rate) === i);
-  };
-  // What each step of the pattern shown holds.
-  function gridView() {
-    const seq = seqNow(), p = B.widen(seq.patterns[seq.at], count()), rate = rateOf(seq);
-    const all = sampled() ? [] : windows(seq, seq.at);
-    occ = Math.max(0, Math.min(occ, all.length - 1));
-    const w = all[occ];
-    const cells = Array.from({ length: count() }, (_, ch) => Array.from({ length: p.len }, (_, i) => {
-      const row = p.rows[ch];
-      // (A pattern the chain does not play has no notes: its steps are what there is.)
-      if (!w) {
-        const hit = !!((row.t >> i) & 1);
-        return { hit, long: (hit && row.l && row.l[i]) || 1, off: 0, fill: !!((row.f >> i) & 1), accent: !!((row.a >> i) & 1), notes: [] };
-      }
-      const notes = notesIn(w, seq, ch, i), n = notes[0];
-      if (!n) return { hit: false, long: 1, off: 0, notes };
-      const off = (n.start - w.at - i * rate - swungBy(seq, i)) / rate;
-      return { hit: true, long: n.hold ? n.length / rate : 1, off: Math.abs(off) > 0.02 ? off : 0, fill: notes.length > 1, accent: n.velocity === undefined || n.velocity > 0.99, notes };
-    }));
-    return { seq, p, cells, all, w };
-  }
-  // Which step covers this one (itself, or a hit held over it), or -1.
-  const headOf = (row, i) => {
-    for (let h = i; h >= 0; h--) if (row[h].hit) return h === i || h + Math.ceil(row[h].long - 0.02) > i ? h : -1;
-    return -1;
-  };
-
-  function setRow(ch, change) {
-    const seq = seqNow();
-    const patterns = seq.patterns.map((p, n) => {
-      if (n !== seq.at) return p;
-      const rows = B.widen(p, count()).rows.map((r) => ({ ...r }));
-      rows[ch].l = { ...rows[ch].l };
-      change(rows[ch]);
-      if (!Object.keys(rows[ch].l).length) delete rows[ch].l;
-      return { ...p, rows };
-    });
-    track.kit = { ...kit(), seq: { ...seq, patterns } };
-  }
-  function notesEdited() {
-    notesChanged(track);
-    if (state.selected === track) showRoll();
-    seen.sig = noteSig();
-    show();
-  }
-  const holdNote = (n, rate, long) => {
-    if (long > 1) { n.length = long * rate; n.hold = true; } else { n.length = rate * 0.9; delete n.hold; }
-  };
-  // A hit at a step, every time the pattern comes round.
-  function addHit(ch, i, long = 1) {
-    const seq = seqNow(), rate = rateOf(seq);
-    setRow(ch, (r) => { r.t |= 1 << i; if (long > 1) r.l[i] = long; else delete r.l[i]; });
-    for (const w of windows(seq, seq.at)) {
-      const there = notesIn(w, seq, ch, i);
-      if (there.length) { if (long > 1) holdNote(there[0], rate, long); continue; }
-      const note = { pitch: B.BASE + ch, start: w.at + i * rate + swungBy(seq, i), length: rate * 0.9, velocity: 0.7, pat: seq.at };
-      holdNote(note, rate, long);
-      track.notes.push(note);
-    }
-    notesEdited();
-  }
-  // The notes at the same places in every time round as those shown at a step.
-  function alike(ch, cell, view) {
-    if (!view.w) return [];
-    const places = cell.notes.map((n) => n.start - view.w.at);
-    return view.all.map((w) => track.notes.filter((n) => n.pitch === B.BASE + ch && places.some((o) => Math.abs(n.start - w.at - o) < NEAR)));
-  }
-  function dropHit(ch, i, view) {
-    const gone = new Set(alike(ch, view.cells[ch][i], view).flat());
-    setRow(ch, (r) => { r.t &= ~(1 << i); r.a &= ~(1 << i); r.f &= ~(1 << i); delete r.l[i]; });
-    track.notes = track.notes.filter((n) => !gone.has(n));
-    notesEdited();
-  }
-  // A hit made longer, or (at one step) left to ring again.
-  function stretchHit(ch, i, long, view) {
-    const rate = rateOf(view.seq), over = new Set();
-    setRow(ch, (r) => { r.t |= 1 << i; if (long > 1) r.l[i] = long; else delete r.l[i]; });
-    for (const notes of alike(ch, view.cells[ch][i], view)) {
-      if (!notes.length) continue;
-      holdNote(notes[0], rate, long);
-      // (A fill held is one hit.)
-      if (long > 1) notes.slice(1).forEach((n) => over.add(n));
-    }
-    track.notes = track.notes.filter((n) => !over.has(n));
-    notesEdited();
-  }
-
-  // A change to the patterns as a whole (length, swing, chain and so on): the notes it makes
-  // differently are changed, and those drawn or moved by hand are left where they are.
-  function rewrite(old, seq) {
-    const clips = anchors(), at = (n) => `${n.pitch}|${n.start.toFixed(3)}`, whole = (n) => `${at(n)}|${n.length.toFixed(3)}|${n.velocity}`;
-    const timing = JSON.stringify(old.patterns.map((p) => p.rows.map((r) => [r.t, r.a, r.f]))) === JSON.stringify(seq.patterns.map((p) => p.rows.map((r) => [r.t, r.a, r.f])));
-    const index = new Map(track.notes.map((n) => [at(n), n])), gone = new Set(), added = [];
-    clips.forEach((a, k) => {
-      const generated = (s) => B.notes(s).map((n) => ({ ...n, start: n.start + a.at }));
-      const had = generated(old), want = generated(seq);
-      const total = had.reduce((n, x) => Math.max(n, x.start + x.length), a.at);
-      const stop = clips[k + 1] ? clips[k + 1].at : a.cut || a.end < total - NEAR ? a.end : Infinity;
-      const inside = (n) => n.start < stop - NEAR;
-      const sorted = (l) => l.filter(inside).sort((x, y) => x.pitch - y.pitch || x.start - y.start);
-      const was = sorted(had), now = sorted(want);
-      if (timing && was.length === now.length && was.every((n, j) => n.pitch === now[j].pitch)) {
-        // The same hits at other times: each takes its note along, if it is still where it was put.
-        const moved = was.map((n) => index.get(at(n)));
-        moved.forEach((note, j) => {
-          if (!note) return;
-          if (Math.abs(was[j].start - now[j].start) > NEAR) note.start += now[j].start - was[j].start;
-          if (Math.abs(was[j].length - now[j].length) > NEAR && Math.abs(note.length - was[j].length) < NEAR) note.length = now[j].length;
-        });
-        return;
-      }
-      const keep = new Set(now.map(whole)), before = new Set(was.map(whole));
-      for (const n of was) if (!keep.has(whole(n)) && index.has(at(n))) gone.add(index.get(at(n)));
-      for (const n of now) if (!before.has(whole(n))) added.push(n);
-    });
-    const notes = track.notes.filter((n) => !gone.has(n)), taken = new Set(notes.map(at));
-    track.notes = [...notes, ...added.filter((n) => !taken.has(at(n)))];
-  }
-  function clearPattern() {
-    const seq = seqNow(), spans = sampled() ? [] : windows(seq, seq.at);
-    if (spans.length) track.notes = track.notes.filter((n) => n.pitch - B.BASE >= count() || !spans.some((w) => n.start >= w.at - NEAR && n.start < w.at + w.size - NEAR));
-    steps((s) => { s.patterns[s.at] = B.blank(); });
-  }
-
-  // Notes changed elsewhere (the piano roll, a clip moved): the grid goes to the time round they
-  // are in and is drawn again.
-  const noteSig = () => track.notes.map((n) => `${n.pitch},${n.start.toFixed(3)},${n.length.toFixed(3)},${n.hold ? 1 : 0}`);
-  const seen = { sig: [], track: null };
-  function notesMoved() {
-    if (sampled() || single()) return false;
-    const now = noteSig();
-    if (seen.track !== track) { seen.track = track; seen.sig = now; return false; }
-    if (now.length === seen.sig.length && now.every((x, i) => x === seen.sig[i])) return false;
-    const old = new Set(seen.sig), changed = track.notes.filter((n, i) => !old.has(now[i])), fresh = changed[0];
-    seen.sig = now;
-    // (A few notes edited are shown; a whole clip moved leaves the view where it is.)
-    if (fresh && changed.length <= 8) {
-      const seq = seqNow(), i = windows(seq, seq.at).findIndex((w) => fresh.start >= w.at - NEAR && fresh.start < w.at + w.size - NEAR);
-      if (i >= 0) occ = i;
-    }
-    return true;
-  }
-  function roundPicker(view) {
-    const beat = (w) => `${Math.floor(w.at / 4) + 1}.${Math.floor(w.at % 4) + 1}`;
-    const el = make('select', { title: 'Which time the pattern comes round is shown; a change to a step is made to them all' }, ...view.all.map((w, i) => new Option(`bar ${beat(w)}`, i)));
-    el.value = occ;
-    el.onchange = () => { occ = Number(el.value); show(); };
-    return el;
-  }
-
-  // ------------------------------------------------------------ pressing and dragging steps
-  // Press an empty step and drag for a held hit; drag the right end of a hit to stretch it; click a
-  // hit to hear it, twice to take it out.
-  function wire(cells, ch, view, pick) {
-    const row = view.cells[ch];
-    cells.forEach((cell, i) => {
-      const head = headOf(row, i);
-      cell.classList.toggle('has', head === i);
-      cell.classList.toggle('on', head === i);
-      cell.classList.toggle('held', head >= 0 && head !== i);
-      cell.classList.toggle('long', head >= 0 && row[head].long > 1.02);
-      if (head === i && row[i].off) { cell.classList.add('off'); cell.style.setProperty('--off', `${Math.round(row[i].off * 100)}%`); }
-      cell.title = head >= 0 ? 'Click to hear it, double-click or right-click to remove it; drag its right end to stretch it' : 'Click to add a hit, or drag to add a held one';
-      const end = head >= 0 ? head + Math.max(1, Math.ceil(row[head].long - 0.02)) - 1 : -1;
-      const click = () => {
-        pick(ch);
-        if (head < 0) { addHit(ch, i); audition(ch); return; }
-        if (again(ch, head)) { dropHit(ch, head, view); return; }
-        show();
-        audition(ch);
-      };
-      cell.onclick = (e) => { if (!e.detail) click(); }; // (a key press)
-      cell.oncontextmenu = (e) => { e.preventDefault(); if (head >= 0) { pick(ch); dropHit(ch, head, view); } };
-      cell.onpointerdown = (down) => {
-        if (down.button !== 0) return;
-        down.preventDefault();
-        cell.setPointerCapture(down.pointerId);
-        const box = cell.getBoundingClientRect();
-        const stretching = head >= 0 && i === end && down.clientX > box.right - Math.min(7, box.width / 3);
-        const from = head >= 0 ? head : i;
-        let to = from, dragged = false;
-        const under = (x) => {
-          let at = from;
-          cells.forEach((c, n) => { if (n >= from && x >= c.getBoundingClientRect().left) at = n; });
-          return at;
-        };
-        cell.onpointermove = (e) => {
-          if (head >= 0 && !stretching) return;
-          to = under(e.clientX);
-          dragged = dragged || (stretching ? to !== end : to !== i);
-          if (!dragged) return;
-          cells.forEach((c, n) => c.classList.toggle('drag', n >= from && n <= to));
-        };
-        const done = (e) => {
-          cell.onpointermove = cell.onpointerup = cell.onpointercancel = null;
-          cells.forEach((c) => c.classList.remove('drag'));
-          if (e.type === 'pointercancel') return;
-          if (!dragged) { click(); return; }
-          pick(ch);
-          if (head >= 0) stretchHit(ch, head, to - head + 1, view);
-          else { addHit(ch, from, to - from + 1); }
-          audition(ch);
-        };
-        cell.onpointerup = cell.onpointercancel = done;
-      };
-    });
   }
 
   // ------------------------------------------------------------ playing the chain
@@ -376,9 +131,6 @@ const BeatUI = (() => {
     setLoop(range);
   }
 
-  let held = false; // a pointer is down
-  window.addEventListener('pointerdown', () => { held = true; }, true);
-  for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => { held = false; }, true);
   // A click on a hit already there plays it; a second one straight after takes it out.
   let lastHit = null;
   function again(ch, i) {
@@ -387,6 +139,7 @@ const BeatUI = (() => {
     return twice;
   }
   const audition = (ch) => playNote(track, B.BASE + ch, 0.5, 1.5);
+  const drop = (ch, i) => steps((s) => { const r = s.patterns[s.at].rows[ch]; r.t &= ~(1 << i); r.a &= ~(1 << i); r.f &= ~(1 << i); });
 
   function hear(ch) {
     if (sampled()) return;
@@ -820,27 +573,28 @@ const BeatUI = (() => {
       if (run && s.chain.length === 1 && s.chain[0] === s.at) s.chain = [i];
       s.at = i;
     }) }));
-    const view = gridView();
-    const row = (ch, key, label) => {
-      const cells = Array.from({ length: 16 }, (_, i) => {
-        const bit = (p.rows[ch][key] >> i) & 1;
-        return make('button', {
-          className: `${key !== 't' && bit ? 'on' : ''}${i >= p.len ? ' past' : ''}${i % 4 === 0 ? ' beat' : ''}`,
-          onclick: key === 't' && !sampled() && i < p.len ? null : () => steps((s) => {
-            const r = s.patterns[s.at].rows[ch];
-            r[key] ^= 1 << i;
-            if (key !== 't' && (r[key] >> i) & 1) r.t |= 1 << i; // an accent or a fill needs its hit
-            if (key === 't' && !((r.t >> i) & 1)) { r.a &= ~(1 << i); r.f &= ~(1 << i); }
-          }),
+    const row = (ch, key, label) => make('div', { className: `beatRow ${key}` },
+      make('span', key === 't' ? { textContent: label, className: 'pick', title: 'Show this sound’s settings, and play it', onclick: () => choose(ch) } : { textContent: label }), ...Array.from({ length: 16 }, (_, i) => make('button', {
+      className: `${(p.rows[ch][key] >> i) & 1 ? 'on' : ''}${i >= p.len ? ' past' : ''}${i % 4 === 0 ? ' beat' : ''}`,
+      onclick: () => {
+        const hit = (p.rows[ch].t >> i) & 1;
+        if (key === 't' && hit && !sampled()) {
+          if (again(ch, i)) { drop(ch, i); return; }
+          chosen = ch;
+          audition(ch);
+          show();
+          return;
+        }
+        steps((s) => {
+          const r = s.patterns[s.at].rows[ch];
+          r[key] ^= 1 << i;
+          if (key !== 't' && (r[key] >> i) & 1) r.t |= 1 << i; // an accent or a fill needs its hit
+          if (key === 't' && !((r.t >> i) & 1)) { r.a &= ~(1 << i); r.f &= ~(1 << i); }
         });
-      });
-      if (key === 't') {
-        if (sampled()) cells.forEach((c, i) => c.classList.toggle('on', !!((p.rows[ch].t >> i) & 1)));
-        else wire(cells.slice(0, p.len), ch, view, (n) => { chosen = n; });
-      }
-      return make('div', { className: `beatRow ${key}` },
-        make('span', key === 't' ? { textContent: label, className: 'pick', title: 'Show this sound’s settings, and play it', onclick: () => choose(ch) } : { textContent: label }), ...cells);
-    };
+        if (key === 't' && !hit && !sampled()) audition(ch);
+      },
+      oncontextmenu: (e) => { e.preventDefault(); if ((p.rows[ch].t >> i) & 1) drop(ch, i); },
+    })));
     const num = (label, value, min, max, set, title) => {
       const input = make('input', { type: 'number', min, max, value, style: 'width:56px' });
       input.knobDefault = { 'Times ': 4, 'Steps ': 16, 'Fill ×': 4 }[label];
@@ -856,9 +610,8 @@ const BeatUI = (() => {
       make('div', { className: 'beatBar' }, make('div', { className: 'seg letters' }, ...letters),
         picker('Put a ready-made groove in this pattern', 'Grooves…', Object.keys(B.PATTERNS), (name) => steps((s) => { s.patterns[s.at] = B.PATTERNS[name](); })),
         make('button', { textContent: 'Alter', title: 'Change a few steps of this pattern', onclick: () => steps((s) => { s.patterns[s.at] = B.alter(s.patterns[s.at]); }) }),
-        make('button', { textContent: 'Clear', onclick: clearPattern }),
+        make('button', { textContent: 'Clear', onclick: () => steps((s) => { s.patterns[s.at] = B.blank(); }) }),
         copyPicker(seq),
-        ...(!sampled() && view.all.length > 1 ? [roundPicker(view)] : []),
         ...(sampled() ? [] : [ownToggle(seq)]),
         make('label', { title: 'The patterns played, one after another, by their letters (aabc)' }, 'Chain ', chain),
         num('Times ', seq.loops, 1, 64, (s, v) => { s.loops = v; }, 'How many times round the chain is written to the track'),
@@ -914,7 +667,7 @@ const BeatUI = (() => {
     if (!state.tracks.includes(track) || (sampled() && !sliced(track)) || !['Eight drum', 'Drum sound', 'Sampler'].includes(track.instrument)) { close(); return; }
     if (single()) return;
     keepChain();
-    if (look() !== shown || notesMoved()) { show(); return; }
+    if (look() !== shown) { show(); return; }
     const step = stepNow(seqNow());
     if (step === shownStep) return;
     shownStep = step;
@@ -1002,9 +755,17 @@ const BeatUI = (() => {
     };
     const button = (textContent, title, onclick, className = '') => make('button', { textContent, title, onclick, className });
     const chooseRow = (ch) => { chosen = ch; t.subSel = String(B.BASE + ch); showChain(); audition(ch); };
-    const view = gridView();
-    notesMoved();
-    const pickRow = (ch) => { chosen = ch; t.subSel = String(B.BASE + ch); };
+    // A click on an empty step puts a hit there; on a hit it plays it. Either way that sound is picked
+    // and heard through its effects. Double-click or right-click takes a hit out.
+    const press = (ch, i) => {
+      const hit = (p.rows[ch].t >> i) & 1;
+      chosen = ch;
+      t.subSel = String(B.BASE + ch);
+      if (hit && again(ch, i)) { drop(ch, i); return; }
+      if (hit) showChain();
+      else steps((s) => { s.patterns[s.at].rows[ch].t |= 1 << i; });
+      audition(ch);
+    };
     const lengths = [...new Set([4, 6, 8, 12, 16, p.len])].sort((a, b) => a - b);
     const turn = (by) => steps((s) => { s.at = (s.at + by + 12) % 12; });
     const add = picker('Add a sound from any preset as a new row', '+ Row', n >= B.MOST ? [] : soundGroups(), addSound);
@@ -1015,7 +776,6 @@ const BeatUI = (() => {
       button('‹', 'The pattern before', () => turn(-1)),
       make('span', { textContent: `Pattern ${LETTERS[seq.at]}${seq.chain.includes(seq.at) ? '' : ' (not in chain)'}` }),
       button('›', 'The pattern after', () => turn(1)),
-      ...(view.all.length > 1 ? [roundPicker(view)] : []),
       button('Copy on', 'Copy this pattern over the next one and show it', () => steps((s) => {
         const next = (s.at + 1) % 12;
         s.patterns[next] = { ...s.patterns[next], len: s.patterns[s.at].len, rows: s.patterns[s.at].rows.map((r) => ({ ...r })) };
@@ -1032,13 +792,14 @@ const BeatUI = (() => {
       const gone = button('×', 'Delete this row: the sound, its steps and its notes', () => removeSound(ch), 'gone');
       gone.disabled = n < 2;
       rows.append(name, muteButton(ch), gone);
-      const cells = view.cells[ch].map((c, i) => {
-        const cell = button(c.fill ? '≡' : '', '', null, `${Math.floor(i / 4) % 2 ? 'beat' : ''}${c.accent ? ' acc' : ''}`);
+      const r = p.rows[ch];
+      for (let i = 0; i < p.len; i++) {
+        const hit = (r.t >> i) & 1;
+        const cell = button(hit && (r.f >> i) & 1 ? '≡' : '', `${nameOf(ch)}, step ${i + 1}: ${hit ? 'click to hear it, double-click or right-click to clear' : 'click to add a hit'}`, () => press(ch, i), `${Math.floor(i / 4) % 2 ? 'beat' : ''}${hit ? ' has' : ''}${hit && (r.a >> i) & 1 ? ' acc' : ''}`);
+        cell.oncontextmenu = (e) => { e.preventDefault(); if (hit) { chosen = ch; drop(ch, i); } };
         cell.dataset.step = i;
-        return cell;
-      });
-      wire(cells, ch, view, pickRow);
-      rows.append(...cells);
+        rows.append(cell);
+      }
     }
 
     // The main settings of the sound picked (of its layer last shown in the full screen).
@@ -1060,17 +821,12 @@ const BeatUI = (() => {
     card.classList.add('hasMods');
     // The step being played is lit; steps written from elsewhere (a recorded hit) are taken up.
     const mine = card, drawn = kit().seq;
-    let last = -1, waited = false;
-    // (A timer, not the frames, so that it is seen to while the window is behind others too.)
-    const watch = setInterval(() => {
-      if (card !== mine || (waited && !mine.isConnected)) { clearInterval(watch); return; }
-      // (Not while something is being dragged, here or in the piano roll.)
-      if (mine.isConnected && track === t && !held && (t.kit.seq !== drawn || notesMoved())) showChain();
-    }, 120);
+    let last = -1, seen = false;
     const tick = () => {
-      if (!mine.isConnected) { if (!waited) requestAnimationFrame(tick); waited = true; return; }
-      waited = true;
+      if (!mine.isConnected) { if (!seen) requestAnimationFrame(tick); seen = true; return; }
+      seen = true;
       if (card !== mine || track !== t) return;
+      if (t.kit.seq !== drawn) { showChain(); return; }
       const step = stepNow(t.kit.seq);
       if (step !== last) {
         last = step;

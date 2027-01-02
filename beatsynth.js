@@ -83,10 +83,6 @@
   }
 
   const seconds = (c) => clamp(Math.max(c.mix < 1 ? (c.oA + c.oD) / 1000 : 0, c.mix > 0 ? (c.nA * (c.nEnv === 2 ? 3 : 1) + c.nD) / 1000 : 0) + 0.01, 0.02, 4);
-  // A hit held longer than it rings stays at its peak for the difference (`extra` seconds), then
-  // falls as it always does: time stands still at the end of the attack.
-  const heldTime = (t, attack, extra) => (!extra || t <= attack ? t : Math.max(attack, t - extra));
-  const holding = (channel, hold) => (hold ? clamp(hold - seconds(cleaned({ ...PLAIN, ...channel })), 0, 10) : 0);
 
   // The two sides of one hit of a channel, struck at `velocity` (0 to 1).
   // -------------------------------------------------------------- layers
@@ -95,19 +91,18 @@
   // start (0 to 1), attack and decay (ms, decay 0 for all of it), level (dB), pan }). `off` mutes
   // one, and `gone` says the first has been deleted.
   const SAMPLE = { sample: true, tune: 0, start: 0, attack: 0, decay: 0, level: 0, pan: 0 };
-  function sampleHit(layer, velocity, sr, hold = 0) {
+  function sampleHit(layer, velocity, sr) {
     const c = { ...SAMPLE, ...layer }, data = c.data || new Float32Array(0), soft = 1 - clamp(velocity, 0, 1);
     const SP = root.SamplePlay || require('./sampleplay.js');
-    const extra = hold && c.decay > 0 ? clamp(hold - ((c.attack + c.decay) / 1000 + 0.01), 0, 10) : 0;
-    if (!SP.plain(c) || (c.end ?? 1) < 1) return playedHit(SP, c, data, velocity, sr, extra, hold);
+    if (!SP.plain(c) || (c.end ?? 1) < 1) return playedHit(SP, c, data, velocity, sr);
     const from = clamp(c.start, 0, 1) * data.length, step = (c.rate / sr) * 2 ** (c.tune / 12);
     const whole = Math.max(0, Math.floor((data.length - from) / step));
-    const long = Math.max(1, Math.min(whole, 10 * sr, c.decay > 0 ? Math.round(((c.attack + c.decay) / 1000 + 0.01 + extra) * sr) : Infinity));
+    const long = Math.max(1, Math.min(whole, 10 * sr, c.decay > 0 ? Math.round(((c.attack + c.decay) / 1000 + 0.01) * sr) : Infinity));
     const L = new Float32Array(long), R = new Float32Array(long), gain = 10 ** (c.level / 20) * (1 - 0.5 * soft);
     const left = Math.min(1, 1 - c.pan), right = Math.min(1, 1 + c.pan), fade = Math.round(0.004 * sr);
     for (let i = 0; i < long; i++) {
       const at = from + i * step, j = Math.floor(at), a = data[j] || 0, t = i / sr;
-      const shape = c.decay > 0 ? envelope(0, heldTime(t, c.attack / 1000, extra), c.attack, c.decay) : Math.min(1, c.attack > 0 ? (t * 1000) / c.attack : 1);
+      const shape = c.decay > 0 ? envelope(0, t, c.attack, c.decay) : Math.min(1, c.attack > 0 ? (t * 1000) / c.attack : 1);
       const v = (a + ((data[j + 1] ?? a) - a) * (at - j)) * shape * gain * Math.min(1, (long - i) / fade);
       L[i] = v * left;
       R[i] = v * right;
@@ -116,18 +111,18 @@
   }
   // A sample layer with playback settings of its own. Looped, it goes on for as long as its attack and
   // decay (a second where the decay is all of it).
-  function playedHit(SP, c, data, velocity, sr, extra = 0, hold = 0) {
+  function playedHit(SP, c, data, velocity, sr) {
     const s = { ...SP.DEFAULTS, ...c }, soft = 1 - clamp(velocity, 0, 1), ratio = 2 ** (c.tune / 12 + s.fine / 1200);
     const piece = data.length > 1 ? SP.piece(data, c.rate, clamp(c.start, 0, 1), clamp(c.end ?? 1, 0, 1), s, ratio) : new Float32Array(2);
     const read = SP.reader(piece, c.rate, s), step = (c.rate / sr) * ratio;
-    const whole = s.loop ? (c.decay > 0 ? Infinity : Math.max(sr, Math.round(hold * sr))) : Math.max(1, Math.floor((piece.length - 1) / step));
-    const long = Math.max(1, Math.min(whole, 10 * sr, c.decay > 0 ? Math.round(((c.attack + c.decay) / 1000 + 0.01 + extra) * sr) : Infinity));
+    const whole = s.loop ? (c.decay > 0 ? Infinity : sr) : Math.max(1, Math.floor((piece.length - 1) / step));
+    const long = Math.max(1, Math.min(whole, 10 * sr, c.decay > 0 ? Math.round(((c.attack + c.decay) / 1000 + 0.01) * sr) : Infinity));
     const L = new Float32Array(long), R = new Float32Array(long), gain = 10 ** (c.level / 20) * (1 - 0.5 * soft);
     const left = Math.min(1, 1 - c.pan), right = Math.min(1, 1 + c.pan);
     const fade = Math.max(1, Math.min(Math.round(0.004 * sr), long >> 2)), rise = s.tight ? Math.max(1, Math.min(Math.round(0.001 * sr), long >> 2)) : 1;
     for (let i = 0; i < long; i++) {
       const t = i / sr;
-      const shape = c.decay > 0 ? envelope(0, heldTime(t, c.attack / 1000, extra), c.attack, c.decay) : Math.min(1, c.attack > 0 ? (t * 1000) / c.attack : 1);
+      const shape = c.decay > 0 ? envelope(0, t, c.attack, c.decay) : Math.min(1, c.attack > 0 ? (t * 1000) / c.attack : 1);
       const v = read(i * step) * shape * gain * Math.min(1, (long - i) / fade, (i + 1) / rise);
       L[i] = v * left;
       R[i] = v * right;
@@ -135,11 +130,11 @@
     return { l: L, r: R };
   }
   const layered = (c) => !!((c.layers && c.layers.length) || c.off || c.gone);
-  function hit(channel, velocity, sr, seed = 1, bpm = 120, hold = 0) {
-    if (!layered(channel)) return synthHit(channel, velocity, sr, seed, bpm, [], hold);
+  function hit(channel, velocity, sr, seed = 1, bpm = 120) {
+    if (!layered(channel)) return synthHit(channel, velocity, sr, seed, bpm);
     const all = [channel, ...(channel.layers || [])], sources = all.filter((l) => !l.sample && !l.gone); // (a muted layer still modulates)
     const parts = all.map((l, i) => (l.off || l.gone ? null
-      : l.sample ? sampleHit(l, velocity, sr, hold) : synthHit(l, velocity, sr, seed + i * 101, bpm, sources, hold))).filter(Boolean);
+      : l.sample ? sampleHit(l, velocity, sr) : synthHit(l, velocity, sr, seed + i * 101, bpm, sources))).filter(Boolean);
     const long = parts.reduce((n, p) => Math.max(n, p.l.length), 1), l = new Float32Array(long), r = new Float32Array(long);
     for (const p of parts) for (let i = 0; i < p.l.length; i++) { l[i] += p.l[i]; r[i] += p.r[i]; }
     return { l, r };
@@ -163,7 +158,7 @@
     if (source) {
       let random = 17;
       const own = () => ((random = (random * 48271) % 2147483647) / 2147483647) * 2 - 1;
-      from = oscillate({ ...cleaned({ ...PLAIN, ...source }), extra: c.extra }, velocity, sr, bpm, long, own, sources, new Set([...seen, source]));
+      from = oscillate(cleaned({ ...PLAIN, ...source }), velocity, sr, bpm, long, own, sources, new Set([...seen, source]));
     }
     let phase = 0, wobble = 0, target = 0, every = 0, modPhase = 0, last = 0;
     const fmEnv = c.envs && c.envs.fm;
@@ -183,10 +178,10 @@
         const turn = c.fmMode ? clamp(c.fmHz / fast, 0, 0.49) : Math.min(0.49, step * c.fmRatio);
         const m = wave(c.fmWave, modPhase + (c.fmFb * 1.2 * last) / TAU, turn);
         last = (last + m) / 2;
-        shift += (amount * m * envelope(0, heldTime(t, c.fmA / 1000, c.extra), c.fmA, c.fmD)) / TAU;
+        shift += (amount * m * envelope(0, t, c.fmA, c.fmD)) / TAU;
         modPhase = (modPhase + turn) % 1;
       }
-      raw[i] = wave(c.wave, p + shift, step) * envelope(0, heldTime(t, c.oA / 1000, c.extra), c.oA, c.oD);
+      raw[i] = wave(c.wave, p + shift, step) * envelope(0, t, c.oA, c.oD);
       phase = (p + step) % 1;
     }
     return raw;
@@ -202,9 +197,9 @@
     return c.freq * 2 ** (up / 12) < sr * 0.4;
   }
 
-  function synthHit(channel, velocity, sr, seed, bpm, sources = [], hold = 0) {
-    const c = { ...cleaned({ ...PLAIN, ...channel }), extra: holding(channel, hold) }, soft = 1 - clamp(velocity, 0, 1);
-    const long = Math.round((seconds(c) + c.extra) * sr), L = new Float32Array(long), R = new Float32Array(long);
+  function synthHit(channel, velocity, sr, seed, bpm, sources = []) {
+    const c = cleaned({ ...PLAIN, ...channel }), soft = 1 - clamp(velocity, 0, 1);
+    const long = Math.round(seconds(c) * sr), L = new Float32Array(long), R = new Float32Array(long);
     const oscGain = Math.cos((c.mix * Math.PI) / 2) * (1 - c.vOsc * soft), noiseGain = Math.sin((c.mix * Math.PI) / 2) * (1 - c.vNoise * soft);
     let random = seed * 7919 + Math.round(c.freq * 13) + 17;
     const next = () => ((random = (random * 48271) % 2147483647) / 2147483647) * 2 - 1;
@@ -241,7 +236,7 @@
           const x = next(), v3 = x - z2, band = a2 * z1 + a2 * g2 * v3, low = z2 + g2 * band;
           z1 = 2 * band - z1;
           z2 = 2 * low - z2;
-          const y = (c.filt === 0 ? low : c.filt === 1 ? band * q2 * up : x - q2 * band - low) * envelope(c.nEnv, heldTime(i / sr, (c.nEnv === 2 ? 3 * Math.max(2, c.nA) : c.nA) / 1000, c.extra), c.nA, c.nD) * (loud ? noiseGain * 10 ** (loud(i) / 20) : noiseGain);
+          const y = (c.filt === 0 ? low : c.filt === 1 ? band * q2 * up : x - q2 * band - low) * envelope(c.nEnv, i / sr, c.nA, c.nD) * (loud ? noiseGain * 10 ** (loud(i) / 20) : noiseGain);
           sides[side][i] += y;
           if (!c.stereo) R[i] += y;
         }
@@ -294,13 +289,13 @@
   const serials = new WeakMap();
   let serial = 0;
   const serialOf = (data) => { if (!serials.has(data)) serials.set(data, ++serial); return serials.get(data); };
-  function cached(channel, velocity, sr, seed, bpm = 120, hold = 0) {
+  function cached(channel, velocity, sr, seed, bpm = 120) {
     const extra = layered(channel) ? JSON.stringify([channel.off, channel.gone, channel.lid, channel.layers], (k, v) => (ArrayBuffer.isView(v) ? `~${serialOf(v)}` : v)) : '';
-    const key = `${sr}|${velocity}|${seed}|${synced(channel) ? bpm : ''}|${Object.keys(PLAIN).map((k) => (k === 'pitchEnv' || k === 'envs' ? JSON.stringify(channel[k]) : channel[k])).join(',')}|${extra}${hold ? `|h${Math.round(hold * 1000)}` : ''}`;
+    const key = `${sr}|${velocity}|${seed}|${synced(channel) ? bpm : ''}|${Object.keys(PLAIN).map((k) => (k === 'pitchEnv' || k === 'envs' ? JSON.stringify(channel[k]) : channel[k])).join(',')}|${extra}`;
     let found = made.get(key);
     if (!found) {
       if (made.size > 160) made.delete(made.keys().next().value);
-      made.set(key, (found = hit(channel, velocity, sr, seed, bpm, hold)));
+      made.set(key, (found = hit(channel, velocity, sr, seed, bpm)));
     }
     return found;
   }
@@ -446,10 +441,8 @@
           const start = at + i * rate + (i % 2 ? seq.swing * rate * 0.5 : 0);
           p.rows.forEach((row, ch) => {
             if (!((row.t >> i) & 1)) return;
-            // (A step stretched by hand is one hit held for that many steps.)
-            const held = row.l && row.l[i];
-            const many = !held && (row.f >> i) & 1 ? seq.fill : 1;
-            for (let n = 0; n < many; n++) out.push({ pitch: BASE + ch, start: start + (n * rate) / many, length: held ? held * rate : (rate / many) * 0.9, velocity: (row.a >> i) & 1 ? 1 : 0.7, pat: which, ...(held ? { hold: true } : {}) });
+            const many = (row.f >> i) & 1 ? seq.fill : 1;
+            for (let n = 0; n < many; n++) out.push({ pitch: BASE + ch, start: start + (n * rate) / many, length: (rate / many) * 0.9, velocity: (row.a >> i) & 1 ? 1 : 0.7, pat: which });
           });
         }
         at += p.len * rate;

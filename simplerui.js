@@ -110,7 +110,7 @@ const SimplerUI = (() => {
   const of = (track, name, fallback, key, label, min, max, by, show) => {
     let woke = false;
     const made = knob(track, label, { get: () => (track.sample[name] || fallback)[key], min, max, step: by, show, home: fallback[key],
-      set: (v) => {
+      ...(name === 'warp' ? {} : { mod: `${name}.${key}` }), set: (v) => {
         const own = part(track.sample, name, fallback);
         own[key] = v;
         if (name !== 'warp' && !own.on) own.on = woke = true;
@@ -145,7 +145,7 @@ const SimplerUI = (() => {
   function envelope(track) {
     const drawn = track.sample.env ? { title: 'A drawn envelope is in charge: see the Controls tab' } : {};
     return [group(plain(track, 'A', 'attack', 0.002, 0, 2, 0.001, ms, { mod: 'attack' }),
-      plain(track, 'D', 'decay', 0.6, 0.005, 4, 0.005, ms, drawn), plain(track, 'S', 'sustain', 1, 0, 1, 0.01, pc, drawn),
+      plain(track, 'D', 'decay', 0.6, 0.005, 4, 0.005, ms, { ...drawn, mod: 'decay' }), plain(track, 'S', 'sustain', 1, 0, 1, 0.01, pc, { ...drawn, mod: 'sustain' }),
       plain(track, 'R', 'release', 0.05, 0.005, 4, 0.005, ms, { mod: 'release' })),
     group(plain(track, 'Vol', 'gainDb', 0, -36, 12, 0.5, db, { mod: 'gainDb' }))];
   }
@@ -532,7 +532,7 @@ const SimplerUI = (() => {
 
   function row(track, mode) {
     const s = track.sample;
-    const gain = plain(track, 'Gain', 'preDb', 0, -24, 24, 0.5, db);
+    const gain = plain(track, 'Gain', 'preDb', 0, -24, 24, 0.5, db, { mod: 'preDb' });
     const snap = pick('Snap', s.snap || 'zero', mode === 'slice' ? [['off', 'Off'], ['zero', 'Zero'], ['transient', 'Hits'], ['grid', 'Grid']] : [['off', 'Off'], ['zero', 'Zero']], (v) => { s.snap = v; }, 'Where dragged lines come to rest: zero crossings, hits or the beat grid');
     if (mode === 'slice') {
       return [group(...more('slicing', 'How the recording is cut', () => slicer(track), 'Slicing ')),
@@ -548,14 +548,14 @@ const SimplerUI = (() => {
     const looped = s.mode === 'loop';
     const flags = [
       gain,
-      knob(track, 'Start', { get: () => s.start, set: (v) => { s.start = Math.min(v, s.end - 0.002); }, min: 0, max: 0.998, step: 0.001, home: 0, show: (v) => `${(v * 100).toFixed(1)}%` }),
-      knob(track, 'Length', { get: () => s.end - s.start, set: (v) => { s.end = Math.min(1, s.start + Math.max(0.002, v)); }, min: 0.002, max: 1, step: 0.001, home: 1, show: (v) => `${(v * 100).toFixed(0)}%` }),
+      knob(track, 'Start', { mod: 'start', get: () => s.start, set: (v) => { s.start = Math.min(v, s.end - 0.002); }, min: 0, max: 0.998, step: 0.001, home: 0, show: (v) => `${(v * 100).toFixed(1)}%` }),
+      knob(track, 'Length', { mod: 'length', get: () => s.end - s.start, set: (v) => { s.end = Math.min(1, s.start + Math.max(0.002, v)); }, min: 0.002, max: 1, step: 0.001, home: 1, show: (v) => `${(v * 100).toFixed(0)}%` }),
     ];
     if (mode === 'oneshot') return [group(...flags), group(snap, ...playing(track))];
     const onlyLooping = (label) => { label.querySelector('input').disabled = !looped; return label; };
     return [group(...flags, ...[
-      knob(track, 'Loop', { get: () => 1 - (s.play?.loopStart ?? 0), set: (v) => { own().loopStart = 1 - v; own().loopEnd = 1; }, min: 0.01, max: 1, step: 0.01, home: 1, show: pc, title: 'How much of the end of the sound goes round' }),
-      knob(track, 'Fade', { get: () => s.play?.xfadeMs ?? SamplePlay.DEFAULTS.xfadeMs, set: (v) => { own().xfadeMs = v; }, min: 0, max: 500, step: 1, home: SamplePlay.DEFAULTS.xfadeMs, show: (v) => `${v}ms`, title: 'Crossfade of the loop' })].map(onlyLooping),
+      knob(track, 'Loop', { mod: 'loop', get: () => 1 - (s.play?.loopStart ?? 0), set: (v) => { own().loopStart = 1 - v; own().loopEnd = 1; }, min: 0.01, max: 1, step: 0.01, home: 1, show: pc, title: 'How much of the end of the sound goes round' }),
+      knob(track, 'Fade', { mod: 'fade', get: () => s.play?.xfadeMs ?? SamplePlay.DEFAULTS.xfadeMs, set: (v) => { own().xfadeMs = v; }, min: 0, max: 500, step: 1, home: SamplePlay.DEFAULTS.xfadeMs, show: (v) => `${v}ms`, title: 'Crossfade of the loop' })].map(onlyLooping),
       button('Loop', () => { s.mode = looped ? 'held' : 'loop'; again(track); }, looped, 'Go round while the note is held')),
       group(snap, ...playing(track))];
   }

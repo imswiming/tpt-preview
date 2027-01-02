@@ -99,7 +99,7 @@
   .device { flex: none; display: flex; flex-direction: column; background: #262a31; border: 1px solid #000; border-radius: var(--radius-s); min-width: 250px; max-width: 640px; overflow: hidden; }
   .device.wide { width: 560px; }
   /* The drum machine's card (beatui.js): the looper's bar and grid, with drum rows. */
-  #dock .device.drumDock > .body { display: flex; flex-direction: column; gap: 4px; width: 885px; max-width: none; overflow: hidden; }
+  #dock .device.drumDock > .body { display: flex; flex-direction: column; gap: 4px; width: 815px; max-width: none; overflow: hidden; }
   #dock .device.drumDock.hasMods > .body { grid-column: 1; }
   .drumDock .sxBar { flex: none; gap: 4px; font-size: 11px; white-space: nowrap; }
   .drumDock .sxBar button, .drumDock .sxBar select { font-size: 11px; padding: 1px 5px; min-width: 0; }
@@ -113,14 +113,6 @@
   .drumDock .sxGrid button.has { --shot: var(--accent); }
   .drumDock .sxGrid button.has:not(.acc) { opacity: .82; }
   .drumDock .sxGrid button.muted { color: var(--accent); }
-  .drumDock .sxGrid button.held { background: var(--accent); opacity: .5; margin-left: -1px; border-left-color: transparent; }
-  .drumDock .sxGrid button.drag { background: var(--accent); opacity: .7; }
-  .drumDock .sxGrid button.off { background: linear-gradient(to right, transparent var(--off), var(--accent) var(--off)); }
-  .drumDock .sxGrid button.long.has, .beatRow button.long.has { border-right-color: transparent; }
-  .drumDock .sxGrid button, .beatRow.t button { touch-action: none; }
-  #beatPanel .beatRow button.held { background: #ffb454; opacity: .55; margin-left: -3px; border-radius: 0 10px 10px 0; }
-  #beatPanel .beatRow button.drag { background: #ffd08a; }
-  #beatPanel .beatRow button.off { background: linear-gradient(to right, #254247 var(--off), #ffb454 var(--off)); }
   .drumKnobs { flex: none; display: flex; justify-content: space-between; gap: 4px; }
   #dock .drumKnobs label { display: flex; flex-direction: column; align-items: center; gap: 0; font-size: 10px; min-width: 52px; }
   #dock .drumKnobs label output { font-size: 10px; text-align: center; }
@@ -317,6 +309,7 @@
   .autoPanel { grid-column: 1 / -1; background: #15181d; border-top: 1px solid #000; }
   .autoBar { display: flex; align-items: center; gap: 8px; padding: 1px 6px; font-size: 11px; }
   .autoBar button { padding: 0 6px; font-size: 11px; }
+  .head button.autoToggle { padding: 0 4px; font-size: 11px; white-space: nowrap; align-self: center; }
   .autoBar select { width: auto; max-width: 260px; font-size: 11px; }
   .autoRow { display: grid; grid-template-columns: 210px 1fr; border-top: 1px solid #0b0d10; }
   .autoRow .what { padding: 4px 8px; font-size: 11px; display: flex; flex-direction: column; gap: 3px; background: #1b1e24; }
@@ -777,7 +770,7 @@
   /* The little maps below stand in for these scroll bars (the wheel still scrolls). */
   #dockTabs ~ #dock, #nvTime { scrollbar-width: none; }
   /* A track's row is as tall as its picture: the header is laid out to fit, not to stretch it. */
-  #lanes > .lane:not(.folded) > .head:first-child { flex-direction: row; flex-wrap: wrap; align-content: flex-start; align-items: center; gap: 2px 6px; padding-top: 3px; padding-bottom: 3px; }
+  #lanes > .lane:not(.folded) > .head:first-child { flex-direction: row; flex-wrap: wrap; align-content: flex-start; align-items: center; gap: 2px 3px; padding-top: 3px; padding-bottom: 3px; }
   #lanes > .lane:has(> canvas) > .head { contain: size; overflow: hidden; min-height: 0; }
   #lanes > .lane:not(.folded) > .head > .name, #lanes > .lane:not(.folded) > .head > .row { flex: 0 0 100%; }
   #lanes > .lane:not(.folded) > .head > small { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
