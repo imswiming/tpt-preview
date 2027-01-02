@@ -117,15 +117,22 @@ function drawClips(g, w, h, track) {
   const box = (clip, at, alpha, chosen) => {
     const x = xOf(at + shift, w), width = xOf(at + shift + clip.len, w) - x;
     if (x > w || x + width < 0) return;
-    g.fillStyle = chosen ? `rgba(255, 190, 70, ${alpha})` : `rgba(120, 140, 170, ${alpha * 0.7})`;
+    g.globalAlpha = alpha;
+    g.fillStyle = '#343536';
     const round = Math.min(6 * ratio, Math.max(0, width / 2));
     g.beginPath();
     g.roundRect(x, 0, Math.max(1, width - 1), bar, [round, round, 0, 0]);
     g.fill();
     g.fillRect(x, bar, ratio, h - bar);
     g.fillRect(x + width - 2 * ratio, bar, ratio, h - bar);
+    // The picked ones are outlined, not filled.
+    if (chosen) {
+      g.strokeStyle = '#ff9d2e';
+      g.lineWidth = 2 * ratio;
+      g.strokeRect(x + ratio, ratio, Math.max(1, width - 3 * ratio), h - 2 * ratio);
+    }
     if (width > 40 * ratio) {
-      g.fillStyle = '#111';
+      g.fillStyle = '#d1d2d3';
       g.font = `${10 * ratio}px system-ui`;
       g.save();
       g.beginPath();
@@ -134,6 +141,7 @@ function drawClips(g, w, h, track) {
       g.fillText(`${clip.raw ? '⇿ ' : ''}${clip.name || track.name}`, x + 4 * ratio, bar - 4 * ratio);
       g.restore();
     }
+    g.globalAlpha = 1;
   };
   for (const clip of clipsOf(track)) box(clip, clip.at, 0.85, clipUi.picked.has(clip));
   if (drag) {

@@ -13,8 +13,10 @@ const Theme = (() => {
       [0.2, 'ffffff'], [0.22, 'dce0e7'], [0.3, 'c6ccd6'], [0.45, '8d96a5'], [0.62, '596273'], [0.8, '333a47'], [1, '11151c']],
   };
   const EXACT = {
-    dark: { '#ff9d2e': '#ff9520', '#4cc2ff': '#36bdf8' },
-    light: { '#ff9d2e': '#ff8a14', '#ffb454': '#ff9a2e', '#4cc2ff': '#1e8fe8', '#4db4ff': '#1e8fe8',
+    dark: { '#ff9d2e': '#ff9520', '#4cc2ff': '#36bdf8',
+      // Arrangement clips (header, body, name, edge): plain greys, without the ramp's blue.
+      '#343536': '#3b3b3d', '#222324': '#222223', '#d1d2d3': '#d4d4d4', '#4b4c4d': '#555557' },
+    light: { '#343536': '#cbcbcc', '#222324': '#ebebec', '#d1d2d3': '#2c2c2d', '#4b4c4d': '#a6a6a8', '#ff9d2e': '#ff8a14', '#ffb454': '#ff9a2e', '#4cc2ff': '#1e8fe8', '#4db4ff': '#1e8fe8',
       '#1f5d8f': '#cfe4fa', '#ff9c6b': '#ff8f52', '#ff7a3d': '#ff7a3d', '#ffb347': '#ffb347', '#2b3038': '#e6e9ee', '#2a303a': '#e3e6ec', '#232932': '#e9ecf0' },
   };
   let name = 'dark';
