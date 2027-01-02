@@ -5,6 +5,13 @@
 'use strict';
 
 const PitchUI = (() => {
+  // A bend pulled `by` further (a unit is 60 px of drag): as fine as ever near straight, then faster
+  // and faster, up to where the line is all but a square corner.
+  const BEND = 50, FINE = 0.6, EASE = 0.4;
+  const bendBy = (from, by) => {
+    const size = Math.abs(from), u = Math.sign(from) * (size <= FINE ? size : FINE + EASE * Math.log(size / FINE)) + by, far = Math.abs(u);
+    return Math.round(Math.sign(u) * Math.min(BEND, far <= FINE ? far : FINE * Math.exp((far - FINE) / EASE)) * 100) / 100;
+  };
   const kept = new Map(); // key -> { draw, chosen, view } (the panel is remade often)
   const NOTES = [[0, 'Free (Hz)'], [0.0625, '1/64'], [0.125, '1/32'], [1 / 6, '1/16 triplet'], [0.25, '1/16'], [0.375, '1/16 dotted'], [1 / 3, '1/8 triplet'], [0.5, '1/8'], [0.75, '1/8 dotted'], [1, '1/4'], [2, '1/2'], [4, '1 bar']];
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -249,7 +256,7 @@ const PitchUI = (() => {
             if (!moved && Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 4) return;
             moved = true;
             if (end) opts.tail.set(Math.round(clamp(at(e).ms - from, 1, 10000)));
-            else opts.tail.setBend(Math.round(clamp(bent - (e.clientY - down.clientY) / 60, -1, 1) * 100) / 100);
+            else opts.tail.setBend(bendBy(bent, -(e.clientY - down.clientY) / 60));
             paint();
           }, () => { if (moved) settled(); });
           return;
@@ -346,8 +353,8 @@ const PitchUI = (() => {
           const by = neat(q.st - p.st);
           set(points.map((w, j) => (j === i ? [w[0], clamp(neat(from[1] + by), least, most), w[2], ...(w[3] ? [w[3]] : [])] : j === i + 1 && next ? [w[0], clamp(neat(next[1] + by), least, most), w[2], ...(w[3] ? [w[3]] : [])] : w)));
         } else if (i >= 0) {
-          const bent = clamp((from[2] || 0) + ((e.clientY - down.clientY) / 60) * (next[1] < from[1] ? -1 : 1), -1, 1);
-          change(i, (was) => [was[0], was[1], Math.round(bent * 100) / 100]);
+          const bent = bendBy(from[2] || 0, ((e.clientY - down.clientY) / 60) * (next[1] < from[1] ? -1 : 1));
+          change(i, (was) => [was[0], was[1], bent]);
         } else {
           CurveView.pan(view, whole(), ((panned - e.clientX) / Math.max(1, canvas.clientWidth)) * CurveView.of(view, whole()).span);
           panned = e.clientX;
