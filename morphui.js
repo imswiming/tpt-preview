@@ -57,9 +57,9 @@ const MorphUI = (() => {
       jobs.delete(key);
       if (!current_(job.set) || M.has(key)) continue;
       const a = need(job.set.a), b = job.set.b ? need(job.set.b) : 0;
-      const { values, mode, loop } = job.set;
+      const { values, mode, loop, curves, off, root } = job.set;
       busy = key;
-      startWorker().postMessage({ type: 'render', key, a, b, set: { values, mode, loop }, semis: job.semis, held: job.held, sr: job.sr });
+      startWorker().postMessage({ type: 'render', key, a, b, set: { values, mode, loop, curves, off, root }, semis: job.semis, held: job.held, sr: job.sr, velocity: job.velocity });
       info();
       return;
     }
@@ -84,8 +84,13 @@ const MorphUI = (() => {
       if (!s || !s.a || M.idOf(s.a.data[0]) !== id) continue;
       if (!s.rooted) {
         const root = found.f0 ? Math.max(0, Math.min(127, Math.round(69 + 12 * Math.log2(found.f0 / 440)))) : 60;
-        t.morph = { ...s, root, rooted: true, rev: ++revision };
-        if (!t.notes.length) t.notes = [{ pitch: root, start: 0, length: Math.max(1, Math.round(found.seconds * grid().bpm / 60 * 4) / 4) }];
+        const i = found.inst, law = MorphInst.guess ? i.guess : 'Same everywhere';
+        const fitted = {
+          vibRate: Number(i.vibRate.toFixed(1)), revTime: Number(Math.max(0.2, Math.min(12, i.tail)).toFixed(2)),
+          release: Number((i.sustains ? 0.15 : Math.min(0.4, Math.max(0.05, i.t60 / 8))).toFixed(3)), ...(i.echo ? { dlyTime: i.echo } : {}),
+        };
+        t.morph = { ...s, root, rooted: true, law, curves: MorphInst.laws(law, root), values: { ...fitted, ...s.values }, rev: ++revision };
+        if (!t.notes.length) t.notes = [{ pitch: root, start: 0, length: found.seconds * grid().bpm / 60 }];
         notesChanged(t);
         showRoll();
       }
@@ -180,6 +185,9 @@ const MorphUI = (() => {
       .morphGroups { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
       .morphGroup { background: #1d222c; border-radius: var(--radius-s); padding: 6px 10px; }
       .morphGroup h4 { margin: 0 0 4px; font-size: 11px; text-transform: uppercase; color: #7fd6ff; }
+      .morphGroup h4 label { display: flex; gap: 4px; align-items: center; margin: 0; }
+      .morphLaws canvas { width: 420px; height: 150px; background: #0d0f14; border-radius: var(--radius-s); touch-action: none; cursor: crosshair; display: block; }
+      .morphLaws .morphHead { margin-bottom: 4px; }
       .morphGroup .morphCols { display: grid; grid-template-columns: repeat(2, minmax(190px, auto)); gap: 2px 14px; }
       .morphRow { display: flex; align-items: center; gap: 5px; margin: 0; }
       .morphRow span { width: 88px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -251,7 +259,10 @@ const MorphUI = (() => {
       const src = track.morph[note.dataset.which], got = src && infos.get(M.idOf(src.data[0]));
       note.textContent = !got ? '' : !got.share ? `Taking it apart… ${Math.round(got.progress * 100)}%`
         : `${got.seconds.toFixed(2)} s · up to ${got.tracks} partials (${got.share.partials}% of the energy), noise ${got.share.noise}%, transients ${got.share.transients}% (${got.onsets} hits)`
-          + ` · layers add back to within ${got.nulled === -Infinity ? '−∞' : Math.round(got.nulled)} dB; untouched playback is the recording itself`;
+          + ` · layers add back to within ${got.nulled === -Infinity ? '−∞' : Math.round(got.nulled)} dB; untouched playback is the recording itself`
+          + ` · estimated: ${got.inst.sustains ? 'sustains' : got.inst.t60 === Infinity ? 'no clear decay' : `dies in ${got.inst.t60.toFixed(1)} s`}, stiffness ${got.inst.B.toExponential(1)}`
+          + `${got.inst.vibCents ? `, vibrato ${got.inst.vibRate.toFixed(1)} Hz ±${Math.round(got.inst.vibCents)} ct` : ''}, body peaks ${got.inst.modes.slice(0, 5).join(', ')} Hz`
+          + `${got.inst.echo ? `, possible echo at ${got.inst.echo} ms` : ''} (like a ${got.inst.guess.toLowerCase()})`;
     }
     const s = panel.querySelector('.morphBusy');
     if (s) s.textContent = busy || jobs.size ? 'Working…' : '';
@@ -304,6 +315,75 @@ const MorphUI = (() => {
     });
     pad.append(dot);
     return pad;
+  }
+
+  // How each setting changes across the keyboard: a curve of offsets over the notes, drawn by dragging.
+  let lawKey = 'decayMul';
+  function keyboardLaws() {
+    const LOW = 12, HIGH = 120, W = 420, H = 150;
+    const p = () => M.P.find((x) => x.key === lawKey);
+    const reach = () => (p().log ? 3 : lawKey === 'tilt' || lawKey === 'transBright' || lawKey === 'formant' ? 12 : (p().max - p().min) / 2);
+    const pick = make('select');
+    for (const x of M.P) if (x.key !== 'morph' && x.key !== 'inst') pick.add(new Option(`${spec().curves?.[x.key]?.some(([, y]) => y) ? '● ' : ''}${x.group}: ${x.label}`, x.key));
+    pick.value = lawKey;
+    const law = make('select', { title: 'Replace all the curves with a starting point' });
+    law.add(new Option('Start the curves from…', ''));
+    for (const name of Object.keys(MorphInst.LAWS)) law.add(new Option(name, name));
+    law.onchange = () => { if (law.value) { commit({ law: law.value, curves: MorphInst.laws(law.value, spec().root) }); show(); } };
+    const canvas = make('canvas', { width: W, height: H, title: 'Drag a point; double-click to add or remove one' });
+    const px = (note) => ((note - LOW) / (HIGH - LOW)) * W, py = (y) => H / 2 - (y / reach()) * (H / 2 - 6);
+    const points = () => (spec().curves?.[lawKey] || []).map((q) => [...q]);
+    function draw(list = points()) {
+      const g = canvas.getContext('2d');
+      g.clearRect(0, 0, W, H);
+      g.fillStyle = '#9aa3b2';
+      g.strokeStyle = '#2a303c';
+      g.font = '10px sans-serif';
+      for (let note = 12; note <= 120; note += 12) { g.beginPath(); g.moveTo(px(note), 0); g.lineTo(px(note), H); g.stroke(); g.fillText(`C${note / 12 - 1}`, px(note) + 2, H - 3); }
+      g.beginPath(); g.moveTo(0, py(0)); g.lineTo(W, py(0)); g.stroke();
+      g.fillText(p().log ? `+${reach()} octaves (×${2 ** reach()})` : `+${Number(reach().toFixed(2))}${p().unit}`, 3, 10);
+      g.strokeStyle = '#ff9d2e'; g.beginPath(); g.moveTo(px(spec().root), 0); g.lineTo(px(spec().root), H); g.stroke();
+      g.strokeStyle = g.fillStyle = '#7fd6ff';
+      g.lineWidth = 2;
+      g.beginPath();
+      for (let note = LOW; note <= HIGH; note++) { const y = py(MorphInst.curveAt(list, note)); if (note === LOW) g.moveTo(px(note), y); else g.lineTo(px(note), y); }
+      g.stroke();
+      g.lineWidth = 1;
+      for (const [note, y] of list) { g.beginPath(); g.arc(px(note), py(y), 4, 0, 7); g.fill(); }
+    }
+    const where = (e) => {
+      const r = canvas.getBoundingClientRect();
+      const note = Math.max(LOW, Math.min(HIGH, Math.round(LOW + ((e.clientX - r.left) / r.width) * (HIGH - LOW))));
+      const y = Number(Math.max(-reach(), Math.min(reach(), ((H / 2 - ((e.clientY - r.top) / r.height) * H) / (H / 2 - 6)) * reach())).toFixed(3));
+      return [note, y];
+    };
+    const near = (list, e) => { const r = canvas.getBoundingClientRect(); return list.findIndex(([note, y]) => Math.hypot((px(note) * r.width) / W - (e.clientX - r.left), (py(y) * r.height) / H - (e.clientY - r.top)) < 9); };
+    const keep = (list) => commit({ curves: { ...spec().curves, [lawKey]: list.sort((a, b) => a[0] - b[0]) } });
+    canvas.ondblclick = (e) => {
+      const list = points(), i = near(list, e);
+      if (i >= 0) list.splice(i, 1);
+      else list.push(where(e));
+      keep(list);
+      draw();
+    };
+    canvas.onpointerdown = (e) => {
+      let list = points(), i = near(list, e);
+      if (i < 0) return;
+      canvas.setPointerCapture(e.pointerId);
+      canvas.onpointermove = (ev) => {
+        const [note, y] = where(ev);
+        const lo = i ? list[i - 1][0] + 1 : LOW, hi = i + 1 < list.length ? list[i + 1][0] - 1 : HIGH;
+        list[i] = [Math.max(lo, Math.min(hi, note)), y];
+        draw(list);
+      };
+      canvas.onpointerup = () => { canvas.onpointermove = canvas.onpointerup = null; keep(list); };
+    };
+    pick.onchange = () => { lawKey = pick.value; draw(); };
+    const flat = make('button', { textContent: 'Flatten', title: 'No change across the keyboard for this setting', onclick: () => { keep([]); draw(); } });
+    draw();
+    return make('div', { className: 'morphGroup morphLaws' }, make('h4', { textContent: 'Across the keyboard' }),
+      make('div', { className: 'morphHead' }, pick, flat, law), canvas,
+      make('small', { textContent: `Estimated from one note${spec().law ? ` (started as ${spec().law.toLowerCase()})` : ''}: redraw them to taste. The orange line is the recorded note.` }));
   }
 
   function randomise() {
@@ -380,9 +460,12 @@ const MorphUI = (() => {
     const cards = groups().map((group) => {
       const rows = M.P.filter((p) => p.group === group).map((p) => row(p, track, false));
       const extra = group === 'FM approximation' ? [make('small', { textContent: 'A two-operator copy of the partials: close in character, not exact.' })] : [];
-      return make('div', { className: 'morphGroup' }, make('h4', { textContent: group }), make('div', { className: 'morphCols' }, ...rows), ...extra);
+      if (['Filter', 'Body resonator', 'Echo', 'Room'].includes(group)) extra.push(make('small', { textContent: 'Added after the note; off until turned up.' }));
+      const on = make('input', { type: 'checkbox', checked: !s.off?.[group], title: 'Switch this stage off or on' });
+      on.onchange = () => { commit({ off: { ...spec().off, [group]: !on.checked } }); show(); };
+      return make('div', { className: 'morphGroup' }, make('h4', {}, make('label', {}, ...(group === 'Morph' || group === 'Time' ? [] : [on]), group)), make('div', { className: 'morphCols' }, ...rows), ...extra);
     });
-    cards.unshift(make('div', { className: 'morphGroup' }, make('h4', { textContent: 'Snapshots' }), xyPad()));
+    cards.unshift(make('div', { className: 'morphGroup' }, make('h4', { textContent: 'Snapshots' }), xyPad()), keyboardLaws());
     panel.replaceChildren(head, make('div', { className: 'morphSounds' }, a, b), make('div', { className: 'morphGroups' }, ...cards));
     panel.scrollTop = scroll;
     info();

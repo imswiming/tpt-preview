@@ -1065,15 +1065,14 @@
       if (moved) values = moved;
       if (links.pitch) semis += Math.round(taken('pitch', 0) * 100) / 100;
     }
-    const data = M.note(values === set.values ? set : { ...set, values }, semis, held, c.sr);
+    const data = M.note(values === set.values ? set : { ...set, values }, semis, held, c.sr, n.velocity === undefined ? 1 : n.velocity);
     if (!data) return null;
-    const sense = M.valuesOf(values).velSens, gain = 1 - sense * (1 - (n.velocity === undefined ? 1 : n.velocity));
     const left = data[0], right = data[1] || left;
     return {
       at, from: at, to: Math.min(c.length, at + left.length),
       run(out, R, origin, a, b) {
         for (let i = a, j = at + a - origin; i < b; i++, j++) {
-          if (R) { out[j] += gain * left[i]; R[j] += gain * right[i]; } else out[j] += gain * (left === right ? left[i] : (left[i] + right[i]) / 2);
+          if (R) { out[j] += left[i]; R[j] += right[i]; } else out[j] += left === right ? left[i] : (left[i] + right[i]) / 2;
         }
       },
     };

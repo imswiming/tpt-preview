@@ -8,6 +8,7 @@
 (function (root) {
   'use strict';
 
+  const Inst = () => root.MorphInst || require('./morphinst.js');
   const TAU = Math.PI * 2, N = 4096, HOP = 512, NN = 2048, NH = 512, BANDS = 64, MOST = 30; // seconds
 
   // ------------------------------------------------------------------ FFT
@@ -308,6 +309,18 @@
   // [key, label, group, min, max, default, step, unit]
   const P = [
     ['morph', 'A to B', 'Morph', 0, 1, 0, 0.001, ''],
+    ['inst', 'New notes as an instrument', 'Instrument', 0, 1, 1, 1, ''],
+    ['body', 'Body resonances', 'Instrument', 0, 2, 1, 0.01, ''],
+    ['decayMul', 'Decay time', 'Instrument', 0.125, 8, 1, 0.001, '×', true],
+    ['damping', 'High damping', 'Instrument', 0, 1.5, 0.35, 0.01, ''],
+    ['inharm', 'Stiffness', 'Instrument', 0.125, 8, 1, 0.001, '×', true],
+    ['vibKeep', 'Own vibrato', 'Instrument', 0, 1, 1, 0.01, ''],
+    ['vibDepth', 'Added vibrato', 'Instrument', 0, 100, 0, 0.5, ' ct'],
+    ['vibRate', 'Vibrato rate', 'Instrument', 1, 12, 5, 0.1, ' Hz'],
+    ['velBright', 'Soft notes duller', 'Instrument', 0, 12, 5, 0.1, ' dB/oct'],
+    ['wavetable', 'Use wavetable', 'Wavetable', 0, 1, 0, 0.01, ''],
+    ['wtPos', 'Table position', 'Wavetable', 0, 1, 0.1, 0.001, ''],
+    ['wtMove', 'Table travel', 'Wavetable', 0, 4, 0, 0.01, '/s'],
     ['transpose', 'Pitch', 'Partials', -36, 36, 0, 0.01, ' st'],
     ['formant', 'Formants', 'Partials', -24, 24, 0, 0.1, ' st'],
     ['keepForm', 'Keep formants', 'Partials', 0, 1, 1, 0.01, ''],
@@ -333,6 +346,7 @@
     ['transLevel', 'Level', 'Transients', 0, 4, 1, 0.01, ''],
     ['transSharp', 'Sharpness', 'Transients', 0, 1, 0, 0.01, ''],
     ['transTime', 'Timing', 'Transients', -50, 200, 0, 1, ' ms'],
+    ['transBright', 'Hardness', 'Transients', -18, 18, 0, 0.1, ' dB'],
     ['resLevel', 'Leftover', 'Leftover', 0, 1, 1, 0.01, ''],
     ['resAuto', 'Auto fade', 'Leftover', 0, 1, 1, 1, ''],
     ['speed', 'Speed (0 freezes)', 'Time', 0, 3, 1, 0.01, '×'],
@@ -343,8 +357,48 @@
     ['attack', 'Attack', 'Amp', 0, 2, 0, 0.001, ' s'],
     ['release', 'Release', 'Amp', 0.005, 5, 0.08, 0.001, ' s'],
     ['gain', 'Volume', 'Amp', -36, 24, 0, 0.1, ' dB'],
-    ['velSens', 'Velocity', 'Amp', 0, 1, 0, 0.01, ''],
-  ].map(([key, label, group, min, max, def, step, unit]) => ({ key, label, group, min, max, def, step, unit }));
+    ['velSens', 'Velocity', 'Amp', 0, 1, 0.6, 0.01, ''],
+    ['filtCut', 'Cutoff (20k = off)', 'Filter', 40, 20000, 20000, 1, ' Hz', true],
+    ['filtRes', 'Resonance', 'Filter', 0, 1, 0, 0.01, ''],
+    ['filtEnv', 'Follows brightness', 'Filter', -6, 6, 0, 0.1, ' oct'],
+    ['resonMix', 'Amount', 'Body resonator', 0, 1, 0, 0.01, ''],
+    ['resonDecay', 'Ring', 'Body resonator', 0.05, 6, 0.8, 0.01, ' s', true],
+    ['resonTune', 'Tune', 'Body resonator', -24, 24, 0, 0.1, ' st'],
+    ['dlyMix', 'Mix', 'Echo', 0, 1, 0, 0.01, ''],
+    ['dlyTime', 'Time', 'Echo', 20, 1500, 320, 1, ' ms', true],
+    ['dlyFb', 'Feedback', 'Echo', 0, 0.9, 0.35, 0.01, ''],
+    ['revMix', 'Mix', 'Room', 0, 1, 0, 0.01, ''],
+    ['revTime', 'Tail', 'Room', 0.2, 12, 2, 0.01, ' s', true],
+    ['revTone', 'High cut', 'Room', 1000, 16000, 6000, 10, ' Hz', true],
+  ].map(([key, label, group, min, max, def, step, unit, log]) => ({ key, label, group, min, max, def, step, unit, log: !!log }));
+  const BY_KEY = Object.fromEntries(P.map((p) => [p.key, p]));
+  // A stage switched off: parts of the sound are silenced, everything else goes back to doing nothing.
+  const SILENCES = { Partials: 'partLevel', Noise: 'noiseLevel', Transients: 'transLevel', Leftover: 'resLevel' };
+  // The settings for one note: its curves across the keyboard, stages switched off, and how hard it
+  // was struck.
+  function effective(set, semis, velocity = 1) {
+    const v = valuesOf(set.values), note = (set.root ?? 60) + semis;
+    for (const [key, points] of Object.entries(set.curves || {})) {
+      const p = BY_KEY[key];
+      if (!p || !points.length) continue;
+      const add = Inst().curveAt(points, note);
+      if (!add) continue;
+      const to = p.log ? v[key] * 2 ** add : v[key] + add;
+      v[key] = Math.max(p.min, Math.min(p.max, to));
+    }
+    for (const group of Object.keys(set.off || {})) {
+      if (!set.off[group]) continue;
+      if (SILENCES[group]) v[SILENCES[group]] = 0;
+      else for (const p of P) if (p.group === group) v[p.key] = p.key === 'inst' ? 0 : p.def;
+    }
+    if (velocity !== 1) {
+      const soft = Math.max(0, Math.min(1, velocity)) - 1;
+      v.velTilt = v.velBright * soft; // (softer: duller above the fundamental, which keeps its place)
+      v.transBright += v.velBright * soft * 2;
+      v.gain += 20 * Math.log10(Math.max(0.02, 1 + v.velSens * soft));
+    }
+    return v;
+  }
   const DEFAULTS = Object.fromEntries(P.map((p) => [p.key, p.def]));
   const valuesOf = (v) => ({ ...DEFAULTS, ...v });
 
@@ -352,14 +406,16 @@
   function departure(v, semis) {
     return Math.min(1, Math.abs(v.transpose + semis)) + Math.abs(v.formant) / 3 + Math.abs(v.stretch - 1) / 0.05 + Math.abs(v.shift) / 30
       + Math.abs(v.odd - 1) + Math.abs(v.even - 1) + v.waveAmt * 2 + v.fm + v.ring * 2 + (v.voices > 1 ? v.detune / 10 : 0) + v.smear * 2
-      + (100 - v.count) / 30 + Math.abs(v.tilt) / 3 + v.fmBlend * 2 + Math.abs(v.speed - 1) * 20 + v.position * 20
+      + (100 - v.count) / 30 + Math.abs(v.tilt) / 3 + Math.abs(v.velTilt || 0) / 3 + v.fmBlend * 2 + Math.abs(v.speed - 1) * 20 + v.position * 20
       + Math.abs(v.noiseLevel - 1) + Math.abs(v.noiseColour) / 3 + v.noiseSmooth + Math.abs(v.partLevel - 1) + Math.abs(v.transLevel - 1) + v.transSharp + Math.abs(v.transTime) / 20;
   }
   // Nothing of the sound is changed (its loudness may be): the recording itself can be played.
-  const untouched = (v, semis, mode) => (v.morph === 0 || v.morph === 1) && semis === 0 && v.resLevel === 1 && mode !== 'loop' && departure(v, 0) === 0;
+  const untouched = (v, semis, mode) => (v.morph === 0 || v.morph === 1) && semis === 0 && v.resLevel === 1 && mode !== 'loop' && departure(v, 0) === 0
+    && v.wavetable === 0 && v.vibKeep === 1 && !v.vibDepth && v.decayMul === 1 && v.inharm === 1 && !v.transBright && !Inst().hasEffects(v);
   // The partials are as they were found, so the found layer itself (with its phases) can be used.
   const partialsPlain = (v, semis) => v.transpose + semis === 0 && v.speed === 1 && v.position === 0 && !v.formant && v.stretch === 1 && !v.shift
-    && v.odd === 1 && v.even === 1 && !v.waveAmt && !v.fm && (v.voices === 1 || !v.detune) && !v.smear && v.count === 100 && !v.tilt;
+    && v.odd === 1 && v.even === 1 && !v.waveAmt && !v.fm && (v.voices === 1 || !v.detune) && !v.smear && v.count === 100 && !v.tilt && !v.velTilt
+    && v.wavetable === 0 && v.vibKeep === 1 && !v.vibDepth && v.decayMul === 1 && v.inharm === 1;
 
   // ------------------------------------------------------------------ FM approximation
   function bessel(k, x) {
@@ -471,8 +527,10 @@
     };
   }
 
-  function changed(list, v, ratio) {
-    const F = 2 ** (v.formant / 12), env = v.formant || (ratio !== 1 && v.keepForm) ? outline(list) : null;
+  // `played`: the instrument model has already moved the partials to their pitch and levels.
+  function changed(list, v, ratio, played) {
+    if (played) ratio = 1;
+    const F = 2 ** (v.formant / 12), env = !played && (v.formant || (ratio !== 1 && v.keepForm)) ? outline(list) : null;
     let out = list;
     if (v.count < 100) out = [...list].sort((p, q) => q.a - p.a).slice(0, v.count);
     return out.map((p) => {
@@ -491,6 +549,7 @@
       f += v.shift;
       if (p.h) a *= p.h % 2 ? v.odd : v.even;
       if (v.tilt) a *= 10 ** ((v.tilt * Math.log2(Math.max(20, f) / 1000)) / 20);
+      if (v.velTilt) a *= 10 ** ((v.velTilt * Math.log2(p.h || Math.max(1, f / 200))) / 20);
       return { key: p.key, f, a: a * v.partLevel };
     });
   }
@@ -499,7 +558,7 @@
 
   // Partials played from a list at each step. `at(n)` is the source sample heard at output sample n
   // (null: the sound has ended there).
-  function additive(A, B, v, ratio, length, sr, at) {
+  function additive(A, B, v, ratio, length, sr, at, played) {
     const out = new Float32Array(length), phases = new Map(), nyq = sr * 0.48;
     let old = new Map();
     const voices = Math.round(v.voices), spread = Array.from({ length: voices }, (_, k) => (voices === 1 ? 1 : 2 ** (((k / (voices - 1)) * 2 - 1) * v.detune / 1200)));
@@ -509,11 +568,30 @@
       const s = at(from + HOP);
       let list = [];
       if (s !== null) {
-        const ua = s / HOP;
-        if (!B || v.morph <= 0) list = partialsAt(A, ua, v, v.smear);
-        else if (v.morph >= 1) list = partialsAt(B, (ua * B.length) / A.length, v, v.smear);
-        else list = between(partialsAt(A, ua, v, v.smear), partialsAt(B, (ua * B.length) / A.length, v, v.smear), v.morph);
-        list = changed(list, v, ratio);
+        const ua = s / HOP, t = (from + HOP) / sr;
+        const of = (m, u) => {
+          let found = partialsAt(m, u, v, v.smear);
+          if (!played && v.wavetable === 0) return found;
+          const inst = Inst().estimate(m), f0 = m.f0[Math.max(0, Math.min(m.f0.length - 1, Math.round(u)))];
+          if (v.wavetable) found = Inst().wavetable(inst, found, v, t, f0);
+          // (Past the end of the recording, what is left goes on dying away.)
+          const over = u - inst.last;
+          if (played && !inst.sustains && over > 0) {
+            found = partialsAt(m, inst.last, v, v.smear).map((p) => {
+              const T = inst.harm[p.h]?.t60 ?? inst.t60;
+              return { ...p, a: p.a * 10 ** (-3 * ((over * HOP) / m.sr) / (T === Infinity ? 0.5 : T)) };
+            });
+          }
+          return played ? Inst().repitch(inst, found, v, ratio, t, f0) : found;
+        };
+        if (!B || v.morph <= 0) list = of(A, ua);
+        else if (v.morph >= 1) list = of(B, (ua * B.length) / A.length);
+        else list = between(of(A, ua), of(B, (ua * B.length) / A.length), v.morph);
+        list = changed(list, v, ratio, played);
+        if (v.vibDepth) {
+          const bend = 2 ** ((v.vibDepth * Math.sin(TAU * v.vibRate * t) * Math.min(1, t * 3)) / 1200);
+          for (const p of list) p.f *= bend;
+        }
         if (extra && list.length > 50) list = list.sort((p, q) => q.a - p.a).slice(0, 50);
       }
       const now = new Map();
@@ -601,7 +679,9 @@
       const g = v.transLevel * weight, move = Math.round((v.transTime / 1000) * sr);
       const pre = Math.round(0.002 * m.sr), most = Math.round(0.038 * m.sr), tau = (0.002 + (1 - v.transSharp) * 0.06) * m.sr;
       const speed = v.speed || 0, start = v.position * m.length;
-      const pitch = 2 ** (semis / 48); // (a drum played higher is struck a little higher too)
+      // An instrument's strike is not transposed; moving the recording, a higher note is struck higher.
+      const pitch = v.inst ? 1 : 2 ** (semis / 48), hard = 10 ** (v.transBright / 20), k = 1 - Math.exp((-TAU * 2000) / m.sr);
+      let low = 0;
       m.onsets.forEach((onset, n) => {
         if (onset < start - 1 || (!speed && onset > start + m.length * 0.02)) return;
         const end = n + 1 < m.onsets.length ? m.onsets[n + 1] - pre : m.length;
@@ -611,6 +691,7 @@
           if (to < 0 || to >= length || j < 0 || j + 1 >= m.length) continue;
           let y = m.trans[j] + (m.trans[j + 1] - m.trans[j]) * (u - j);
           if (v.transSharp && i > 0) y *= Math.exp(-i / tau);
+          if (v.transBright) { low += k * (y - low); y = low + (y - low) * hard; }
           out[to] += g * y;
         }
       });
@@ -632,29 +713,41 @@
   // One note. `A` and `B` are analysed sounds (B may be missing), `set` is { values, mode, loop },
   // `semis` the note's distance from the root, `held` how long it is held (samples).
   // Returns [left] or [left, right].
-  function render(A, B, set, semis, held, sr) {
-    const v = valuesOf(set.values), mode = set.mode || 'once';
+  function render(A, B, set, semis, held, sr, velocity = 1) {
+    const v = effective(set, semis, velocity), mode = set.mode || 'once';
     const m = !B || v.morph < 0.5 ? A : B;
-    if (untouched(v, semis, mode) && sr === m.sr) return finish(m.channels, null, v, mode, held, sr, m.length);
+    if (untouched(v, semis, mode) && sr === m.sr && (mode === 'once' || held <= m.length + 2 || !Inst().estimate(m).sustains)) return finish(m.channels, null, v, mode, held, sr, m.length);
     const speed = v.speed, start = v.position * A.length;
     const rel = Math.round(v.release * sr);
-    const natural = speed ? Math.ceil(((m.length - start) / speed) * (sr / A.sr)) : Math.round(A.sr ? m.length : sr);
+    let natural = speed ? Math.ceil(((m.length - start) / speed) * (sr / A.sr)) : Math.round(A.sr ? m.length : sr);
+    // Is this note made by the instrument model (another pitch, or the model asked to act)?
+    const played = !!v.inst && (semis + v.transpose !== 0 || v.vibKeep < 1 || v.decayMul !== 1 || v.inharm !== 1);
+    const inst = played || mode === 'gate' || Inst().hasEffects(v) ? Inst().estimate(m) : null;
+    // A key held longer than a sustained recording goes back and forth over its steady part.
+    const holds = mode === 'gate' && speed && inst && inst.sustains && held > natural;
+    // A dying one slowed down (a low note) rings on past the end of the recording.
+    if (played && !inst.sustains && v.decayMul > 1) natural = Math.round(natural * Math.min(4, v.decayMul));
     const most = 30 * sr;
     let length = mode === 'once' && speed ? natural : Math.min(most, held + rel);
-    if (mode === 'gate' && speed) length = Math.min(length, natural);
+    if (mode === 'gate' && speed && !holds) length = Math.min(length, natural);
     length = Math.max(1, Math.min(most, length));
     const [ls, le] = loopPoints(set, A);
     const at = (n) => {
       let s = start + n * speed * (A.sr / sr);
       if (mode === 'loop' && speed && s >= le && le > ls) s = ls + ((s - ls) % (le - ls));
+      if (holds) {
+        const [a, b] = inst.loop;
+        if (s > b && b > a) { const over = (s - b) % (2 * (b - a)); s = over < b - a ? b - over : a + over - (b - a); }
+      }
+      if (played && !inst.sustains && s >= A.length && n < length) return s;
       return s < A.length ? Math.max(0, s) : null;
     };
     const out = new Float32Array(length);
     const ratio = 2 ** ((v.transpose + semis) / 12);
     const dep = departure(v, semis);
     if (v.fmBlend < 1) {
-      const found = (!B || v.morph === 0 || v.morph === 1) && m.sr === sr && mode !== 'loop' && partialsPlain(v, semis);
-      const y = found ? m.partials : additive(A, B, v, ratio, length, sr, at);
+      const found = (!B || v.morph === 0 || v.morph === 1) && m.sr === sr && mode !== 'loop' && !holds && partialsPlain(v, semis);
+      const y = found ? m.partials : additive(A, B, v, ratio, length, sr, at, played);
       const g = (1 - v.fmBlend) * (found ? v.partLevel : 1);
       for (let i = 0, n = Math.min(length, y.length); i < n; i++) out[i] += g * y[i];
     }
@@ -675,7 +768,9 @@
       const keep = Math.max(0, 1 - dep) * (v.resAuto ? 1 : v.resLevel);
       if (keep > 0) { side = new Float32Array(length); for (let i = 0; i < length; i++) { const s = at(i); if (s !== null && s < m.length) side[i] = keep * m.side[Math.floor(s)]; } }
     }
-    return finish([out], side, v, mode, held, sr, length);
+    const done = finish([out], side, v, mode, held, sr, length);
+    if (!Inst().hasEffects(v)) return done;
+    return Inst().effects(done, v, sr, inst, (i) => { const s = at(i); return inst.bright[Math.max(0, Math.min(inst.bright.length - 1, Math.round((s ?? A.length) / HOP)))] || 0; });
   }
   const loopPoints = (set, A) => {
     const [a, b] = set.loop || [0.3, 0.7];
@@ -690,7 +785,7 @@
       const out = Float32Array.from(ch.subarray(0, n));
       if (g !== 1) for (let i = 0; i < n; i++) out[i] *= g;
       for (let i = 0; i < Math.min(att, n); i++) out[i] *= i / att;
-      if (gate) for (let i = held; i < n; i++) out[i] *= Math.max(0, 1 - (i - held) / rel);
+      if (gate) for (let i = held; i < n; i++) { const left = Math.max(0, 1 - (i - held) / rel); out[i] *= v.inst ? left * 10 ** (-1.5 * (1 - left)) : left; }
       return out;
     };
     if (!side) return channels.map(shape);
@@ -709,9 +804,9 @@
     if (!m) models.set(src.data[0], (m = analyse(src.data, src.sr)));
     return m;
   };
-  function keyOf(set, semis, held, sr) {
-    const v = valuesOf(set.values), mode = set.mode || 'once';
-    return [idOf(set.a.data[0]), set.b ? idOf(set.b.data[0]) : 0, JSON.stringify(v), mode, set.loop, semis, mode === 'once' && v.speed ? 0 : held, sr].join('|');
+  function keyOf(set, semis, held, sr, velocity = 1) {
+    const v = effective(set, semis, velocity), mode = set.mode || 'once';
+    return [idOf(set.a.data[0]), set.b ? idOf(set.b.data[0]) : 0, set.root, JSON.stringify(v), mode, set.loop, semis, mode === 'once' && v.speed ? 0 : held, sr].join('|');
   }
   function put(key, channels) {
     if (made.has(key)) return;
@@ -724,24 +819,25 @@
     }
   }
   // The channels of one note, or null when the page has still to have them made (api.onMiss).
-  function note(set, semis, held, sr) {
+  function note(set, semis, held, sr, velocity = 1) {
     if (!set || !set.a || !set.a.data[0].length) return null;
-    const key = keyOf(set, semis, held, sr);
+    velocity = Math.round(Math.max(0, Math.min(1, velocity)) * 16) / 16;
+    const key = keyOf(set, semis, held, sr, velocity);
     const got = made.get(key);
     if (got) return got;
-    const v = valuesOf(set.values), src = set.b && v.morph >= 0.5 ? set.b : set.a, mode = set.mode || 'once';
+    const v = effective(set, semis, velocity), src = set.b && v.morph >= 0.5 ? set.b : set.a, mode = set.mode || 'once';
     let out = null;
     // The recording as it is needs no taking apart.
-    if (untouched(v, semis, mode) && (v.morph < 0.5 || set.b) && src.sr === sr) out = finish(src.data, null, v, mode, held, sr, src.data[0].length);
-    else if (typeof window === 'undefined' || !api.onMiss) out = render(modelOf(set.a), set.b ? modelOf(set.b) : null, set, semis, held, sr);
-    else { api.onMiss({ set, semis, held, sr, key }); return null; }
+    if (untouched(v, semis, mode) && (v.morph < 0.5 || set.b) && src.sr === sr && (mode === 'once' || held <= src.data[0].length + 2)) out = finish(src.data, null, v, mode, held, sr, src.data[0].length);
+    else if (typeof window === 'undefined' || !api.onMiss) out = render(modelOf(set.a), set.b ? modelOf(set.b) : null, set, semis, held, sr, velocity);
+    else { api.onMiss({ set, semis, held, sr, key, velocity }); return null; }
     put(key, out);
     return out;
   }
   // A project keeps its settings; this is what a new morph synth starts with.
-  const fresh = () => ({ a: null, b: null, values: {}, mode: 'once', loop: [0.3, 0.7], root: 60, snaps: [null, null, null, null], xy: [0.5, 0.5] });
+  const fresh = () => ({ a: null, b: null, values: {}, curves: {}, off: {}, mode: 'gate', loop: [0.3, 0.7], root: 60, snaps: [null, null, null, null], xy: [0.5, 0.5] });
 
-  const api = { P, DEFAULTS, valuesOf, analyse, render, nullTest, departure, untouched, note, keyOf, put, idOf, fresh, has: (key) => made.has(key), fmFit, MOST, onMiss: null };
+  const api = { effective, P, DEFAULTS, valuesOf, analyse, render, nullTest, departure, untouched, note, keyOf, put, idOf, fresh, has: (key) => made.has(key), fmFit, MOST, onMiss: null };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Morph = api;
 })(typeof self !== 'undefined' ? self : this);
