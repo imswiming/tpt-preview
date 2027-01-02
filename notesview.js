@@ -592,7 +592,18 @@ const NotesView = (() => {
     down.preventDefault();
     down.stopPropagation(); // not a press "away" from the notes
     const canvas = el(which);
+    // Whatever is in the way goes: the waveform or clip editor, and a dock dragged down to a sliver.
+    if (typeof WaveView !== 'undefined' && WaveView.shown()) WaveView.close();
     show(which === 'ovNotes' ? 'notes' : 'devices');
+    if (which !== 'ovNotes') {
+      if (!state.selected && $('dock').classList.contains('devices')) showMaster(false);
+      if ($('dock').clientHeight < 200) {
+        delete layout.dock;
+        applySizes();
+        keepLayout();
+        draw();
+      }
+    }
     const go = (e) => {
       const box = canvas.getBoundingClientRect(), f = Math.max(0, Math.min(1, (e.clientX - box.left) / box.width));
       if (which === 'ovNotes') setTime(f * ovTotal() - time.length / 2);
