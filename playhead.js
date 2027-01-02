@@ -30,6 +30,8 @@ const Playhead = (() => {
     return { n, from: start / long, to: (start + picks[n].ms / 1000) / long, at: wrap(start + read, long) / long };
   }
 
+  const SF = () => (typeof SamplerFx !== 'undefined' ? SamplerFx : require('./samplerfx.js'));
+
   function sampled(s, pitch, held, t, base, slice) {
     const pads = s.slicing === 'pads';
     let from = s.start ?? 0, to = s.end ?? 1, speed = 2 ** ((pitch - (s.root ?? 60)) / 12), n, natural, reverse = false, long = null;
@@ -40,8 +42,9 @@ const Playhead = (() => {
         if (!pad) return null;
         from = 0, to = 1, speed = 1, natural = pad.data.length / pad.sr;
       } else {
-        if (!(n >= 0 && n < s.slices.length - 1)) return null;
-        from = s.slices[n], to = s.slices[n + 1];
+        const part = SF().span(s, n);
+        if (!part) return null;
+        [from, to] = part;
         const own = (slice && slice(n)) || {};
         speed = 2 ** ((own.semis || 0) / 12 + (own.fine || 0) / 1200);
         reverse = !!own.reverse;
@@ -66,6 +69,8 @@ const Playhead = (() => {
       if (set.keepLength) long = natural;
     } else if (turns && (set.from || set.to !== undefined)) natural = ((to - from) * s.data.length) / s.sr, long = long === null ? null : natural * (set.stretch || 1);
     long = long ?? natural / speed;
+    // (Warped, it lasts its bars whatever the note.)
+    if (!pads && s.warp && s.warp.on) long = natural * SF().warpRatio(s, s.tempo || (typeof grid === 'function' ? grid().bpm : 120));
     const tail = s.release ?? 0.05;
     const looping = s.mode === 'loop' || !!(turns && turns.loop), whole = turns && turns.dir === 2 && !looping ? 2 * long : long;
     const lasts = looping ? held + tail : s.mode === 'once' ? whole : Math.min(whole, held + tail);
@@ -104,7 +109,7 @@ const Playhead = (() => {
     const hit = hitPad;
     hitPad = function (track, i) {
       const out = hit.apply(this, arguments), s = track.sample;
-      const seconds = padded(s) ? s.pads[i].data.length / s.pads[i].sr : ((s.slices[i + 1] - s.slices[i]) * s.data.length) / s.sr;
+      const seconds = padded(s) ? s.pads[i].data.length / s.pads[i].sr : ((([a, b]) => b - a)(SamplerFx.span(s, i) || [0, 0]) * s.data.length) / s.sr;
       press(track, Midi.SLICE_BASE + i, Math.min(10, seconds));
       return out;
     };

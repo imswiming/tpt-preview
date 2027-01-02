@@ -81,6 +81,7 @@ function instrumentDevice(track) {
   if (track.instrument === 'Resynth') return ResynthUI.device(track, pick);
   if (track.instrument === 'Paint') return PaintUI.device(track, pick);
   if (track.instrument === 'Granular') return CloudUI.device(track, pick);
+  if (sampler) return withModulators(track, SimplerUI.device(track, pick, () => samplerControls(track)));
   return withModulators(track, make('section', { className: `device${sampler || spectral ? ' sampler' : ''}` },
     make('div', { className: 'title', textContent: sampler ? 'Sampler' : spectral ? 'Spectral instrument' : 'Instrument' }),
     make('div', { className: 'body' }, make('label', {}, 'Sound ', pick), ...(sampler ? samplerControls(track) : spectral ? spectralControls(track) : [
@@ -151,6 +152,9 @@ async function loadSample(track, file, pad) {
 const sliced = (track) => track.instrument === 'Sampler' && !!(track.sample && (track.sample.slices || padded(track.sample)));
 
 function cut(sample) {
+  // (Slices moved or removed by hand stay as they are until sliced again.)
+  if (sample.ends && sample.slices && sample.slicing !== 'off' && !padded(sample)) return;
+  delete sample.ends;
   sample.slices = sample.slicing === 'off' || padded(sample) ? null : Midi.slicesFor(sample, sample.slicing);
 }
 
@@ -159,11 +163,13 @@ function setSlicing(track, how) {
   // Going to pads, each takes a slice (or the first takes the whole sound), so the notes still fit.
   if (how === 'pads' && (!sample.pads || sample.pads.every((p) => !p))) {
     const at = sample.slices || [sample.start, sample.end];
-    sample.pads = Array.from({ length: PADS }, (_, i) => (sample.data.length && i < at.length - 1
-      ? { data: sample.data.slice(Math.floor(at[i] * sample.data.length), Math.floor(at[i + 1] * sample.data.length)), sr: sample.sr, name: sample.slices ? `${sample.name} ${i + 1}` : sample.name }
+    const part = (i) => (sample.slices ? SamplerFx.span(sample, i) : i < at.length - 1 && [at[i], at[i + 1]]);
+    sample.pads = Array.from({ length: PADS }, (_, i) => (sample.data.length && part(i)
+      ? { data: sample.data.slice(Math.floor(part(i)[0] * sample.data.length), Math.floor(part(i)[1] * sample.data.length)), sr: sample.sr, name: sample.slices ? `${sample.name} ${i + 1}` : sample.name }
       : null));
   }
   sample.slicing = how;
+  delete sample.ends;
   // A sampler that began as pads takes its first sound as the one to play or slice.
   const first = how !== 'pads' && !sample.data.length && sample.pads.find((p) => p);
   if (first) Object.assign(sample, { data: first.data, sr: first.sr, name: first.name });
@@ -185,7 +191,7 @@ function setSlicing(track, how) {
 function layOutSlices(track) {
   const sample = track.sample, { slices } = sample;
   const beatsIn = (fraction) => (((fraction - slices[0]) * sample.data.length) / sample.sr) * (grid().bpm / 60);
-  track.notes = slices.slice(0, -1).map((from, i) => ({ pitch: Midi.SLICE_BASE + i, start: beatsIn(from), length: beatsIn(slices[i + 1]) - beatsIn(from) }));
+  track.notes = SamplerFx.ordered(sample).map(({ n, at: [from, to] }) => ({ pitch: Midi.SLICE_BASE + n, start: beatsIn(from), length: beatsIn(to) - beatsIn(from) }));
   notesChanged(track);
 }
 
@@ -211,10 +217,10 @@ function drawSample(canvas, sample) {
   if (sample.slices) {
     g.fillStyle = '#fff';
     g.font = `${10 * (window.devicePixelRatio || 1)}px system-ui`;
-    sample.slices.slice(0, -1).forEach((at, i) => {
-      g.fillRect(at * w, 0, 1, h);
-      if ((sample.slices[i + 1] - at) * w > 14) g.fillText(String(i + 1), at * w + 3, 11);
-    });
+    for (const { n, at: [a, b] } of SamplerFx.ordered(sample)) {
+      g.fillRect(a * w, 0, 1, h);
+      if ((b - a) * w > 14) g.fillText(String(n + 1), a * w + 3, 11);
+    }
   }
   g.fillStyle = '#ff9d2e';
   g.fillRect(sample.start * w, 0, 2, h);
@@ -225,7 +231,8 @@ function drawSample(canvas, sample) {
 function hitPad(track, i) {
   const sample = track.sample, pitch = Midi.SLICE_BASE + i;
   const seconds = padded(sample) ? sample.pads[i].data.length / sample.pads[i].sr
-    : ((sample.slices[i + 1] - sample.slices[i]) * sample.data.length) / sample.sr;
+    : ((([a, b]) => b - a)(SamplerFx.span(sample, i) || [0, 0]) * sample.data.length) / sample.sr;
+  if (!seconds) return null;
   // (At the song's rate, so that the hit can go through the track's effects.)
   audioContext = audioContext || new AudioContext({ sampleRate: state.sr });
   audioContext.resume();
@@ -253,13 +260,13 @@ function drumPads(track) {
     return true;
   };
   for (let i = 0; i < count; i++) {
-    const held = multi ? sample.pads[i] : true;
+    const held = multi ? sample.pads[i] : !!SamplerFx.span(sample, i);
     const pick = make('input', { type: 'file', accept: 'audio/*,.wav', multiple: true, hidden: true });
     const load = async (files) => { for (const [n, f] of [...files].entries()) await loadSample(track, f, n ? undefined : i); };
     pick.onchange = () => load(pick.files);
     const pad = make('button', { className: (held ? 'pad' : 'pad empty') + ((sample.sel || 0) === i ? ' picked' : '') },
       make('b', { textContent: i + 1 }), multi ? make('span', { textContent: held ? held.name : '+' }) : '');
-    pad.title = !multi ? `Plays slice ${i + 1}` : held ? `${held.name}. Click to play, drop a sound to replace it, right-click to empty it.` : 'Click to load a sound, or drop one here';
+    pad.title = !multi ? (held ? `Plays slice ${i + 1}` : `Slice ${i + 1} was removed`) : held ? `${held.name}. Click to play, drop a sound to replace it, right-click to empty it.` : 'Click to load a sound, or drop one here';
     // Sounds as it goes down, like a real pad.
     pad.onpointerdown = (e) => {
       if (e.button || !held) return;
@@ -341,7 +348,7 @@ function samplerControls(track) {
   mode.value = sample.mode;
   mode.onchange = () => { sample.mode = mode.value; notesChanged(track); };
   const chop = make('select', { className: 'chop' });
-  for (const [value, text] of [['off', 'One sound across the keys'], ['hits', 'Transient: slice at each hit'], ['8', 'Slice into 8'], ['16', 'Slice into 16'], ['32', 'Slice into 32'], ['pads', 'Multisample: a sound per pad']]) chop.add(new Option(text, value));
+  for (const [value, text] of [['off', 'One sound across the keys'], ['hits', 'Transient: slice at each hit'], ['beat', 'Slice by beats'], ['manual', 'Slices by hand'], ['8', 'Slice into 8'], ['16', 'Slice into 16'], ['32', 'Slice into 32'], ['pads', 'Multisample: a sound per pad']]) chop.add(new Option(text, value));
   chop.value = sample.slicing;
   chop.onchange = () => setSlicing(track, chop.value);
   // With one sound across the keys, its playback editor stands in place of the plain waveform.
@@ -439,7 +446,8 @@ function samplerControls(track) {
   };
   // One slice's playback: trimmed inside the slice, turned, looped, stretched.
   const sliceEdit = (i, mine, done) => {
-    const first = Math.floor(sample.slices[i] * sample.data.length), last = Math.max(first + 2, Math.floor(sample.slices[i + 1] * sample.data.length));
+    const part = SamplerFx.span(sample, i) || [0, 0];
+    const first = Math.floor(part[0] * sample.data.length), last = Math.max(first + 2, Math.floor(part[1] * sample.data.length));
     const own = () => (sample.per || [])[i] || {};
     const names = { start: 'from', end: 'to' };
     return SampleEdit.panel({

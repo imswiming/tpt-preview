@@ -455,6 +455,12 @@
   // Where to cut the trimmed part of a sample, as fractions of the whole, both ends included.
   // how: 'hits' (at each drum hit or new note) or a number of equal parts.
   function slicesFor({ data, sr, start = 0, end = 1 }, how) {
+    if (how === 'manual') return [start, end];
+    if (how === 'beat') { // every `every` seconds
+      const step = Math.max(0.02, arguments[0].every || 0.5) * sr / data.length, out = [start];
+      for (let x = start + step; x < end - step / 4 && out.length < MAX_SLICES; x += step) out.push(x);
+      return [...out, end];
+    }
     if (how !== 'hits') return Array.from({ length: Number(how) + 1 }, (_, i) => start + ((end - start) * i) / Number(how));
     const DSP = root.DSP || require('./dsp.js');
     const first = Math.floor(start * data.length), part = data.subarray(first, Math.floor(end * data.length));
@@ -472,6 +478,7 @@
   const hasPan = (sample) => !!(sample.slices && (sample.per || []).some((s) => s && s.pan));
 
   const Play = () => root.SamplePlay || require('./sampleplay.js');
+  const Sfx = () => root.SamplerFx || require('./samplerfx.js');
 
   // Two poles of low-pass or high-pass, run over the piece in place.
   function filtered(data, sr, kind, hz) {
@@ -495,7 +502,7 @@
   // The piece of a slice with settings of its own: reversed, stretched and filtered, ready to be
   // read at the note's speed.
   function slicePiece(sample, n, bpm) {
-    const s = sliceSettings(sample, n), from = sample.slices[n], to = sample.slices[n + 1];
+    const s = sliceSettings(sample, n), [from, to] = Sfx().span(sample, n) || [0, 0];
     const width = to - from, a = from + width * (s.from || 0), b = from + width * (s.to ?? 1);
     const first = Math.floor(a * sample.data.length), span = Math.max(2, Math.floor(b * sample.data.length) - first);
     const ratio = 2 ** ((s.semis + s.fine / 100) / 12);
@@ -504,7 +511,8 @@
     const beat = (60 / bpm) * sample.sr;
     let longer = s.fitBeats ? (s.fitBeats * beat) / span : s.stretch;
     if (s.keepLength) longer *= ratio;
-    piece = Play().stretched(piece, sample.sr, longer);
+    if (Sfx().warping(sample)) piece = Sfx().warped(piece, sample.sr, longer * Sfx().warpRatio(sample, bpm) * (s.keepLength ? 1 : ratio), sample.warp, bpm);
+    else piece = Play().stretched(piece, sample.sr, longer);
     if (s.highpass > 25) filtered(piece, sample.sr, 'high', s.highpass);
     if (s.lowpass < 19000) filtered(piece, sample.sr, 'low', s.lowpass);
     return s.pingpong && !s.loop ? Play().thereAndBack(piece) : piece;
@@ -580,7 +588,7 @@
     if (!kept) playedPieces.set(sample.data, (kept = new Map()));
     const key = [sample.start, sample.end, sample.sr, per.reverse, per.pingpong, per.loop, per.stretch, per.keepLength ? `${per.semis}/${per.fine}/${per.stretch}` : ''].join('|');
     let made = kept.get(key);
-    const as = { ...sample, slicing: 'off', slices: [sample.start, sample.end], per: [per], pieces: null, play: null };
+    const as = { ...sample, slicing: 'off', ends: null, warp: null, slices: [sample.start, sample.end], per: [per], pieces: null, play: null };
     if (!made) {
       if (kept.size > 60) kept.clear();
       kept.set(key, (made = slicePiece(as, 0, c.bpm)));
@@ -592,6 +600,14 @@
   // sample: { data, sr, root (the note it sounds at), start and end (0 to 1), attack and release (s),
   //           gainDb, mode: 'held' (stops with the note) | 'once' (plays through) | 'loop' }
   function samplerVoice(c, at, held, pitch, sample, gl) {
+    const Fx = Sfx();
+    if (sample.tempo) c = { ...c, bpm: sample.tempo };
+    if (!Fx.dressed(sample)) return bareVoice(c, at, held, pitch, sample, gl);
+    const voice = bareVoice(c, at, held, pitch, sample, Fx.bend(gl, sample, c.sr, c.bpm));
+    return voice && Fx.dress(voice, c, sample);
+  }
+
+  function bareVoice(c, at, held, pitch, sample, gl) {
     // (A muted slice or pad makes no sound.)
     if (sample.mute && sample.mute[pitch - SLICE_BASE] && (sample.slices || sample.slicing === 'pads')) return null;
     const sr = c.sr;
@@ -600,15 +616,24 @@
       const pad = sample.pads[pitch - SLICE_BASE];
       if (!pad) return null;
       const own = pad.play || {};
-      return samplerVoice(c, at, held, pitch, { ...sample, slicing: 'off', slices: null, data: pad.data, sr: pad.sr, root: pitch, start: own.start ?? 0, end: own.end ?? 1,
+      return bareVoice(c, at, held, pitch, { ...sample, slicing: 'off', slices: null, warp: null, data: pad.data, sr: pad.sr, root: pitch, start: own.start ?? 0, end: own.end ?? 1,
         play: pad.play, mode: own.loop ? 'loop' : sample.mode });
     }
     if (sample.slices) { // each note has its own piece, at its own speed
       const n = pitch - SLICE_BASE;
-      if (n < 0 || n >= sample.slices.length - 1) return null;
-      if ((sample.per || [])[n]) return slicedVoice(c, at, held, n, gl && gl.modulated ? gl : null);
-      [start, end] = [sample.slices[n], sample.slices[n + 1]];
+      const part = Sfx().span(sample, n);
+      if (!part) return null;
+      if ((sample.per || [])[n] || Sfx().warping(sample)) return slicedVoice(c, at, held, n, gl && gl.modulated ? gl : null);
+      [start, end] = part;
       root = pitch;
+    }
+    if (!sample.slices && Sfx().warping(sample)) {
+      // The trimmed part made to last its bars at this tempo, whatever note it is played at.
+      const semis = pitch - root + ((sample.play && (sample.play.semis || 0) + (sample.play.fine || 0) / 100) || 0);
+      const from = Math.floor(start * data.length), to = Math.max(from + 2, Math.floor(end * data.length));
+      data = Sfx().warpedPart(data, sample.sr, from, to, Sfx().warpRatio(sample, c.bpm) * 2 ** (semis / 12), sample.warp, c.bpm);
+      [start, end] = [0, 1];
+      sample = { ...sample, data, start, end, warp: null };
     }
     if (!sample.slices && !Play().plain(sample.play)) return playedVoice(c, at, held, pitch, { ...sample, data, root, start, end, attack, release, gainDb, mode }, gl);
     const first = Math.floor(start * data.length), span = Math.max(2, Math.floor(end * data.length) - first);
@@ -903,6 +928,12 @@
     return synthVoice(c, at, held, n.pitch, sound, bend(glideOf(c.notes, n)), timbre);
   }
 
+  // The Sampler's limit on notes at once, and its cutting off of a note played again.
+  function fewer(c, voices, notes) {
+    const made = voices.map((v, i) => v && v.from < v.to && Object.assign(v, { pitch: notes[i].pitch + (notes[i].fine || 0) / 100 })).filter(Boolean);
+    return c.instrument === 'Sampler' && Sfx().limited(c.sample) ? Sfx().limit(made, c.sample, c.sr, levelled) : made;
+  }
+
   // An instrument ready to play its notes a stretch at a time: spec is { notes, instrument, bpm,
   // offset (s), length (samples), sample, preset (a synth sound the audio thread may not have) }. mix() adds what sounds in samples `from` to from + n
   // into L and R (cleared by the caller); only L is written unless it is `stereo`.
@@ -914,7 +945,7 @@
       const cloud = Cloud().engine(notes, sample, sr, bpm, offset, length, c.links);
       return { stereo: true, mix(L, R, from, n) { cloud.mix(L, R, from, Math.max(0, Math.min(n, length - from))); } };
     }
-    const voices = notes.map((n) => voiceOfNote(c, n)).filter((v) => v && v.from < v.to);
+    const voices = fewer(c, notes.map((n) => voiceOfNote(c, n)), notes);
     return {
       stereo: twoSided(instrument, sample),
       carries: instrument === 'Patch synth', // a changed one goes on where the last one was
@@ -946,6 +977,10 @@
     }
     if (instrument !== 'Note edit') {
       const c = { notes, instrument, bpm, offsetS, length, sample, sr, links: linksOf(drive), made: new Map() };
+      if (instrument === 'Sampler' && Sfx().limited(sample)) { // which notes are cut depends on all of them
+        for (const v of fewer(c, notes.map((n) => voiceOfNote(c, n)), notes)) { v.run(out, out.right || null, 0, v.from - v.at, v.to - v.at); yield; }
+        return out;
+      }
       for (const n of notes) {
         const v = voiceOfNote(c, n);
         if (v && v.from < v.to) v.run(out, out.right || null, 0, v.from - v.at, v.to - v.at);

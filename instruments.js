@@ -16,8 +16,9 @@ const Instruments = (() => {
     if (!made) cut.set(sample.data, (made = new Map()));
     const out = {};
     sample.per.forEach((mine, n) => {
-      if (!mine || n >= sample.slices.length - 1) return;
-      const name = JSON.stringify([mine, sample.slices[n], sample.slices[n + 1], sample.sr, bpm]);
+      const part = mine && SamplerFx.span(sample, n);
+      if (!part) return;
+      const name = JSON.stringify([mine, part, sample.sr, bpm, sample.warp && sample.warp.on ? [sample.warp, sample.start, sample.end] : 0]);
       if (!made.has(name)) { if (made.size > 200) made.clear(); made.set(name, Midi.slicePiece(sample, n, bpm)); }
       out[n] = made.get(name);
     });
@@ -65,7 +66,9 @@ const Instruments = (() => {
     }
     if (instrument === 'Sampler') {
       const sample = soundOf(track);
-      return Live.pack({ instrument, bpm, sample: { ...sample, pieces: pieces(sample, bpm) } }, idOf, buffers);
+      // (A key played is timed at 120 BPM; warping and a synced LFO go by the project's tempo.)
+      const tempo = grid().bpm;
+      return Live.pack({ instrument, bpm, sample: { ...sample, tempo, pieces: pieces(sample, tempo) } }, idOf, buffers);
     }
     if (instrument === 'Slice sequencer' || instrument === 'Patch synth' || instrument === 'Granular' || instrument === 'Spectral') return Live.pack({ instrument, bpm, sample: soundOf(track) }, idOf, buffers);
     // A synth sound goes by value: one read from a recording is only known to the page.
@@ -83,6 +86,7 @@ const Instruments = (() => {
 
   // Whether the song that is playing has this track coming from its notes.
   const pressed = new Map(); // track -> the notes that have been pressed on it
+  const keyed = new Map(); // track -> the key presses a sampler's voice limit counts
   const playing = (track) => {
     const plan = playablePlan();
     return !!plan && plan.graph.stems.some((s) => s.inst && s.id === track.id);
@@ -137,7 +141,18 @@ const Instruments = (() => {
     // (`length` is in samples of the song's rate, which the sound card may not be running at.)
     const spec = { ...sound(track, 120, buffers, [note], sr), notes: [note], offset: 0, length: Math.round((length * sr) / (state.sr || sr)) };
     tell(to, track, buffers, { on: { id, track: track.id, spec } });
-    return (release) => to.node.port.postMessage({ off: { id, release } });
+    const off = (release) => to.node.port.postMessage({ off: { id, release } });
+    // A sampler's limit on notes at once, and retrig, hold for keys too.
+    const sample = track.instrument === 'Sampler' && track.sample;
+    if (sample && SamplerFx.limited(sample)) {
+      let held = keyed.get(track.id) || [];
+      const pitch = note.pitch + (note.fine || 0) / 100, now = audioContext.currentTime;
+      held = held.filter((k) => k.until > now && !(sample.retrig && k.pitch === pitch && (k.off(0.005), true)));
+      while (sample.voices > 0 && held.length >= sample.voices) held.shift().off(0.005);
+      held.push({ pitch, off, until: now + length / (state.sr || sr) });
+      keyed.set(track.id, held);
+    }
+    return off;
   }
 
   // A note that had to be worked out on the page is sent to the same place as the ones played as
