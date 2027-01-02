@@ -7,16 +7,16 @@ const Theme = (() => {
   const KEY = 'tpt.theme';
   // Greys (and dark tinted surfaces) go by lightness: [how light as written, colour to use].
   const RAMPS = {
-    dark: [[0, '000000'], [0.05, '05070b'], [0.08, '090c12'], [0.1, '0c0f16'], [0.13, '11141d'], [0.19, '181d28'],
-      [0.22, '222836'], [0.3, '323a4c'], [0.45, '5f697d'], [0.62, '8e97a8'], [0.9, 'e4e8ef'], [1, 'ffffff']],
+    dark: [[0, '000000'], [0.06, '0c111a'], [0.09, '121929'], [0.1, '141c2e'], [0.13, '182134'], [0.17, '1d2539'],
+      [0.19, '222e46'], [0.22, '29354d'], [0.3, '38445e'], [0.45, '66728e'], [0.62, '919db5'], [0.9, 'e4e9f2'], [1, 'ffffff']],
     light: [[0, 'd3d8e0'], [0.04, 'f7f8fa'], [0.07, 'ffffff'], [0.09, 'f0f2f5'], [0.11, 'eceff3'], [0.135, 'fdfdfe'],
       [0.2, 'ffffff'], [0.22, 'dce0e7'], [0.3, 'c6ccd6'], [0.45, '8d96a5'], [0.62, '596273'], [0.8, '333a47'], [1, '11151c']],
   };
   const EXACT = {
-    dark: { '#ff9d2e': '#ff9520', '#4cc2ff': '#36bdf8',
-      // Arrangement clips (header, body, name, edge): plain greys, without the ramp's blue.
-      '#343536': '#3b3b3d', '#222324': '#222223', '#d1d2d3': '#d4d4d4', '#4b4c4d': '#555557' },
-    light: { '#343536': '#cbcbcc', '#222324': '#ebebec', '#d1d2d3': '#2c2c2d', '#4b4c4d': '#a6a6a8', '#ff9d2e': '#ff8a14', '#ffb454': '#ff9a2e', '#4cc2ff': '#1e8fe8', '#4db4ff': '#1e8fe8',
+    dark: { '#ff9d2e': '#f29d2c', '#4cc2ff': '#0bbdf2',
+      // Arrangement clips (header, body, name, edge): deep navy.
+      '#343536': '#22314e', '#222324': '#181e2e', '#d1d2d3': '#d3dbea', '#4b4c4d': '#34425f' },
+    light: { '#46c8ff': '#11151c', '#343536': '#cbcbcc', '#222324': '#ebebec', '#d1d2d3': '#2c2c2d', '#4b4c4d': '#a6a6a8', '#ff9d2e': '#ff8a14', '#ffb454': '#ff9a2e', '#4cc2ff': '#1e8fe8', '#4db4ff': '#1e8fe8',
       '#1f5d8f': '#cfe4fa', '#ff9c6b': '#ff8f52', '#ff7a3d': '#ff7a3d', '#ffb347': '#ffb347', '#2b3038': '#e6e9ee', '#2a303a': '#e3e6ec', '#232932': '#e9ecf0' },
   };
   let name = 'dark';
@@ -86,6 +86,7 @@ const Theme = (() => {
   };
   const written = new Map(); // style element -> its text as written
   function restyle(element) {
+    if (element.dataset.theme === 'keep') return; // written in its own look's colours
     if (!written.has(element)) written.set(element, element.textContent);
     const text = sheet(written.get(element));
     if (element.textContent !== text) element.textContent = text;
@@ -125,6 +126,15 @@ const Theme = (() => {
     dispatchEvent(new Event('themechange'));
   }
 
-  return { get name() { return name; }, set, map, sheet };
+  // A note's fill: orange, shading along its length.
+  function noteFill(g, x, wide) {
+    const shade = g.createLinearGradient(x, 0, x + Math.max(2, wide), 0);
+    const [from, to] = name === 'light' ? ['#ff7a3d', '#ffb347'] : ['#f9bd3c', '#ee7b24'];
+    shade.addColorStop(0, from);
+    shade.addColorStop(1, to);
+    return shade;
+  }
+
+  return { get name() { return name; }, set, map, sheet, noteFill };
 })();
 if (typeof module !== 'undefined') module.exports = Theme;

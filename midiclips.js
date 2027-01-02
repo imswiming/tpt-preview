@@ -345,7 +345,7 @@ const MidiClips = (() => {
     for (const n of track.notes) {
       const left = x(n.start), wide = x(n.start + n.length) - left;
       if (left > w || left + wide < 0) continue;
-      g.fillStyle = n.rep ? 'rgba(255, 157, 46, .55)' : '#ff9d2e';
+      g.fillStyle = n.rep ? 'rgba(255, 157, 46, .55)' : Theme.noteFill(g, left, wide);
       g.fillRect(left, bar + 2 * ratio + (high - n.pitch) * each, Math.max(ratio, wide - ratio), Math.max(ratio, Math.min(6 * ratio, each)));
     }
     g.restore();

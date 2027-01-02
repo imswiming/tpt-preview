@@ -794,6 +794,26 @@
   #outputLane > .head { overflow: hidden; min-height: 0; contain: size; }
   #outputLane #output { max-height: 24vh; }
 </style>
+<!-- The dark look's own surfaces, by what they are. theme.js leaves these colours as written. -->
+<style data-theme="keep">
+  html[data-theme="dark"] header, html[data-theme="dark"] #transport { background: #151d30; }
+  html[data-theme="dark"] .rulerLane > .head, html[data-theme="dark"] .rulerLane canvas { background: #131a2a; }
+  html[data-theme="dark"] .lane > .head { background: #192133; }
+  html[data-theme="dark"] .lane.audioLane > canvas { background: #132e4c; }
+  html[data-theme="dark"] .lane.midiLane > canvas { background: #181e2e; }
+  html[data-theme="dark"] .lane.audioLane > .head { box-shadow: inset 3px 0 0 #1fb6ee; }
+  html[data-theme="dark"] .lane.midiLane > .head { box-shadow: inset 3px 0 0 #f29d2c; }
+  html[data-theme="dark"] .lane.selected > .head { background: #252e42; }
+  html[data-theme="dark"] .head .meter i { background: linear-gradient(to top, #1c7fae 0, #29b6ec 68%, #ffcd28 84%, #ff8a2a 93%, #ff4d4d); }
+  html[data-theme="dark"] .head .meter i.over { background: #ff4d4d; }
+  html[data-theme="dark"] #dockTabs { background: #191f32; border-top-color: #0c111a; }
+  html[data-theme="dark"] #dock { background: #0c111a; }
+  html[data-theme="dark"] #dock .device { background: #1d2539; border-color: #2c3852; }
+  html[data-theme="dark"] #dock .device > .title { background: #29354d; }
+  html[data-theme="dark"] #dock .device.add { background: #191f32; border-color: #42506e; }
+  html[data-theme="dark"] #notesView { background: #181e2e; --nv-white: #a9b5cd; --nv-black: #182033; --nv-cursor: #46c8ff; }
+  html[data-theme="dark"] #clipCol { border-color: #29354d; }
+</style>
 <script src="theme.js"></script>
 <script src="coi.js"></script>
 <script src="zoom.js"></script>

@@ -1185,7 +1185,7 @@ function marks(g, w, h, hits = state.onsets, ignored = state.ignored) {
     g.fillStyle = 'rgba(150, 160, 175, .6)';
     for (let y = 0; y < h; y += 7) g.fillRect(x, y, 1, 3);
   }
-  g.fillStyle = '#fff';
+  g.fillStyle = '#46c8ff';
   g.fillRect(xOf(position(), w), 0, 1, h);
 }
 
@@ -1236,6 +1236,15 @@ function paintRuler() {
   if (!state.tracks.length) return;
   const ruler = fit($('ruler'));
   marks(ruler.g, ruler.w, ruler.h);
+  { // the playhead's marker
+    const x = xOf(position(), ruler.w), s = 5 * ruler.ratio;
+    ruler.g.fillStyle = '#46c8ff';
+    ruler.g.beginPath();
+    ruler.g.moveTo(x - s, 0);
+    ruler.g.lineTo(x + s, 0);
+    ruler.g.lineTo(x + 0.5, s * 1.4);
+    ruler.g.fill();
+  }
   if (state.loop) { // a bar with ends, along the foot of the ruler
     const a = xOf(state.loop[0], ruler.w), b = xOf(state.loop[1], ruler.w), r = ruler.ratio;
     ruler.g.fillStyle = $('loop').checked ? '#ff9d2e' : '#6b7380';
@@ -1351,7 +1360,7 @@ function lanes() {
   const multi = state.mode === 'multi';
   $('lanes').replaceChildren(...state.tracks.map((track, index) => {
     const lane = document.createElement('div');
-    lane.className = 'lane';
+    lane.className = `lane ${track.midi ? 'midiLane' : 'audioLane'}`;
     const head = document.createElement('div');
     head.className = 'head';
     const name = document.createElement('div');
@@ -1449,7 +1458,7 @@ function lanes() {
   // The master has a lane of its own once it has curves.
   if (typeof autoPanel === 'function' && curvesOf(state.masterTrack).length) {
     const head = make('div', { className: 'head' }, make('div', { className: 'name', textContent: 'Master' }));
-    $('lanes').append(make('div', { className: 'lane' }, head, make('div'), autoPanel(state.masterTrack)));
+    $('lanes').append(make('div', { className: 'lane audioLane' }, head, make('div'), autoPanel(state.masterTrack)));
   }
   showSelected();
   draw();

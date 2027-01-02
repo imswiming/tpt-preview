@@ -1517,6 +1517,7 @@ function drawFolded(g, w, h, track) {
     const x = xOf(beatsToSample(start), w), end = xOf(beatsToSample(start + length), w);
     if (end < 0 || x > w) continue;
     g.globalAlpha = 0.45 + 0.55 * velocity;
+    g.fillStyle = Theme.noteFill(g, x, end - x);
     g.fillRect(x, 1 + row * each, Math.max(2, end - x - 1), Math.max(2, Math.min(each - 1, 14 * (window.devicePixelRatio || 1))));
   }
   g.restore();
@@ -1639,12 +1640,7 @@ function drawRoll() {
     g.fillStyle = rollPicked.has(note) ? '#ffe0ad' : tint ? tint.colour : '#ff9d2e';
     g.globalAlpha = (0.4 + 0.6 * (note.velocity ?? 1)) * (editable(note) ? 1 : 0.4) * (tint ? tint.alpha : 1); // a softer note is fainter, a repeat more so
     g.save();
-    if (!tint && !rollPicked.has(note) && typeof Theme !== 'undefined' && Theme.name === 'light') {
-      const shade = g.createLinearGradient(x, 0, x + Math.max(2, wide), 0);
-      shade.addColorStop(0, '#ff7a3d');
-      shade.addColorStop(1, '#ffb347');
-      g.fillStyle = shade;
-    }
+    if (!tint && !rollPicked.has(note) && typeof Theme !== 'undefined') g.fillStyle = Theme.noteFill(g, x, wide);
     g.fillRect(x, row * rh + 1, Math.max(2, wide - 1), rh - 2);
     g.restore();
     g.globalAlpha = 1;
@@ -1679,7 +1675,7 @@ function drawRoll() {
     g.lineWidth = ratio;
     g.strokeRect(...box);
   }
-  g.fillStyle = '#fff';
+  g.fillStyle = '#46c8ff';
   g.fillRect(rollX(position(), w), 0, 1, h);
   if (typeof NotesView !== 'undefined') NotesView.drawn();
 }
