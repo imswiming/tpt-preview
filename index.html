@@ -936,6 +936,21 @@
   html[data-theme="dark"] #notesView { background: #181e2e; --nv-white: #a9b5cd; --nv-black: #182033; --nv-cursor: #46c8ff; }
   html[data-theme="dark"] #clipCol { border-color: #29354d; }
 </style>
+<style>
+  /* Picked tracks, groups and buses (busui.js). */
+  #lanes > .lane.picked > .head { background: color-mix(in srgb, var(--accent) 22%, var(--panel)) !important; }
+  #lanes > .lane.shutAway { display: none; }
+  /* (A group's name is in its colour; the names of the tracks in it are set in, under it.) */
+  #lanes > .lane.inGroup > .head > .name { padding-left: calc(var(--depth) * 10px); }
+  #lanes > .lane.groupLane > .head > .name { color: var(--group); }
+  #lanes > .lane > .head > select.outSel { font-size: 11px; padding: 0 2px; max-width: 96px; height: 18px; }
+  #lanes > .lane.folded > .head > select.outSel { display: none; }
+  #lanes > .lane.dropBefore { box-shadow: 0 -2px 0 0 var(--accent) inset, 0 2px 0 0 var(--accent) inset; box-shadow: 0 3px 0 0 var(--accent) inset; }
+  #lanes > .lane.dropAfter { box-shadow: 0 -3px 0 0 var(--accent) inset; }
+  #lanes > .lane.dropInto > .head { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .modMenu { max-height: 70vh; overflow-y: auto; }
+  .modMenu .menuLabel { display: block; padding: 4px 8px 0; color: var(--dim); }
+</style>
 <script src="theme.js"></script>
 <script src="coi.js"></script>
 <script src="zoom.js"></script>
@@ -1431,7 +1446,9 @@
 <script src="fxdrag.js"></script>
 <script src="fxgroup.js"></script>
 <script src="fxmeter.js"></script>
+<script src="route.js"></script>
 <script src="trackmenu.js"></script>
+<script src="busui.js"></script>
 <script src="replay.js"></script>
 <script src="drumui.js"></script>
 <script src="map.js"></script>

@@ -730,6 +730,57 @@
       return out;
     }
 
+    // Groups and buses (see route.js). A track that others send to ("fed": `sends` on them name it) has
+    // its effects worked over its own sound plus theirs, each after its effects and level. Returns, for
+    // every track, what leaves its chain (before its own level); `dry: false` keeps one out of the sum.
+    const buses = new Map(); // track id -> { key, value }
+    function routed(tracks, total, own, through1) {
+      const done = new Map();
+      const out = (i) => {
+        if (done.has(i)) return done.get(i);
+        done.set(i, { audio: null, sig: 'loop' });
+        const t = tracks[i];
+        const feeds = [];
+        tracks.forEach((from, j) => (from.sends || []).forEach((s) => { if (s.to === t.id) feeds.push([j, from.gain * s.gain]); }));
+        let result = !feeds.length && !t.silent ? own(i) : null;
+        if (!result) {
+          const inputs = feeds.map(([j, gain]) => [out(j), gain]);
+          const mine = t.silent ? null : own(i, true);
+          const fx = (t.fx || []).filter((f) => f.on), onsets = through1(i);
+          const sig = JSON.stringify([total, fx, mine && mine.sig, inputs.map(([o, gain]) => [o.sig, gain]), fx.length && onsets]);
+          let kept = buses.get(t.id);
+          if (!kept || kept.key !== sig) {
+            const sound = sum([...(mine ? [{ track: mine.audio, gain: 1 }] : []), ...inputs.map(([o, gain]) => ({ track: o.audio, gain }))], total);
+            const before = trouble;
+            const value = fx.length ? timed('a group or bus track\u2019s effects', () => applyChain(DSP, sound, job1.sr, fx, onsets)) : sound;
+            kept = { key: trouble === before ? sig : null, value, id: ++serial };
+            buses.set(t.id, kept);
+          }
+          result = { audio: kept.value, sig: `bus${kept.id}` };
+        }
+        if (t.ducks && t.ducks.length) {
+          result = { audio: DSP.duckBlock(result.audio.map((ch) => Float32Array.from(ch)), 0, t.ducks, job1.sr), sig: `${result.sig}${JSON.stringify(t.ducks)}` };
+        }
+        done.set(i, result);
+        return result;
+      };
+      return tracks.map((t, i) => out(i));
+    }
+    let job1 = null; // the job being worked on
+
+    // The sound leaving one track of a routed job (for saving it on its own). Audio is given whole.
+    function bus(job) {
+      job1 = job;
+      const own = (i) => {
+        const t = job.tracks[i], on = (t.fx || []).filter((f) => f.on);
+        return { audio: on.length ? applyChain(DSP, t.audio, job.sr, on, t.onsets || job.onsets) : t.audio, sig: `own${i}` };
+      };
+      const plain = (i, raw) => (raw ? { audio: job.tracks[i].audio, sig: `raw${i}` } : own(i));
+      const all = routed(job.tracks, job.total, plain, (i) => job.tracks[i].onsets || job.onsets);
+      buses.clear(); // the numbers in here are not the ones the mix uses
+      return all[job.tracks.findIndex((t) => t.id === job.id)].audio;
+    }
+
     // The mix being listened to. `job.tracks` are the ones being heard: { original, processed, gain }.
     function render(job) {
       trouble = '';
@@ -739,15 +790,29 @@
       for (const [key, track] of job.add) audio.set(key, track);
       for (const key of job.drop) { audio.delete(key); chained.delete(key); }
       const { sr, total, onsets, fx } = job;
-      const effected = job.tracks.map((t) => through(t, sr, t.onsets && t.onsets.length ? t.onsets : onsets));
+      job1 = job;
+      const hitsFor = (t) => (t.onsets && t.onsets.length ? t.onsets : onsets);
+      const routes = job.tracks.some((t) => t.dry === false || (t.sends && t.sends.length));
+      const fed = new Set(routes ? job.tracks.flatMap((t) => (t.sends || []).map((s) => s.to)) : []);
+      // (A fed track's chain is worked over what comes into it, further down.)
+      const effected = job.tracks.map((t) => (routes && (t.silent || fed.has(t.id)) ? null : through(t, sr, hitsFor(t))));
+      let outs = null;
+      if (routes) {
+        outs = routed(job.tracks, total, (i, raw) => {
+          const t = job.tracks[i], done = !raw && typeof effected[i] === 'object' && effected[i];
+          return done && done.value ? { audio: done.value, sig: `fx${done.id}` } : { audio: audio.get(t.processed), sig: `k${t.processed}` };
+        }, (i) => hitsFor(job.tracks[i]));
+      }
       const parts = (which) => job.tracks.map((t, i) => {
+        if (outs && which === 'processed') return t.dry === false ? null : { track: outs[i].audio, gain: t.gain };
+        if (outs && t.silent) return null;
         const done = which === 'processed' && typeof effected[i] === 'object';
         let track = done ? effected[i].value : audio.get(t[which]);
         if (which === 'processed' && t.ducks && t.ducks.length) track = DSP.duckBlock(track.map((ch) => Float32Array.from(ch)), 0, t.ducks, sr);
         return { track, gain: t.gain };
-      });
+      }).filter(Boolean);
       const tracksKey = (which) => JSON.stringify([total, job.tracks.map((t, i) =>
-        [which === 'processed' && typeof effected[i] === 'object' ? `fx${effected[i].id}` : t[which], t.gain, which === 'processed' && t.ducks])]);
+        outs ? [which === 'processed' ? outs[i].sig : t[which], t.gain, t.dry, t.silent] : [which === 'processed' && typeof effected[i] === 'object' ? `fx${effected[i].id}` : t[which], t.gain, which === 'processed' && t.ducks])]);
       const original = stage('original', tracksKey('original'), () => sum(parts('original'), total));
 
       // Summed, then de-flanged, moved onto the beats, remade at the hits and shifted, as switched on.
@@ -817,7 +882,7 @@
       const ownStems = [];
       job.tracks.forEach((t, i) => {
         const done = effected[i];
-        if (typeof done !== 'object' || !done.key) return;
+        if (!done || typeof done !== 'object' || !done.key) return;
         const on = t.fx.filter((f) => f.on);
         if (on.every((f) => FX[f.type] && FX[f.type].live && FX[f.type].live(f.params) !== null)) return;
         // What the page keeps is the part that can't be played as it goes; the rest it plays live.
@@ -909,7 +974,7 @@
     // The hits of one track, from its own sound.
     const hits = ({ track, sr, options }) => DSP.detectOnsets(DSP.mono(track), sr, options);
 
-    return { render, exportMix, align, positions, preview, reduction, chain, warp, hits };
+    return { render, exportMix, bus, align, positions, preview, reduction, chain, warp, hits };
   }
 
   // Copying a long recording to or from the worker in one go holds the page up for tens of
