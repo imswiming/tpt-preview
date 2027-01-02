@@ -152,6 +152,12 @@ function cablePath([x1, y1], [x2, y2], back, under) {
 const mapView = { x: 20, y: 20, k: 1 };
 let mapFocus = null; // the track to bring to the middle when the map next opens
 const MAP_TOP = 30, MAP_GAP = 56;
+// Global: every track at once. Track: one alone (mapTrack, or 'master'), and where it goes.
+const MAP_MODE = 'tpt.mapMode';
+let mapMode = 'global';
+try { if (localStorage.getItem(MAP_MODE) === 'track') mapMode = 'track'; } catch { /* no storage */ }
+let mapTrack = null, mapFit = false;
+var mapMoving = false; // being panned or zoomed: the effects' pictures wait (see fxview.js)
 
 const mapStyle = document.createElement('style');
 mapStyle.textContent = `
@@ -161,7 +167,15 @@ mapStyle.textContent = `
   .mapLane > b { position: absolute; left: 10px; top: 5px; font: 600 12px system-ui, sans-serif; color: var(--text); opacity: .75; white-space: nowrap; }
   .mapLane.current { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
   .mapLane.over { background: color-mix(in srgb, var(--accent) 14%, transparent); }
-  .mapLane.quiet, .mapModule.quiet { opacity: .45; }
+  .mapLane.quiet, .mapModule.quiet { opacity: .82; }
+  .mapBoard .wire.quiet { opacity: .65; }
+  .mapBar .modes { display: flex; } .mapBar .modes button { border-radius: 0; } .mapBar .modes button:first-child { border-radius: 5px 0 0 5px; } .mapBar .modes button:last-child { border-radius: 0 5px 5px 0; }
+  /* The canvas and its grid each move as one picture: nothing on them is drawn again for a pan. */
+  .mapScroll { background-image: none; }
+  .mapGrid { position: absolute; left: 0; top: 0; pointer-events: none; will-change: transform; background-image: linear-gradient(#1d2026 1px, transparent 1px), linear-gradient(90deg, #1d2026 1px, transparent 1px); }
+  .mapScroll.moving .mapWorld { will-change: transform; pointer-events: none; }
+  .mapScroll.moving .mapWorld .flow { animation: none; display: none; }
+  .mapScroll.moving .mapWorld .mapModule { box-shadow: none; }
   .device.patchModule.mapModule.end { width: 130px; min-width: 130px; }
   .mapModule.end .ms { display: flex; gap: 4px; padding: 2px 6px 5px; }
   .mapModule.end .ms button.on { background: var(--accent); color: #000; }
@@ -189,7 +203,8 @@ function mapDevice() {
   const world = make('div', { className: 'mapWorld' });
   const board = svg('svg', { class: 'mapBoard' });
   const bar = make('div', { className: 'mapBar' });
-  const holder = make('div', { className: 'mapScroll' }, world);
+  const grid = make('div', { className: 'mapGrid' });
+  const holder = make('div', { className: 'mapScroll' }, grid, world);
   const section = make('section', { className: `device map${source ? ' playing' : ''}` }, bar, holder);
   section.tabIndex = -1;
   const master = state.masterTrack;
@@ -214,7 +229,10 @@ function mapDevice() {
     lanes.push(made);
     return made;
   }
-  for (const track of state.tracks) {
+  let only = null; // the one track on show, in Track mode
+  if (mapMode === 'track' && mapTrack !== 'master') only = state.tracks.find((t) => t.id === mapTrack) || state.selected || state.tracks[0] || null;
+  if (only) mapTrack = only.id;
+  for (const track of mapMode === 'track' ? [only].filter(Boolean) : state.tracks) {
     if (track.wires) tidyWires(track);
     const sounds = mapSounds(track), used = sounds.filter((k) => subFx(track, k).length);
     const block = { track, subs: used.map((k) => lane(`s${track.id}:${k}`, track, k)), dry: sounds.filter((k) => !subFx(track, k).length), fan: !!sounds.length };
@@ -225,7 +243,15 @@ function mapDevice() {
   const out = lane('master', master, null);
   const laneOf = (key) => lanes.find((l) => l.key === key);
   const mainOf = (track) => lanes.find((l) => l.track === track && l.sub === null);
-  const current = () => laneOf(mapPick?.lane) || (state.selected && mainOf(state.selected)) || out;
+  const current = () => laneOf(mapPick?.lane) || (only && mainOf(only)) || (state.selected && mainOf(state.selected)) || out;
+  const setMode = (mode, track) => {
+    mapMode = mode;
+    try { localStorage.setItem(MAP_MODE, mode); } catch { /* no storage */ }
+    const id = !track ? null : track === master ? 'master' : track.id;
+    if (mode === 'track') { mapTrack = id; mapFit = true; if (track && track !== master) state.selected = track; } else mapFocus = id;
+    mapPick = null;
+    showChain();
+  };
 
   // A wire of a wired chain, or the one a plain chain implies.
   const wiresOf = (l) => {
@@ -237,14 +263,36 @@ function mapDevice() {
 
   // ----------------------------------------------- panning and zooming
   const zoomText = make('span', { className: 'zoom' });
+  let cell = 0, painting = false, still = 0, held = false;
   const show = () => {
+    painting = false;
     world.style.transform = `translate(${mapView.x}px, ${mapView.y}px) scale(${mapView.k})`;
-    holder.style.backgroundPosition = `${mapView.x}px ${mapView.y}px`;
-    holder.style.backgroundSize = `${20 * mapView.k}px ${20 * mapView.k}px`;
-    zoomText.textContent = `${Math.round(mapView.k * 100)}%`;
-    if (typeof drawFxViews === 'function') drawFxViews(); // (those come into view are drawn)
+    const size = 20 * mapView.k;
+    if (size !== cell) {
+      cell = size;
+      Object.assign(grid.style, { backgroundSize: `${size}px ${size}px`, width: `calc(100% + ${2 * size}px)`, height: `calc(100% + ${2 * size}px)` });
+      zoomText.textContent = `${Math.round(mapView.k * 100)}%`;
+    }
+    grid.style.transform = `translate(${(mapView.x % size) - size}px, ${(mapView.y % size) - size}px)`;
   };
-  const panTo = (x, y) => { Object.assign(mapView, { x, y }); show(); };
+  // Once it has come to rest it is drawn sharp again, and what came into view is filled in.
+  const settle = () => {
+    if (held) return;
+    mapMoving = false;
+    holder.classList.remove('moving');
+    if (typeof drawFxViews === 'function') drawFxViews();
+  };
+  const moving = () => {
+    if (!mapMoving) { mapMoving = true; holder.classList.add('moving'); }
+    clearTimeout(still);
+    still = setTimeout(settle, 180);
+  };
+  // However fast the pointer reports, the canvas is moved once a frame.
+  const panTo = (x, y) => {
+    Object.assign(mapView, { x, y });
+    moving();
+    if (!painting) { painting = true; requestAnimationFrame(show); }
+  };
   // Screen pixels for each of the canvas's, and of the holder's (the page itself is zoomed).
   const scale = () => world.getBoundingClientRect().width / (world.offsetWidth || 1) || 1;
   const pageZoom = () => holder.getBoundingClientRect().width / (holder.offsetWidth || 1) || 1;
@@ -253,7 +301,6 @@ function mapDevice() {
     k = Math.max(0.15, Math.min(1.6, k));
     panTo(x - ((x - mapView.x) * k) / mapView.k, y - ((y - mapView.y) * k) / mapView.k);
     mapView.k = k;
-    show();
   };
   const zoomMiddle = (by) => { const r = holder.getBoundingClientRect(); zoomAt(mapView.k * by, r.left + r.width / 2, r.top + r.height / 2); };
   let extent = { w: 1, h: 1 };
@@ -402,7 +449,17 @@ function mapDevice() {
     const l = current(), wire = mapPick && mapPick.lane === l.key && mapPick.wire;
     const types = l.sub === null ? Engine.FX : Object.fromEntries(Object.entries(Engine.FX).filter(([t]) => mapAllowed(t, l.place)));
     const add = AddMenu.effectButton(wire && wire.back ? '+ Add to the loop’s chain…' : `+ Add effect to ${l.name()}…`, types, (type) => insert(l, type));
-    const items = [add];
+    const modes = make('span', { className: 'modes' }, ...[['global', 'Global', 'The whole mix'], ['track', 'Track', 'One track alone, and where it goes']].map(([mode, text, title]) =>
+      make('button', { textContent: text, title, className: mapMode === mode ? 'on' : '', onclick: () => { if (mapMode !== mode) setMode(mode, l.track); } })));
+    const items = [modes, add];
+    if (mapMode === 'track') {
+      const choose = make('select', { title: 'The track on show' });
+      for (const t of state.tracks) choose.add(new Option(t.name, t.id));
+      choose.add(new Option('Master', 'master'));
+      choose.value = mapTrack;
+      choose.onchange = () => setMode('track', choose.value === 'master' ? master : state.tracks.find((t) => String(t.id) === choose.value));
+      items.splice(1, 0, choose);
+    }
     if (wire) {
       let real = wire;
       // The first turn of a plain chain's cable wires the chain up.
@@ -730,7 +787,7 @@ function mapDevice() {
     const made = [];
     const plainCable = (kind, a, b, hue, dim, label) => {
       const { d, mid } = cablePath(a, b);
-      const g = svg('g', { class: `wire ${kind}${dim ? ' mute' : ''}`, style: `--hue:${hue}` }, svg('path', { class: 'cable', d }), svg('path', { class: 'flow', d }));
+      const g = svg('g', { class: `wire ${kind}${dim ? ' quiet' : ''}`, style: `--hue:${hue}` }, svg('path', { class: 'cable', d }), svg('path', { class: 'flow', d }));
       if (label) { const text = svg('text', { x: mid[0], y: mid[1] - 6 }); text.textContent = label; g.append(text); }
       made.push(g);
     };
@@ -742,7 +799,7 @@ function mapDevice() {
         const { d, mid } = cablePath(port(l, w.from, 'out', w.port ?? -1), port(l, w.to, 'in'), w.back, low);
         const p = mapPick && mapPick.lane === l.key && mapPick.wire, picked = !!p && p.from === w.from && p.to === w.to && (p.port ?? -1) === (w.port ?? -1);
         const from = l.list().find((f) => f.id === w.from);
-        const g = svg('g', { class: `wire${w.back ? ' back' : ''}${picked ? ' picked' : ''}${dim || (!w.back && w.level <= -60) ? ' mute' : ''}`, style: `--hue:${from ? mapHue(from.type) : '#e0556a'}` },
+        const g = svg('g', { class: `wire${w.back ? ' back' : ''}${picked ? ' picked' : ''}${dim ? ' quiet' : ''}${!w.back && w.level <= -60 ? ' mute' : ''}`, style: `--hue:${from ? mapHue(from.type) : '#e0556a'}` },
           svg('path', { class: 'hit', d }), svg('path', { class: 'glow', d }), svg('path', { class: 'cable', d }), svg('path', { class: 'flow', d }));
         g.dataset.lane = l.key;
         if (w.back || w.level) {
@@ -885,10 +942,18 @@ function mapDevice() {
         }
         mapFocus = null;
       }
+      // One track alone: as large as fits, but never too small to read; a long chain starts at its beginning.
+      if (mapFit) {
+        const w = holder.clientWidth, h = holder.clientHeight;
+        mapView.k = Math.max(0.6, Math.min(1, (w - 30) / extent.w, (h - 30) / extent.h));
+        panTo(Math.max(10, (w - extent.w * mapView.k) / 2), Math.max(10, (h - extent.h * mapView.k) / 2));
+        mapFit = false;
+      }
     }
   }
 
   world.append(...els, board);
+  mapMoving = false;
   show();
   drawBar();
 
@@ -918,7 +983,10 @@ function mapDevice() {
     e.preventDefault();
     section.focus({ preventScroll: true });
     const z = pageZoom(), x = mapView.x - e.clientX / z, y = mapView.y - e.clientY / z, from = [e.clientX, e.clientY], at = point(e);
+    held = true;
     drag((ev) => panTo(ev.clientX / z + x, ev.clientY / z + y), (ev) => {
+      held = false;
+      settle();
       if (Math.hypot(ev.clientX - from[0], ev.clientY - from[1]) < 4) { mapPick = { lane: bandAt(at)?.key }; marks(); drawCables(); drawBar(); }
     });
   }, true);
@@ -974,7 +1042,7 @@ function showMapButton() {
 }
 
 $('mapToggle').title = 'The whole mix as boxes and cables: every track’s chain side by side into the Master';
-$('mapToggle').onclick = () => { mapOpen = !mapOpen; mapPick = null; mapFocus = mapOpen && state.selected ? state.selected.id : null; showChain(); };
+$('mapToggle').onclick = () => { mapOpen = !mapOpen; mapPick = null; mapFocus = mapOpen && state.selected ? state.selected.id : null; mapTrack = state.selected?.id ?? null; mapFit = mapOpen && mapMode === 'track'; showChain(); };
 // The cables flow while the sound plays.
 new MutationObserver(() => document.querySelector('.device.map')?.classList.toggle('playing', !!source))
   .observe($('play'), { childList: true });

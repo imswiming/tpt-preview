@@ -365,6 +365,7 @@ function fxViewsNow() {
   }
 }
 function fxViewNow(canvas, view) {
+  if (typeof mapMoving !== 'undefined' && mapMoving) return; // the chain map is on the move
   if (!canvas.isConnected || !canvas.clientWidth || !Frame.visible(canvas, drawFxViews)) return;
   const duck = view.fx.type === 'duck';
   const seen = duck ? null : fxWindow(view);
