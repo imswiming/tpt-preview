@@ -231,7 +231,28 @@
   .device.hasMods.sampler.simpler > .body.spBody { width: max-content; min-width: 900px; max-width: none; }
   .device.hasMods.synth > .body { width: 660px; max-width: none; }
   .device.hasMods.reverbDevice:not(.mapModule) > .body { width: 660px; min-width: 650px; max-width: none; resize: horizontal; overflow: hidden; }
-  .device.hasMods:not(.mapModule) > .modRack { grid-column: 2; min-height: 0; overflow-y: auto; margin: 0; padding: 4px 8px 8px; border-top: 0; border-left: 1px solid var(--line); min-width: 0; width: 320px; }
+  .device.hasMods:not(.mapModule) > .modRack { grid-column: 2; flex-direction: row; min-height: 0; overflow: hidden; margin: 0; padding: 4px; gap: 4px; border-top: 0; border-left: 1px solid var(--line); min-width: 0; width: max-content; max-width: none; }
+  .modSide { display: flex; flex-direction: column; gap: 4px; }
+  /* Cards stand side by side, each as tall as the box: its picture on the left, its settings beside it. */
+  .device:not(.mapModule) > .modRack .modSide { width: 112px; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+  .device:not(.mapModule) > .modRack .modSide .modTabs { gap: 3px; }
+  .device:not(.mapModule) > .modRack .modCard { display: grid; grid-template-columns: 300px 240px; grid-template-rows: auto minmax(0, 1fr); gap: 3px 6px; min-height: 0; }
+  .device:not(.mapModule) > .modRack .modCard > .modTab { grid-column: 1 / -1; padding-top: 1px; padding-bottom: 1px; }
+  .device:not(.mapModule) > .modRack .modView { display: flex; flex-direction: column; min-height: 0; }
+  .device:not(.mapModule) > .modRack .modView > * { flex: 1 1 0; min-height: 0; height: auto; margin: 0; }
+  .device:not(.mapModule) > .modRack .modView > .beatPitch { display: flex; flex-direction: column; max-width: none; min-width: 0; }
+  .device:not(.mapModule) > .modRack .modView .beatPitch canvas { flex: 1 1 0; min-height: 60px; height: auto; }
+  .device:not(.mapModule) > .modRack .modView .beatPitch .bar { gap: 2px 4px; margin: 1px 0; flex: none; }
+  .device:not(.mapModule) > .modRack .modView .beatPitch button, .device:not(.mapModule) > .modRack .modView .beatPitch select { font-size: 10px; padding: 0 4px; }
+  .device:not(.mapModule) > .modRack .modSet { display: flex; flex-direction: column; gap: 4px; min-height: 0; overflow-y: auto; scrollbar-width: none; font-size: 11px; }
+  .device:not(.mapModule) > .modRack .modSet > * { flex: none; }
+  .device:not(.mapModule) > .modRack .modSet .modKnobs { gap: 2px; justify-content: flex-start; }
+  .device:not(.mapModule) > .modRack .modSet label.modKnob { min-width: 46px; }
+  .device:not(.mapModule) > .modRack .modSet .modOptions { gap: 3px 6px; font-size: 11px; }
+  .device:not(.mapModule) > .modRack .modSet button, .device:not(.mapModule) > .modRack .modSet select { font-size: 11px; padding: 1px 5px; }
+  .device:not(.mapModule) > .modRack .modCard.folded { display: flex; width: 28px; padding: 2px; }
+  .device:not(.mapModule) > .modRack .modCard.folded > .modTab { flex: 1; flex-direction: row; writing-mode: vertical-rl; justify-content: flex-start; padding: 4px 1px; white-space: nowrap; }
+  .modSide .modHead { padding: 0; }
   .device.hasMods:not(.mapModule) > .modRack.shut { width: 24px; padding: 4px 2px; overflow: hidden; }
   .modRack.shut .modHead { writing-mode: vertical-rl; white-space: nowrap; }
   .modRack > * { flex: none; }
@@ -292,7 +313,13 @@
   .randomAll { font-weight: 600; }
   .pitchTop { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 3px; }
   .pitchEnv { width: 100% !important; height: 96px !important; border-radius: var(--radius-s); cursor: crosshair; touch-action: none; }
-  .subList { display: flex; flex-direction: column; gap: 2px; max-height: 190px; overflow-y: auto; min-width: 150px; }
+  .subList { display: flex; flex-direction: column; gap: 2px; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+  /* The instrument's sounds: a narrow list the height of the dock. */
+  .device.subs { width: 170px; min-width: 0; }
+  .device.subs > .body { display: flex; flex-direction: column; overflow: hidden; padding: 4px; }
+  .device.subs > .body > small { display: none; }
+  .subList .subRow { flex: none; }
+  .subRow span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .subRow { display: flex; justify-content: space-between; gap: 8px; text-align: left; padding: 3px 7px; }
   .subRow.picked { outline: 2px solid #ffd23c; }
   .subRow.used b { color: #4cc2ff; font-weight: 600; }

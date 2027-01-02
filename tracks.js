@@ -99,7 +99,7 @@ function withModulators(track, device) {
   for (const spec of all) {
     const row = device.querySelector(`[data-mod="${spec.key}"]`);
     if (row) {
-      ModRack.target(row, { ...spec, holder: track, device: 'instrument' });
+      ModRack.target(row, { ...spec, ...row.modScale, holder: track, device: 'instrument' });
       autoInstrument(row, track, spec);
     }
     else if (track.instrument !== 'Sampler' || ['pitch', 'level'].includes(spec.key) || linked.has(spec.key)) chips.push({ ...spec });
@@ -362,7 +362,7 @@ function samplerControls(track) {
   const wholeEdit = () => {
     const own = () => (sample.play = sample.play || {});
     return SampleEdit.panel({
-      data: sample.data, sr: sample.sr, className: 'sampleWave', pitch: 'root',
+      data: sample.data, sr: sample.sr, className: 'sampleWave', pitch: 'root', mods: true,
       get: (k) => (k === 'start' || k === 'end' ? sample[k] : sample.play?.[k]),
       set: (k, v) => { if (k === 'start' || k === 'end') sample[k] = v; else own()[k] = v; },
       loop: { get: () => sample.mode === 'loop', set: (on) => { sample.mode = on ? 'loop' : 'held'; } },
@@ -1077,8 +1077,9 @@ function showChain() {
     if (fx.type === 'graph') openGraph(fx);
   });
   box.replaceChildren(
-    ...(track.midi ? [MidiTools.device(track), FxGroup.foldable(instrumentDevice(track), track, 'instFolded'), ...(track.instrument === 'Sampler' && track.sample && padded(track.sample) ? [PadUI.device(track)] : [])] : (track !== state.masterTrack && track.audio && track.audio[0].length > 1 ? [notesDevice(track), DrumUI.fitDevice(track)] : [])),
-    ...(subsFor(track) ? subsDevices(track) : []),
+    ...(track.midi ? [MidiTools.device(track), FxGroup.foldable(instrumentDevice(track), track, 'instFolded'), ...(track.instrument === 'Sampler' && track.sample && padded(track.sample) && !track.instFolded ? [PadUI.device(track)] : [])] : (track !== state.masterTrack && track.audio && track.audio[0].length > 1 ? [notesDevice(track), DrumUI.fitDevice(track)] : [])),
+    // (A folded instrument takes everything of its own in with it: its sounds and their effects too.)
+    ...(subsFor(track) && !(track.midi && track.instFolded) ? subsDevices(track) : []),
     ...FxGroup.arrange(track, track.fx.map((fx, i) => effectDevice(track, fx, i))),
     make('section', { className: 'device add' },
       make('div', { className: 'title', textContent: 'Add to the chain' }),

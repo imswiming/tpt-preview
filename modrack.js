@@ -772,16 +772,18 @@ const ModRack = (() => {
         showChain();
       } }));
     }
-    root.append(adds);
+    // (Beside the cards: what can be added, and the settings that have no knob to drop one on.)
+    const side = make('div', { className: 'modSide' }, head, adds);
+    root.append(side);
     if (chips.length) {
-      root.append(make('div', { className: 'modChips' }, ...chips.map((t) => {
+      side.append(make('div', { className: 'modChips' }, ...chips.map((t) => {
         Object.assign(t, { holder, device });
         return target(make('label', { className: 'modChip', textContent: t.label, title: 'Drop a modulator here, or right-click' }), t);
       })));
     }
-    if (!shown.length) root.append(make('small', { textContent: 'Add a modulator, then drag its ✥ handle onto a knob (or right-click the knob).' }));
+    if (!shown.length) side.append(make('small', { textContent: 'Add a modulator, then drag its ✥ handle onto a knob (or right-click the knob).' }));
     for (const m of shown) {
-      const card = make('div', { className: 'modCard' }, tabOf(m, make('i', { textContent: m.folded ? '▸' : '▾' }), () => { m.folded = !m.folded; showChain(); }));
+      const card = make('div', { className: `modCard${m.folded ? ' folded' : ''}` }, tabOf(m, make('i', { textContent: m.folded ? '▸' : '▾' }), () => { m.folded = !m.folded; showChain(); }));
       root.append(card);
       if (m.folded) continue;
       const editor = m.type === 'env' ? envelopeEditor(holder, m) : m.type === 'lfo' ? lfoEditor(holder, m) : fromNotes(m) ? noteEditor(holder, m) : followEditor(holder, m);
@@ -793,8 +795,9 @@ const ModRack = (() => {
       m.amp = m.amp ?? 1;
       const amount = knob(holder, m, 'amp', 'AMOUNT', 0, 4, 0.01, (v) => `×${v}`);
       amount.el.querySelector('input').knobDefault = 1;
-      card.append(...editor, make('div', { className: 'modKnobs' }, amount.el), make('div', { className: 'modOptions' }, make('label', {}, on, 'On'), to,
-        make('button', { textContent: 'Remove', title: `Remove ${nameOf(holder, m)} and its assignments`, onclick: () => remove(holder, m) })), assignments(holder, m));
+      const [view, ...rest] = editor;
+      card.append(make('div', { className: 'modView' }, view), make('div', { className: 'modSet' }, ...rest, make('div', { className: 'modKnobs' }, amount.el), make('div', { className: 'modOptions' }, make('label', {}, on, 'On'), to,
+        make('button', { textContent: 'Remove', title: `Remove ${nameOf(holder, m)} and its assignments`, onclick: () => remove(holder, m) })), assignments(holder, m)));
     }
     requestAnimationFrame(() => pictures.forEach((p) => p.canvas.isConnected && p.paint()));
     return root;
@@ -806,7 +809,7 @@ const ModRack = (() => {
 
   // ------------------------------------------------- the rings on the knobs
   function ring(row) {
-    const spec = row.modt, input = row.querySelector('input[type=range]'), dial = row.querySelector('.knob');
+    const spec = row.modt, input = row.querySelector('input[type=range], input[type=number]'), dial = row.querySelector('.knob');
     const mine = links(spec.holder).filter((l) => l.where === spec.where && l.key === spec.key && (spec.where === 'inst' || l.fx === spec.fx.id));
     row.classList.toggle('modded', mine.length > 0);
     if (mine.length) row.style.setProperty('--mod', TYPES[(list(spec.holder).find((m) => m.id === mine[0].mod) || { type: 'env' }).type].colour);

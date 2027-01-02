@@ -126,6 +126,7 @@
     'filter.freq': ['Filter Freq', 30, 22000, ' Hz', 1, 22000], 'filter.res': ['Filter Res', 0, 1, '', 0, 0], 'filter.drive': ['Filter Drive', 0, 30, ' dB', 0, 0],
     'lfo.rate': ['LFO Rate', 0.05, 60, ' Hz', 1, 1], 'lfo.pitch': ['LFO Pitch', 0, 24, ' st', 0, 0], 'lfo.volume': ['LFO Level', 0, 1, '', 0, 0],
     'lfo.cutoff': ['LFO Filter', 0, 5, ' oct', 0, 0], 'lfo.pan': ['LFO Pan', 0, 1, '', 0, 0],
+    end: ['End', 0.002, 1, '', 0, 1], loopStart: ['Loop from', 0, 0.999, '', 0, 0], loopEnd: ['Loop to', 0.001, 1, '', 0, 1], stretch: ['Stretch', 0.25, 4, '×', 1, 1], fine: ['Fine tune', -100, 100, ' ct', 0, 0],
   };
   const ROW = { at: ['Start', 0, 0.999, '', 0, 0], end: ['End', 0.002, 1, '', 0, 1], loopStart: ['Loop in', 0, 0.98, '', 0, 0], loopEnd: ['Loop out', 0.02, 1, '', 0, 1],
     fade: ['Fade', 0, 500, ' ms', 0, 5], semis: ['Pitch', -24, 24, ' st', 0, 0], db: ['Level', -36, 12, ' dB', 0, 0], pan: ['Pan', -1, 1, '', 0, 0],
@@ -148,6 +149,8 @@
     if (a === 'length') return made(spec, (s) => (s.end ?? 1) - (s.start ?? 0), (s, v) => { s.end = Math.min(1, (s.start ?? 0) + Math.max(0.002, v)); });
     if (a === 'loop') return made(spec, (s) => s.play && 1 - (s.play.loopStart ?? 0), (s, v) => { s.play = { ...s.play, loopStart: 1 - v, loopEnd: 1 }; });
     if (a === 'fade') return made(spec, (s) => s.play?.xfadeMs, (s, v) => { s.play = { ...s.play, xfadeMs: v }; });
+    if (a === 'end') return made(spec, (s) => s.end, (s, v) => { s.end = Math.max(v, (s.start ?? 0) + 0.002); });
+    if (['loopStart', 'loopEnd', 'stretch', 'fine'].includes(a)) return made(spec, (s) => s.play?.[a], (s, v) => { s.play = { ...s.play, [a]: v }; });
     const [part, own] = a.split('.');
     if (own) return made(spec, (s) => s[part]?.[own], (s, v) => { s[part] = { ...Sfx()[part === 'lfo' ? 'LFO' : 'FILTER'], ...s[part], on: true, [own]: v }; });
     return made(spec, (s) => s[a], (s, v) => { s[a] = v; });

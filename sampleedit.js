@@ -100,13 +100,19 @@ const SampleEdit = (() => {
 
     // The numbers. Each reads and writes what the markers do.
     const fields = [];
-    const number = (label, title, read, write, min, max, step = 0.1) => {
+    // `mod` is [the key a modulator knows this setting by, the box's units for one of its own].
+    const number = (label, title, read, write, min, max, step = 0.1, mod = null) => {
       const input = make('input', { type: 'number', min, max, step, title });
       input.knobDefault = read();
       const shown = () => { if (document.activeElement !== input) input.value = Math.round(read() * 100) / 100; };
       input.onchange = () => { if (input.value !== '') { write(Number(input.value)); moved(); done(); } else shown(); };
       fields.push(shown);
-      return make('label', { title }, label, input);
+      const made = make('label', { title }, label, input);
+      if (mod && o.mods) {
+        made.dataset.mod = mod[0];
+        made.modScale = { toInput: (v) => v * mod[1], fromInput: (v) => v / mod[1] };
+      }
+      return made;
     };
     const loopMs = () => span() * long;
     const pick = make('select', { title: 'Which way it plays' }, new Option('Forward', 0), new Option('Reverse', 1), new Option('Ping-pong', 2));
@@ -127,7 +133,7 @@ const SampleEdit = (() => {
     }
     if (o.pitch === 'tune') pitch.push(number('Tune st', 'Semitones up or down', () => get('semis'), (v) => set('semis', clamp(v, -48, 48)), -48, 48, 1));
     if (o.pitch) {
-      pitch.push(number('Fine ct', 'Hundredths of a semitone', () => get('fine'), (v) => set('fine', clamp(Math.round(v), -100, 100)), -100, 100, 1));
+      pitch.push(number('Fine ct', 'Hundredths of a semitone', () => get('fine'), (v) => set('fine', clamp(Math.round(v), -100, 100)), -100, 100, 1, ['fine', 1]));
       const found = make('small');
       pitch.push(make('button', { textContent: 'Detect pitch', title: o.pitch === 'root' ? 'Listens for the note it sounds at and sets the root and fine tune to it' : 'Listens for its note and tunes it to the nearest semitone',
         onclick: () => {
@@ -142,17 +148,17 @@ const SampleEdit = (() => {
 
     const wrap = make('div', { className: 'sampleEdit' }, canvas,
       make('div', { className: 'row' },
-        number('Start ms', 'Where it begins', () => get('start') * long, (v) => set('start', clamp(v / long, 0, get('end') - least)), 0, long),
-        number('End ms', 'Where it ends', () => get('end') * long, (v) => set('end', clamp(v / long, get('start') + least, 1)), 0, long),
-        number('Length ms', 'From start to end, down to 1 ms', () => span() * long, (v) => set('end', clamp(get('start') + v / long, get('start') + least, 1)), 1, long),
+        number('Start ms', 'Where it begins', () => get('start') * long, (v) => set('start', clamp(v / long, 0, get('end') - least)), 0, long, 0.1, ['start', long]),
+        number('End ms', 'Where it ends', () => get('end') * long, (v) => set('end', clamp(v / long, get('start') + least, 1)), 0, long, 0.1, ['end', long]),
+        number('Length ms', 'From start to end, down to 1 ms', () => span() * long, (v) => set('end', clamp(get('start') + v / long, get('start') + least, 1)), 1, long, 0.1, ['length', long]),
         make('label', {}, 'Direction', pick)),
       make('div', { className: 'row' },
         tick('Loop', 'Repeats the loop for as long as it is held', o.loop.get(), (on) => { o.loop.set(on); o.set('tight', 1); }),
-        number('from ms', 'Where the loop begins, from the start, as played', () => get('loopStart') * loopMs(), (v) => set('loopStart', clamp(v / loopMs(), 0, get('loopEnd') - 0.001)), 0, long),
-        number('to ms', 'Where the loop ends', () => get('loopEnd') * loopMs(), (v) => set('loopEnd', clamp(v / loopMs(), get('loopStart') + 0.001, 1)), 0, long),
-        number('Crossfade ms', 'How long the end of the loop is blended into its start', () => get('xfadeMs'), (v) => set('xfadeMs', clamp(Math.round(v), 0, 2000)), 0, 2000, 1)),
+        number('from ms', 'Where the loop begins, from the start, as played', () => get('loopStart') * loopMs(), (v) => set('loopStart', clamp(v / loopMs(), 0, get('loopEnd') - 0.001)), 0, long, 0.1, ['loopStart', loopMs()]),
+        number('to ms', 'Where the loop ends', () => get('loopEnd') * loopMs(), (v) => set('loopEnd', clamp(v / loopMs(), get('loopStart') + 0.001, 1)), 0, long, 0.1, ['loopEnd', loopMs()]),
+        number('Crossfade ms', 'How long the end of the loop is blended into its start', () => get('xfadeMs'), (v) => set('xfadeMs', clamp(Math.round(v), 0, 2000)), 0, 2000, 1, ['fade', 1])),
       make('div', { className: 'row' },
-        number('Stretch ×', 'Longer or shorter, at the same pitch', () => get('stretch'), (v) => set('stretch', clamp(v || 1, 0.25, 4)), 0.25, 4, 0.01),
+        number('Stretch ×', 'Longer or shorter, at the same pitch', () => get('stretch'), (v) => set('stretch', clamp(v || 1, 0.25, 4)), 0.25, 4, 0.01, ['stretch', 1]),
         tick('Keep length when pitched', 'Pitch changes without the sound getting shorter or longer', get('keepLength'), (on) => set('keepLength', on ? 1 : 0)),
         ...pitch));
     function show() { for (const f of fields) f(); }
