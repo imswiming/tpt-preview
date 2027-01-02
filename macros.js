@@ -20,6 +20,18 @@ function macroFind(target) {
   if (!hold) return null;
   const [holder] = hold;
   if (target.node === 'gain') return { holder, gain: true };
+  // Any other setting, by the way to it from the track: names, and { id } or { mid } in a list.
+  if (target.node === 'path') {
+    let obj = holder;
+    for (let i = 0; i < target.path.length - 1; i++) {
+      const seg = target.path[i];
+      let next = typeof seg === 'object' ? (Array.isArray(obj) ? obj.find((x) => x && (seg.id !== undefined ? x.id === seg.id : x.mid === seg.mid)) : null) : obj[seg];
+      if (!next && typeof seg === 'string' && !Array.isArray(obj)) next = obj[seg] = {};
+      if (!next) return null;
+      obj = next;
+    }
+    return { holder, path: true, obj, last: target.path[target.path.length - 1] };
+  }
   const found = macroFx(holder).find((e) => e.fx.mid === target.node);
   return found ? { holder, ...found } : null;
 }
@@ -27,11 +39,27 @@ function macroFind(target) {
 // What a setting can be moved over.
 function macroRange(target, found) {
   if (found.gain) return [0, 1.5, 0.05];
+  if (found.path) return [target.min, target.max, target.step || 0];
   const c = Engine.FX[found.fx.type].controls.find((x) => x[0] === target.key);
   return c ? [c[2], c[3], c[4]] : [0, 1, 0.01];
 }
 
 const macroSubs = new Set();
+// Instrument tracks whose own settings were moved: their notes are played again, not on every step.
+const macroNotes = new Set();
+let macroNotesDue = 0, macroPatched = false;
+function macroPlayNotes() {
+  macroNotesDue = 0;
+  for (const track of macroNotes) {
+    if (!state.tracks.includes(track)) continue;
+    Instruments.moved(track);
+    renderMidi(track);
+  }
+  macroNotes.clear();
+  // (The patch's own knobs show where they have been put.)
+  if (macroPatched && typeof PatchUI !== 'undefined') PatchUI.refresh();
+  macroPatched = false;
+}
 // Rebuilding the track lanes and the effects' panel takes far longer than anything else here, so it
 // waits until the knob or dot is let go.
 let macroStale = false;
@@ -45,6 +73,7 @@ function macroApply() {
   audioChanged();
   for (const track of macroSubs) subsSchedule(track);
   macroSubs.clear();
+  if ((macroNotes.size || macroPatched) && !macroNotesDue) macroNotesDue = setTimeout(macroPlayNotes, 120);
   if (pointerHeld) macroStale = true;
   else macroRedraw();
 }
@@ -58,6 +87,12 @@ function macroPush(m) {
     if (step) v = Math.round(v / step) * step;
     v = Math.round(v * 1e6) / 1e6;
     if (found.gain) found.holder.gain = v;
+    else if (found.path) {
+      found.obj[found.last] = t.bool ? u >= 0.5 : v;
+      if (found.holder.midi) macroNotes.add(found.holder);
+      if (t.path[0] === 'patch') macroPatched = true;
+      if (t.path.includes('subs')) macroSubs.add(found.holder);
+    }
     else {
       found.fx.params[t.key] = v;
       if (found.sub) macroSubs.add(found.holder);
@@ -225,14 +260,16 @@ function macroCard(m) {
   return card;
 }
 
+// (Those on panels are shown on their panels: see panels.js.)
+const macroOwn = (m) => !m.panel && (m.kind === 'knob' || m.kind === 'xy');
 function macroDraw() {
   if (!macroPanel) return;
-  macroPanel.querySelector('.macroList').replaceChildren(...state.macros.map(macroCard),
-    ...(state.macros.length ? [] : [make('small', { textContent: 'Add a knob or an XY pad, then say which settings it moves.' })]));
+  macroPanel.querySelector('.macroList').replaceChildren(...state.macros.filter(macroOwn).map(macroCard),
+    ...(state.macros.some(macroOwn) ? [] : [make('small', { textContent: 'Add a knob or an XY pad, then say which settings it moves.' })]));
 }
 
 function macroAdd(kind) {
-  state.macros.push({ id: ++macroIds, name: kind === 'xy' ? `XY pad ${state.macros.length + 1}` : `Macro ${state.macros.length + 1}`, kind, x: 0.5, y: 0.5, open: true, targets: [] });
+  state.macros.push({ id: ++macroIds, name: kind === 'xy' ? `XY pad ${state.macros.filter(macroOwn).length + 1}` : `Macro ${state.macros.filter(macroOwn).length + 1}`, kind, x: 0.5, y: 0.5, open: true, targets: [] });
   macroDraw();
 }
 
