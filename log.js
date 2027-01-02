@@ -156,7 +156,7 @@ const AppLog = (() => {
   } catch (e) { /* not offered by this browser */ }
 
   // What was done: buttons pressed and settings changed.
-  const naming = (el) => (el.closest('label')?.textContent || el.textContent || el.id || el.tagName).trim().replace(/\s+/g, ' ').slice(0, 50);
+  const naming = (el) => (el.getAttribute('aria-label') || el.closest('label')?.textContent || el.textContent || el.id || el.tagName).trim().replace(/\s+/g, ' ').slice(0, 50);
   document.addEventListener('click', (e) => {
     const button = e.target.closest?.('button');
     if (button && !button.closest('#logPanel')) add(`pressed ${naming(button)}`);
