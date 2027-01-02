@@ -182,9 +182,9 @@ const PadUI = (() => {
         const env = layer.envs.find((e) => e.target === openEnv.get(layer.data)) || layer.envs[0];
         const tabs = layer.envs.map((e) => make('button', { textContent: PadMix.TARGETS[e.target].name, className: e === env ? 'on' : '', onclick: () => { openEnv.set(layer.data, e.target); showChain(); } }));
         const info = PadMix.TARGETS[env.target];
-        const amount = make('input', { type: 'number', step: 1, min: -48, max: 48, value: env.amount });
+        const amount = make('input', { type: 'number', step: 1, value: env.amount, title: 'Drag, or Shift+double-click to type any number' });
         amount.knobDefault = info.amount;
-        const turn = () => { env.amount = Math.max(-48, Math.min(48, Number(amount.value) || 0)); };
+        const turn = () => { env.amount = Math.max(-1200, Math.min(1200, Number(amount.value) || 0)); };
         amount.oninput = () => { if (amount.value !== '') { turn(); live(); } };
         amount.onchange = () => { turn(); amount.value = env.amount; remake(); hear(true); };
         box.append(make('div', { className: 'row' }, ...tabs, ...(info.amount ? [make('label', {}, 'Top of the curve, semitones ', amount)] : []),

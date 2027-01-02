@@ -26,7 +26,8 @@
   const startEnv = (c) => [[0, c.modAmt || 24, -0.5], [Math.max(5, Math.round(c.modRate || 60)), 0, 0]];
   // The other settings that can be drawn over a hit (pitch is `pitchEnv`). A curve is points as the
   // pitch's are, its values added to the knob (0 leaves it as set): channel.envs = { amp: points, ... }.
-  // (`reach`: how far the drawing area shows to start with; `most`: the furthest a value can be.)
+  // (`reach`: how far the drawing area shows to start with. A curve can go as far as it is drawn;
+  // `most` only sets how finely the values of a small one are kept.)
   const ENV_TARGETS = [
     { key: 'amp', name: 'Amplitude', unit: 'dB', reach: 24, most: 60, depth: 6 },
     { key: 'noise', name: 'Noise level', unit: 'dB', reach: 24, most: 60, depth: 6 },
@@ -169,7 +170,7 @@
       const p = phase;
       let shift = from ? (c.fmFromAmt * from[i]) / TAU : 0;
       if (c.fm > 0 || fmEnv) {
-        const amount = fmEnv ? clamp(c.fm + pitchAt(fmEnv, t * 1000, bpm, (long * 1000) / sr), 0, 20) : c.fm;
+        const amount = fmEnv ? clamp(c.fm + pitchAt(fmEnv, t * 1000, bpm, (long * 1000) / sr), 0, 2000) : c.fm;
         // (Its own feedback goes round smoothed over two samples, or it breaks into noise.)
         const m = wave(c.fmWave, modPhase + (c.fmFb * 1.2 * last) / TAU);
         last = (last + m) / 2;
