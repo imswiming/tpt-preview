@@ -70,7 +70,25 @@ document.addEventListener('wheel', (event) => {
     sizing.set(key, grown(sizing.get(key) ?? now, least));
   };
   let folded = false; // folding and unfolding make the lanes again
-  if (event.ctrlKey || event.metaKey) {
+  // The Master goes the same way as the tracks, down to its one line and back.
+  const sizeMaster = () => {
+    if (state.masterTrack.fold) {
+      if (by <= 1) return;
+      layout.heights.output = SHORTEST + 10;
+      foldMaster(false);
+      folded = true;
+      return;
+    }
+    const now = layout.heights.output || $('output').getBoundingClientRect().height;
+    if (!now) return;
+    if ((sizing.get('output') ?? now) * by < SHORTEST) {
+      sizing.delete('output');
+      foldMaster(true);
+      folded = true;
+    } else aim('output', now);
+  };
+  if ((event.ctrlKey || event.metaKey) && lane.id === 'outputLane') sizeMaster();
+  else if (event.ctrlKey || event.metaKey) {
     const track = canvas && state.tracks[Number(canvas.dataset.index)];
     if (!track) return;
     const now = track.height || canvas.getBoundingClientRect().height;
@@ -81,11 +99,12 @@ document.addEventListener('wheel', (event) => {
     const open = state.tracks.filter((t) => !t.fold);
     const now = layout.heights.track || 120;
     if (!open.length && state.tracks.length) {
-      if (by < 1) return;
-      for (const t of state.tracks) { t.fold = false; delete t.height; }
-      layout.heights.track = SHORTEST + 10;
-      sizing.clear();
-      folded = true;
+      if (by > 1) {
+        for (const t of state.tracks) { t.fold = false; delete t.height; }
+        layout.heights.track = SHORTEST + 10;
+        sizing.clear();
+        folded = true;
+      }
     } else if ((sizing.get('track') ?? now) * by < SHORTEST) {
       for (const t of state.tracks) t.fold = true;
       sizing.clear();
@@ -94,8 +113,7 @@ document.addEventListener('wheel', (event) => {
       aim('track', now);
       for (const t of open) if (t.height) aim(t, t.height);
     }
-    const master = layout.heights.output || $('output').getBoundingClientRect().height;
-    if (master) aim('output', master, 50);
+    sizeMaster();
   }
   if (folded) { keepLayout(); applySizes(); lanes(); redraw(); }
   if (sizing.size && !sizingFrame) sizingFrame = requestAnimationFrame(easeSizes);
@@ -288,15 +306,25 @@ const roomChanged = new ResizeObserver(() => {
 });
 for (const id of ['main', 'lanes', 'curvesPanel', 'outputLane', 'spectrumLane']) roomChanged.observe($(id));
 
-// The Master folds to one line too, by a double-click on its header.
-(() => {
-  const lane = $('outputLane');
+// The Master folds to one line too, by its triangle or a double-click on its header.
+const foldMaster = (() => {
+  const lane = $('outputLane'), head = lane.querySelector('.head');
+  const button = make('button', { className: 'foldBtn' });
   const set = (folded) => {
     lane.classList.toggle('folded', folded);
+    state.masterTrack.fold = folded; // (its automation goes by this, as a track's does)
+    button.textContent = folded ? '▸' : '▾';
+    button.title = folded ? 'Unfold the Master' : 'Fold the Master to one line (also double-click the header)';
     try { localStorage.setItem('master-fold', folded ? 'on' : 'off'); } catch (e) { /* not remembered */ }
   };
-  try { if (localStorage.getItem('master-fold') === 'on') set(true); } catch (e) { /* open */ }
-  lane.querySelector('.head').addEventListener('dblclick', (event) => { if (event.target.closest('button, input, select, .knob')) return; set(!lane.classList.contains('folded')); redraw(); });
+  const turn = () => { set(!lane.classList.contains('folded')); lanes(); redraw(); };
+  head.querySelector('.name').prepend(button);
+  let folded = false;
+  try { folded = localStorage.getItem('master-fold') === 'on'; } catch (e) { /* open */ }
+  set(folded);
+  button.onclick = turn;
+  head.addEventListener('dblclick', (event) => { if (!event.target.closest('button, input, select, .knob')) turn(); });
+  return set;
 })();
 
 // The hit markers on or off, from the header's Menu (menu.js moves the button there).
