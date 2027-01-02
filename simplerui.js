@@ -46,6 +46,8 @@ const SimplerUI = (() => {
 
   let tab = 'sample', asking = null; // asking: { id, text, run } — something that would lose work
   let open = null; // which of the row's little panels is open
+  let redraw = null, asked = 0; // draws the recording on show again, once a frame however often asked
+  const repaint = () => { if (!asked) asked = requestAnimationFrame(() => { asked = 0; if (redraw) redraw(); }); };
   const group = (...items) => make('div', { className: 'spGroup' }, ...items);
   // A ▾ that shows the settings there is no room for on the line, above it.
   const more = (key, title, items, label = '') => {
@@ -87,7 +89,7 @@ const SimplerUI = (() => {
     input.value = get();
     input.knobDefault = home;
     const output = make('output', { textContent: show(get()) });
-    input.oninput = () => { set(Number(input.value)); output.textContent = show(get()); instrumentMoved(track, pitchOf(track)); };
+    input.oninput = () => { set(Number(input.value)); output.textContent = show(get()); repaint(); instrumentMoved(track, pitchOf(track)); };
     input.onchange = () => changed(track);
     const made = make('label', {}, make('span', { textContent: label }), input, output);
     if (mod) made.dataset.mod = mod;
@@ -102,8 +104,18 @@ const SimplerUI = (() => {
 
   // A filter's or an LFO's settings, made when first touched.
   const part = (sample, name, fallback) => sample[name] || (sample[name] = { ...fallback });
-  const of = (track, name, fallback, key, label, min, max, by, show) => knob(track, label, {
-    get: () => (track.sample[name] || fallback)[key], set: (v) => { part(track.sample, name, fallback)[key] = v; }, min, max, step: by, show, home: fallback[key] });
+  const of = (track, name, fallback, key, label, min, max, by, show) => {
+    let woke = false;
+    const made = knob(track, label, { get: () => (track.sample[name] || fallback)[key], min, max, step: by, show, home: fallback[key],
+      set: (v) => {
+        const own = part(track.sample, name, fallback);
+        own[key] = v;
+        if (name !== 'warp' && !own.on) own.on = woke = true;
+      } });
+    const input = made.querySelector('input'), let_go = input.onchange;
+    input.onchange = () => { let_go(); if (woke) { woke = false; showChain(); } };
+    return made;
+  };
 
   function filterGroup(track) {
     const s = track.sample, F = SamplerFx.FILTER, f = { ...F, ...s.filter };
@@ -186,6 +198,55 @@ const SimplerUI = (() => {
     return Math.max(0, Math.min(1, x));
   }
 
+  // What the settings do to the recording, for its picture: the recording filtered, and how loud each
+  // place in it comes out. Null when nothing would show.
+  const filteredCopy = new WeakMap(); // recording -> [settings, the copy]
+  function soundOfIt(s) {
+    const F = s.filter && s.filter.on ? { ...SamplerFx.FILTER, ...s.filter } : null, L = s.lfo && s.lfo.on ? { ...SamplerFx.LFO, ...s.lfo } : null;
+    const gain = 10 ** (((s.gainDb || 0) + (s.preDb || 0)) / 20), a = s.attack ?? 0.002, r = s.release ?? 0.05, sus = s.sustain ?? 1, dec = s.decay ?? 0.6;
+    if (!F && gain === 1 && sus >= 1 && a <= 0.005 && r <= 0.06 && !(L && L.volume)) return null;
+    const hzL = L ? SamplerFx.lfoHz(L, grid().bpm) : 0;
+    let data = s.data;
+    if (F) {
+      const key = JSON.stringify([F, L && L.cutoff ? [L.shape, hzL, L.cutoff] : 0]);
+      let kept = filteredCopy.get(s.data);
+      if (!kept || kept[0] !== key) {
+        const out = new Float32Array(s.data.length), res = Math.max(0, Math.min(1, F.res)), k = Math.SQRT2 * (1 - res) + 0.06 * res;
+        const push = 10 ** (Math.max(0, F.drive) / 20), calm = 1 / Math.sqrt(push), stages = F.slope === 24 ? 2 : 1, z = [0, 0, 0, 0];
+        let a1 = 0, a2 = 0, a3 = 0;
+        for (let i = 0; i < out.length; i++) {
+          if (i % 64 === 0) {
+            const hz = F.freq * (L && L.cutoff ? 2 ** (L.cutoff * SamplerFx.wave(L.shape, (i / s.sr) * hzL)) : 1);
+            const gg = Math.tan(Math.PI * Math.max(20, Math.min(s.sr * 0.45, hz)) / s.sr);
+            a1 = 1 / (1 + gg * (gg + k)); a2 = gg * a1; a3 = gg * a2;
+          }
+          let x = push > 1 ? Math.tanh(s.data[i] * push) * calm : s.data[i];
+          for (let j = 0; j < stages; j++) {
+            const v3 = x - z[2 * j + 1], v1 = a1 * z[2 * j] + a2 * v3, v2 = z[2 * j + 1] + a2 * z[2 * j] + a3 * v3;
+            z[2 * j] = 2 * v1 - z[2 * j];
+            z[2 * j + 1] = 2 * v2 - z[2 * j + 1];
+            x = F.type === 'high' ? x - k * v1 - v2 : F.type === 'band' ? v1 * k : F.type === 'notch' ? x - k * v1 : v2;
+          }
+          out[i] = x;
+        }
+        filteredCopy.set(s.data, (kept = [key, out]));
+      }
+      data = kept[1];
+    }
+    const seconds = s.data.length / s.sr, spans = s.slices ? SamplerFx.ordered(s).map((o) => o.at) : [[s.start, s.end]];
+    // The envelope at a place: the note is taken to last the part it plays.
+    const level = (x, lineOnly) => {
+      const part = spans.find(([from, to]) => x >= from && x <= to);
+      if (!part) return lineOnly ? null : 1;
+      const t = (x - part[0]) * seconds, long = (part[1] - part[0]) * seconds;
+      let e = Math.min(1, t / Math.max(1e-4, a), (long - t) / Math.max(1e-4, Math.min(r, long / 2)));
+      if (sus < 1 && t > a) e *= sus + (1 - sus) * Math.max(0, 1 - (t - a) / dec);
+      if (L && L.volume) e *= 1 - L.volume * 0.5 * (1 - SamplerFx.wave(L.shape, t * hzL));
+      return Math.max(0, e) * gain;
+    };
+    return { data, level };
+  }
+
   function draw(canvas, track) {
     const s = track.sample;
     if (!canvas.clientWidth) return;
@@ -195,12 +256,31 @@ const SimplerUI = (() => {
     let peak = 1e-9;
     for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(s.data[i]));
     // (Waveforms are green in the light look and blue in the dark, as on the timeline.)
-    g.fillStyle = Theme.name === 'light' ? 'rgba(120, 230, 160, .9)' : '#4cc2ff';
-    for (let x = 0; x < w; x++) {
-      let tall = 0;
-      for (let i = Math.floor((x * n) / w), end = Math.max(i + 1, Math.floor(((x + 1) * n) / w)); i < end && i < n; i++) tall = Math.max(tall, Math.abs(s.data[i]));
-      g.fillRect(x, mid - (tall / peak) * half, 1, Math.max(1, (tall / peak) * half * 2));
+    // As recorded, faintly; and over it as the level, filter and envelope leave it.
+    const shaped = soundOfIt(s);
+    const columns = (data, height) => {
+      for (let x = 0; x < w; x++) {
+        let tall = 0;
+        for (let i = Math.floor((x * n) / w), end = Math.max(i + 1, Math.floor(((x + 1) * n) / w)); i < end && i < n; i++) tall = Math.max(tall, Math.abs(data[i]));
+        const high = Math.min(1, (tall / peak) * height(x)) * half;
+        g.fillRect(x, mid - high, 1, Math.max(1, high * 2));
+      }
+    };
+    const colour = Theme.name === 'light' ? 'rgba(120, 230, 160, .9)' : '#4cc2ff';
+    g.fillStyle = colour;
+    if (!shaped) columns(s.data, () => 1);
+    else {
+      g.globalAlpha = 0.28;
+      columns(s.data, () => 1);
+      g.globalAlpha = 1;
+      columns(shaped.data, (x) => shaped.level((x + 0.5) / w));
+      g.fillStyle = '#ff9d2e';
+      for (let x = 0; x < w; x++) {
+        const v = shaped.level((x + 0.5) / w, true);
+        if (v !== null) g.fillRect(x, Math.max(top, mid - Math.min(1, v) * half), 1, 1.5 * d);
+      }
     }
+    g.fillStyle = colour;
     // The ruler: bars and beats from the start flag, at the tempo the recording plays at.
     const region = Math.max(1e-6, s.end - s.start);
     const beat = s.warp && s.warp.on ? region / (s.warp.bars * 4) : ((60 / grid().bpm) * s.sr) / n;
@@ -266,7 +346,8 @@ const SimplerUI = (() => {
     const s = track.sample, slicing = !!s.slices;
     const canvas = make('canvas', { className: 'sampleWave', tabIndex: 0,
       title: slicing ? 'Click a slice to hear and choose it. Drag a line to move it (Alt, or the foot of the line: only the end of the slice before). Double-click to add a slice; right-click or Delete removes it (Shift leaves a gap).' : 'Drag the flags to set where the sound starts and ends' });
-    const redraw = () => draw(canvas, track);
+    const again_ = () => draw(canvas, track);
+    redraw = again_;
     const place = (e) => {
       const box = canvas.getBoundingClientRect();
       return { x: Math.max(0, Math.min(1, (e.clientX - box.left) / box.width)), y: (e.clientY - box.top) / box.height, near: 7 / box.width, width: box.width };
@@ -301,7 +382,7 @@ const SimplerUI = (() => {
         if (!hit) return;
         s.sel = hit.n;
         hitPad(track, hit.n);
-        redraw();
+        again_();
         showDetails(track);
         return;
       }
@@ -315,7 +396,7 @@ const SimplerUI = (() => {
         else if (grab.edge === 'start') { SamplerFx.moveStart(s, grab.n, to); s.sel = grab.n; }
         else { SamplerFx.moveEnd(s, grab.n, to); s.sel = grab.n; }
         if (grab.flag) cut(s);
-        redraw();
+        again_();
         instrumentMoved(track, pitchOf(track));
       };
       canvas.setPointerCapture(down.pointerId);
@@ -323,7 +404,7 @@ const SimplerUI = (() => {
       canvas.onpointerup = canvas.onpointercancel = () => {
         canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
         if (moved) { again(track); showRoll(); }
-        else if (grab.n !== undefined) { s.sel = grab.n; redraw(); showDetails(track); }
+        else if (grab.n !== undefined) { s.sel = grab.n; again_(); showDetails(track); }
       };
     };
     canvas.ondblclick = (e) => {
@@ -343,8 +424,8 @@ const SimplerUI = (() => {
       e.stopPropagation();
       if (SamplerFx.span(s, s.sel || 0)) removeSlice(track, s.sel || 0, !e.shiftKey);
     };
-    requestAnimationFrame(redraw);
-    new ResizeObserver(redraw).observe(canvas);
+    requestAnimationFrame(again_);
+    new ResizeObserver(again_).observe(canvas);
     return make('div', { className: 'spWave' }, canvas);
   }
 
@@ -436,9 +517,10 @@ const SimplerUI = (() => {
       knob(track, 'Length', { get: () => s.end - s.start, set: (v) => { s.end = Math.min(1, s.start + Math.max(0.002, v)); }, min: 0.002, max: 1, step: 0.001, home: 1, show: (v) => `${(v * 100).toFixed(0)}%` }),
     ];
     if (mode === 'oneshot') return [group(...flags), group(snap, ...playing(track))];
-    return [group(...flags,
+    const onlyLooping = (label) => { label.querySelector('input').disabled = !looped; return label; };
+    return [group(...flags, ...[
       knob(track, 'Loop', { get: () => 1 - (s.play?.loopStart ?? 0), set: (v) => { own().loopStart = 1 - v; own().loopEnd = 1; }, min: 0.01, max: 1, step: 0.01, home: 1, show: pc, title: 'How much of the end of the sound goes round' }),
-      knob(track, 'Fade', { get: () => s.play?.xfadeMs ?? SamplePlay.DEFAULTS.xfadeMs, set: (v) => { own().xfadeMs = v; }, min: 0, max: 500, step: 1, home: SamplePlay.DEFAULTS.xfadeMs, show: (v) => `${v}ms`, title: 'Crossfade of the loop' }),
+      knob(track, 'Fade', { get: () => s.play?.xfadeMs ?? SamplePlay.DEFAULTS.xfadeMs, set: (v) => { own().xfadeMs = v; }, min: 0, max: 500, step: 1, home: SamplePlay.DEFAULTS.xfadeMs, show: (v) => `${v}ms`, title: 'Crossfade of the loop' })].map(onlyLooping),
       button('Loop', () => { s.mode = looped ? 'held' : 'loop'; again(track); }, looped, 'Go round while the note is held')),
       group(snap, ...playing(track))];
   }
