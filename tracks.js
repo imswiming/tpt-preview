@@ -226,12 +226,13 @@ function hitPad(track, i) {
   const sample = track.sample, pitch = Midi.SLICE_BASE + i;
   const seconds = padded(sample) ? sample.pads[i].data.length / sample.pads[i].sr
     : ((sample.slices[i + 1] - sample.slices[i]) * sample.data.length) / sample.sr;
-  audioContext = audioContext || new AudioContext();
+  // (At the song's rate, so that the hit can go through the track's effects.)
+  audioContext = audioContext || new AudioContext({ sampleRate: state.sr });
   audioContext.resume();
   const length = Math.max(1, Math.round(Math.min(10, seconds) * state.sr));
   hitDown(track, pitch, length / beatSamples());
   if (!Instruments.press(track, { pitch, start: 0, length: (length / state.sr) * 2 }, length)) {
-    const made = Midi.channels([{ pitch, start: 0, length: (length / state.sr) * 2 }], 'Sampler', state.sr, 120, 0, length, sample);
+    const made = throughOwnFx(Midi.channels([{ pitch, start: 0, length: (length / state.sr) * 2 }], 'Sampler', state.sr, 120, 0, length, sample), ownFx(track, { pitch }));
     if (!Instruments.ring(track, made)) playOnce(made);
   }
 }
@@ -1638,13 +1639,26 @@ function playNote(track, pitch, held, seconds, holding) {
   // A looping painted sound held down goes round till the key comes up, however long that is.
   const painted = holding && track.instrument === 'Paint' ? soundOf(track) : null;
   const round = painted?.mode === 'loop' ? Paint.loopBuffer(painted, state.sr, grid().bpm, pitch - painted.root) : null;
-  const made = round ? [round.data] : holding ? Midi.channels([{ pitch, start: 0, length: held }], track.instrument, state.sr, 120, 0, times.length, soundOf(track)) : oneNote(track, pitch, held, seconds);
+  const made = throughOwnFx(round ? [round.data] : holding ? Midi.channels([{ pitch, start: 0, length: held }], track.instrument, state.sr, 120, 0, times.length, soundOf(track)) : oneNote(track, pitch, held, seconds), ownFx(track, { pitch }));
   const loop = round ? [round.intro, round.data.length] : undefined;
   const stop = Instruments.ring(track, made, loop) || playOnce(made, loop);
   if (track.instrument !== 'Resynth') return stop;
   // Its screen shows how far through the sound the note is.
   const released = ResynthUI.heard(track, times.held / 2);
   return (release) => { released(); stop(release); };
+}
+
+// The effects of its own that a sound under an instrument has on, as playback applies them.
+const ownFx = (track, note) => (subsFor(track) ? subFx(track, subKeyOf(track, note)).filter((f) => f.on && !Engine.FX[f.type]?.looks) : []);
+
+// A sound tried by itself, put through those, with room for echoes and tails to ring out.
+function throughOwnFx(made, fx) {
+  if (!fx.length) return made;
+  const length = made[0].length + state.sr * 8;
+  const out = Engine.applyChain(DSP, made.map((ch) => { const a = new Float32Array(length); a.set(ch); return a; }), state.sr, fx, [0]);
+  let end = out[0].length;
+  while (end > made[0].length && out.every((ch) => Math.abs(ch[end - 1]) < 1e-4)) end--;
+  return out.map((ch) => ch.slice(0, end));
 }
 
 // A short taste of the note being placed.
@@ -1655,7 +1669,8 @@ function audition(track, pitch, note) {
   if (track.instrument === 'Note edit') {
     if (!note || note.src === undefined) return;
     const bpm = grid().bpm, seconds = Math.min(3, (note.length * 60) / bpm + 0.25);
-    playOnce(Midi.channels([{ ...note, start: 0 }], 'Note edit', state.sr, bpm, 0, Math.round(state.sr * seconds), { ...soundOf(track), keepResidual: false }));
+    const made = throughOwnFx(Midi.channels([{ ...note, start: 0 }], 'Note edit', state.sr, bpm, 0, Math.round(state.sr * seconds), { ...soundOf(track), keepResidual: false }), ownFx(track, note));
+    if (!Instruments.ring(track, made)) playOnce(made);
     return;
   }
   playNote(track, pitch, 0.5, track.instrument === 'Drum sound' ? 3 : 0.6);
