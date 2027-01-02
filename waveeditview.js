@@ -15,7 +15,7 @@ const WaveView = (() => {
   const SHAPES = ['sine', 'triangle', 'saw', 'square', 'noise'];
   const NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
-  let box = null, canvas, over, scroller;
+  let box = null, canvas, over, mini;
   let on = null; // { track, clip, at, from, len }
   let tool = 'pencil', chosen = 0, sel = null, size = 12, strength = 1, note = 57, fill = 'sine';
   let view = [0, 1]; // samples of the recording across the editor
@@ -250,17 +250,58 @@ const WaveView = (() => {
     const length = view[1] - view[0], next = clamp(length * factor, Math.min(24, on.len), on.len);
     look(view[0] + at * (length - next), next);
   }
+  // The wheel zooms about the pointer; sideways (or with Shift) it moves along.
   function wheel(event) {
-    event.preventDefault();
-    const r = canvas.getBoundingClientRect();
-    if (event.ctrlKey || event.metaKey) zoom(event.deltaY > 0 ? 1.25 : 0.8, clamp((event.clientX - r.left) / r.width, 0, 1));
-    else look(view[0] + ((event.deltaX || event.deltaY) / r.width) * (view[1] - view[0]), view[1] - view[0]);
-  }
-  function scrolled() {
+    event.preventDefault(); // (so neither the dock nor the page scrolls)
     if (!on) return;
-    const from = on.from + (scroller.scrollLeft / scroller.scrollWidth) * on.len;
-    if (Math.abs(from - view[0]) / per() < 2) return;
-    look(from, view[1] - view[0]);
+    const r = canvas.getBoundingClientRect();
+    const dots = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? r.height : 1;
+    const dx = event.deltaX * dots, dy = event.deltaY * dots;
+    if (!(event.ctrlKey || event.metaKey) && (event.shiftKey || Math.abs(dx) > Math.abs(dy))) look(view[0] + ((dx || dy) / r.width) * (view[1] - view[0]), view[1] - view[0]);
+    // By as much as the wheel turned (a pinch sends small steps).
+    else zoom(Math.exp(clamp(dy, -240, 240) * (event.ctrlKey && Math.abs(dy) < 40 ? 0.01 : 0.002)), clamp((event.clientX - r.left) / r.width, 0, 1));
+  }
+
+  // The whole clip in miniature under the picture, with a box round the part in view.
+  function overview() {
+    const clip = find();
+    if (!clip) return;
+    const { g, w, h, ratio } = fit(mini);
+    if (!w) return;
+    const data = (draft ? draft.src : pending ? pending.d.src : clip.src)[0];
+    g.fillStyle = '#4cc2ff';
+    const step = on.len / w, p = step > BLOCK * 2 ? peaks(data) : null;
+    for (let x = 0; x < w; x++) {
+      const a = Math.max(0, Math.floor(on.from + x * step)), b = Math.min(data.length, Math.floor(on.from + (x + 1) * step) + 1);
+      let v = 0;
+      if (p) for (let k = Math.floor(a / BLOCK), end = Math.ceil(b / BLOCK); k < end; k++) v = Math.max(v, p.hi[k], -p.lo[k]);
+      else for (let i = a; i < b; i++) v = Math.max(v, Math.abs(data[i]));
+      const tall = Math.max(ratio, Math.min(1, v) * (h - 4 * ratio));
+      g.fillRect(x, (h - tall) / 2, 1, tall);
+    }
+    const left = ((view[0] - on.from) / on.len) * w, wide = ((view[1] - view[0]) / on.len) * w;
+    g.strokeStyle = '#ffffff';
+    g.lineWidth = 2 * ratio;
+    g.strokeRect(Math.min(w - 5 * ratio, left + ratio), ratio, Math.max(4 * ratio, wide - 2 * ratio), h - 2 * ratio);
+  }
+  // Pressing or dragging the miniature moves the view; an edge of its box zooms.
+  function miniDown(down) {
+    if (down.button !== 0 && down.button !== 1) return;
+    down.preventDefault();
+    if (!on) return;
+    const at = (e) => { const r = mini.getBoundingClientRect(); return on.from + ((e.clientX - r.left) / r.width) * on.len; };
+    const press = at(down), near = (6 / mini.getBoundingClientRect().width) * on.len, [a, b] = view;
+    const edge = Math.min(Math.abs(press - a), Math.abs(press - b)) > near ? '' : Math.abs(press - a) < Math.abs(press - b) ? 'from' : 'to';
+    const held = press >= a && press <= b ? press - a : (b - a) / 2;
+    const least = Math.min(24, on.len);
+    const go = (e) => {
+      const to = at(e);
+      if (edge === 'from') { const from = clamp(to, on.from, b - least); look(from, b - from); }
+      else if (edge === 'to') look(a, Math.min(to, on.from + on.len) - a);
+      else look(to - held, view[1] - view[0]);
+    };
+    drag(go, () => {});
+    if (!edge) go(down);
   }
 
   // ------------------------------------------------------------------- picture
@@ -322,15 +363,15 @@ const WaveView = (() => {
     const src = draft ? draft.src : pending ? pending.d.src : clip.src;
     const wave = draft ? draft.wave : pending ? pending.d.wave : waveOf(clip);
     const X = (s) => ((s - view[0]) / (view[1] - view[0])) * w;
-    g.fillStyle = css('--bg', '#14161a');
+    g.fillStyle = '#14161a';
     g.fillRect(0, 0, w, h);
     if (sel) { g.fillStyle = 'rgba(255,190,70,.2)'; g.fillRect(X(sel[0]), 0, X(sel[1]) - X(sel[0]), h); }
-    g.fillStyle = css('--line', '#30353e');
+    g.fillStyle = '#30353e';
     g.fillRect(0, h / 2, w, ratio);
     g.fillRect(0, h / 2 - (h / 2) * 0.94, w, ratio);
     g.fillRect(0, h / 2 + (h / 2) * 0.94, w, ratio);
     if (wave.layers.length) wave.src.forEach((ch) => trace(g, ch, 0, w, h, 'rgba(140,150,165,.45)', ratio));
-    src.forEach((ch, c) => trace(g, ch, 0, w, h, c ? 'rgba(76,194,255,.55)' : css('--wave', '#4cc2ff'), ratio));
+    src.forEach((ch, c) => trace(g, ch, 0, w, h, c ? 'rgba(76,194,255,.55)' : '#4cc2ff', ratio));
     // What an adding, subtracting or FM layer holds by itself.
     const l = wave.layers.length && current(wave);
     if (l && l.mode !== 'replace') {
@@ -345,9 +386,7 @@ const WaveView = (() => {
     }
     const length = (view[1] - view[0]) / state.sr;
     el('wvInfo').textContent = view[1] - view[0] < 2000 ? `${Math.round(view[1] - view[0])} samples in view` : length < 1 ? `${(length * 1000).toFixed(0)} ms in view` : `${length.toFixed(2)} s in view`;
-    scroller.firstElementChild.style.width = `${(on.len / (view[1] - view[0])) * 100}%`;
-    const left = ((view[0] - on.from) / on.len) * scroller.scrollWidth;
-    if (Math.abs(scroller.scrollLeft - left) > 1) scroller.scrollLeft = left;
+    overview();
     head();
   }
   // The playback bar, on its own canvas over the picture.
@@ -358,7 +397,7 @@ const WaveView = (() => {
     if (!w) return;
     g.clearRect(0, 0, w, h);
     const s = position() - on.track.offset - on.at + on.from;
-    if (s >= view[0] && s <= view[1]) { g.fillStyle = css('--text', '#fff'); g.fillRect(((s - view[0]) / (view[1] - view[0])) * w, 0, ratio, h); }
+    if (s >= view[0] && s <= view[1]) { g.fillStyle = '#ffffff'; g.fillRect(((s - view[0]) / (view[1] - view[0])) * w, 0, ratio, h); }
   }
 
   // ------------------------------------------------------------------- panel
@@ -415,7 +454,7 @@ const WaveView = (() => {
     for (let m = 24; m <= 108; m++) notes.push(new Option(`${NOTES[m % 12]}${Math.floor(m / 12) - 1}`, m));
     canvas = make('canvas', {});
     over = make('canvas', { className: 'wvHead' });
-    scroller = make('div', { className: 'wvScroll' }, make('div', {}));
+    mini = make('canvas', { className: 'wvMini', title: 'The whole clip. Press or drag to move along it; drag an edge of the box to zoom. Mouse wheel zooms, Shift+wheel scrolls.' });
     const op = (text, name, title) => button(text, title, () => operate(name));
     box = make('div', { id: 'waveView', hidden: true },
       make('div', { id: 'wvLayers' }),
@@ -432,15 +471,17 @@ const WaveView = (() => {
           op('Reverse', 'reverse'), op('Fade in', 'fadeIn'), op('Fade out', 'fadeOut'), op('Louder', 'louder', '+3 dB'), op('Quieter', 'quieter', '−3 dB'),
           op('Smooth all', 'smooth'), op('Sharpen all', 'sharpen'), op('Revert', 'erase', 'Take this layer’s drawing off the stretch'),
           select('wvFill', 'Wave to fill with', SHAPES.map((s) => new Option(s, s)), fill, (v) => { fill = v; }), op('Fill', 'fill', 'Fill the stretch with this wave'),
-          button('−', 'Zoom out (Ctrl+wheel)', () => zoom(2)), button('+', 'Zoom in (Ctrl+wheel)', () => zoom(0.5)), button('Fit', 'The whole clip', () => look(on.from, on.len)),
+          button('−', 'Zoom out (mouse wheel)', () => zoom(2)), button('+', 'Zoom in (mouse wheel)', () => zoom(0.5)), button('Fit', 'The whole clip', () => look(on.from, on.len)),
           make('span', { id: 'wvInfo' }), make('b', { id: 'wvName' }), button('Close', 'Back to the devices (Esc)', close)),
-        make('div', { className: 'wvStage' }, canvas, over), scroller));
+        make('div', { className: 'wvStage' }, canvas, over), mini));
     el('dock').before(box);
     canvas.addEventListener('pointerdown', down);
     canvas.addEventListener('pointermove', (e) => { if (pending) pending.move(e); });
     canvas.addEventListener('wheel', wheel, { passive: false });
     canvas.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
-    scroller.addEventListener('scroll', scrolled);
+    mini.addEventListener('pointerdown', miniDown);
+    mini.addEventListener('wheel', wheel, { passive: false });
+    mini.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
     new ResizeObserver(() => { if (!box.hidden) Frame.ask(render); }).observe(box);
   }
 
