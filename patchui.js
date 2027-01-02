@@ -947,7 +947,7 @@ const PatchUI = (() => {
       const cell = world.querySelector(`[data-knob="${a.to[0]}:${a.to[1]}"]`), knob = cell?.querySelector('.knob') || cell;
       if (!dot || !knob) continue;
       const [p, q] = [spot(dot), spot(knob)], d = `M ${p[0]} ${p[1]} C ${p[0]} ${p[1] + 60}, ${q[0]} ${q[1] + 60}, ${q[0]} ${q[1]}`;
-      const path = svg('path', { d, stroke: hue(from.type), class: 'link' }), grip = svg('path', { d, class: 'grip', stroke: 'transparent' });
+      const path = svg('path', { d, stroke: hue(from.type), class: 'link' }), grip = svg('path', { d: offModules(d), class: 'grip', stroke: 'transparent' });
       grip.onpointerenter = () => path.classList.add('over');
       grip.onpointerleave = () => path.classList.remove('over');
       // A press on the line shows the knob's range; a right press offers to take it off.
@@ -955,6 +955,19 @@ const PatchUI = (() => {
       grip.oncontextmenu = (e) => assignMenu(e, a.to[0], a.to[1]);
       cables.append(path, grip);
     }
+  }
+  // The stretches of a line that lie clear of every module. Only those take the pointer: over a
+  // module the line would lie on top of its knobs and take their drags.
+  function offModules(d) {
+    const line = svg('path', { d }), length = line.getTotalLength(), boxes = [...world.querySelectorAll('.patchModule')]
+      .map((el) => [el.offsetLeft - 10, el.offsetTop - 10, el.offsetLeft + el.offsetWidth + 10, el.offsetTop + el.offsetHeight + 10]);
+    let out = '', drawing = false;
+    for (let s = 0; s <= length; s += 5) {
+      const { x, y } = line.getPointAtLength(s), clear = !boxes.some(([a, b, c, e]) => x > a && x < c && y > b && y < e);
+      if (clear) out += `${drawing ? 'L' : 'M'} ${x} ${y} `;
+      drawing = clear;
+    }
+    return out || 'M 0 0';
   }
   // Drag from a dot and let go on a knob to put the knob on it.
   function dragLink(e, id, axis) {
@@ -1192,7 +1205,7 @@ const PatchUI = (() => {
       if (a.from !== from) continue;
       const m = patch.modules.find((x) => x.id === a.to[0]), c = m && Modular.knobOf(m.type, a.to[1]);
       const cell = world.querySelector(`[data-knob="${a.to[0]}:${a.to[1]}"]`), v = Modular.assigned(patch, a);
-      if (!cell || !c || v === undefined) continue;
+      if (!cell || !c || v === undefined || cell.classList.contains('held')) continue;
       const input = cell.querySelector('input'), output = cell.querySelector('output');
       input.value = c.log ? Math.log(v / c.min) / Math.log(c.max / c.min) : v;
       output.textContent = c.text(v);
@@ -1521,8 +1534,11 @@ const PatchUI = (() => {
       }
       // On a macro knob or pad: turning it moves the range the macro takes it over.
       const held = open.patch().assign || [], mine = held.find((a) => a.to[0] === m.id && a.to[1] === c.key);
-      const slid = mine && Modular.retarget(open.patch(), mine, v);
-      if (slid) open.patch().assign = held.map((a) => (a === mine ? { ...a, ...slid } : a));
+      // (The range keeps its width: pushed to an end of the knob it is cut short there, and is as wide
+      // again when the knob comes back.)
+      const wide = mine && (mine.wide ?? mine.hi - mine.lo);
+      const slid = mine && Modular.retarget(open.patch(), { ...mine, lo: 0, hi: wide }, v);
+      if (slid) open.patch().assign = held.map((a) => (a === mine ? { ...a, ...slid, wide } : a));
       set(v);
       if (slid && chosen?.id === m.id && chosen.key === c.key) rangeBar();
       if (now.params[`~${c.key}`] !== undefined || cell?.classList.contains('wired')) { ring(cell); if (chosen?.id === m.id && chosen.key === c.key) rangeBar(); }

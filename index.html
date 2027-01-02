@@ -312,7 +312,7 @@
   .macroPad.cube { aspect-ratio: 1; height: auto; min-width: 180px; }
   .macroPad i { position: absolute; width: 12px; height: 12px; margin: -6px; border-radius: 50%; background: #ff9d2e; pointer-events: none; }
   .knobCell.assigned { outline: 1px dashed #ff9d2e; border-radius: var(--radius-s); }
-  .knobCell.assigned input, .knobCell.assigned .knob { pointer-events: none; }
+  .knobCell { user-select: none; }
   #patchMacro { display: flex; flex-direction: column; gap: 4px; max-height: 30vh; overflow: auto; padding: 6px 12px; background: #1d2026; border-bottom: 1px solid var(--line); font-size: 12px; }
   #patchMacro[hidden] { display: none; }
   .macroRow { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
