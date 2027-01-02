@@ -29,8 +29,9 @@ function applySizes() {
 // line; with Ctrl, only that track. Over the lanes themselves it scrolls, as ever.
 const SHORTEST = 40;
 document.addEventListener('wheel', (event) => {
-  const head = event.target instanceof Element && event.target.closest('#lanes .head, #outputLane .head');
-  if (!head || !event.deltaY || event.target.closest('input, select, .knob, .autoPanel')) return;
+  // (Knobs and menus in a header don't take the wheel: scrolling to size the tracks must not stop on one.)
+  const head = event.target instanceof Element && event.target.closest('#lanes .head, #outputLane .head, #lanes .autoHead, #outputLane .autoHead');
+  if (!head || !event.deltaY) return;
   event.preventDefault();
   event.stopPropagation();
   const lane = head.closest('.lane'), canvas = lane.querySelector('canvas[data-index]'), by = event.deltaY < 0 ? 1.12 : 1 / 1.12;

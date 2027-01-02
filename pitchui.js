@@ -254,7 +254,7 @@ const PitchUI = (() => {
         stripDrag(canvas, down, (dx, dy) => {
           const now = CurveView.of(view, whole());
           CurveView.zoom(view, whole(), stripZoom(dy), now.from + f * now.span);
-          CurveView.pan(view, whole(), (dx / (box.width || 1)) * now.span);
+          CurveView.pan(view, whole(), ((-PAN_SPEED * dx) / (box.width || 1)) * now.span);
           paint();
         });
         return;

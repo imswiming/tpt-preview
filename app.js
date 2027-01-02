@@ -1311,15 +1311,21 @@ function draw() {
 
 const differences = new WeakMap(); // processed track -> what differs from the recording
 
-// Each picture is a job of its own, so that a frame's drawing can be spread over more than one task.
+// Everything that runs along the song's time is drawn in one go: spread over several frames, the
+// ruler, the lanes and the Master showed different places while the view was panned or zoomed.
+// The other pictures are jobs of their own, so that their drawing can be spread over more tasks.
+function paintTimeline() {
+  const pictures = [paintRuler, ...(state.tracks.length ? [paintLanes, drawGap, drawOutput, drawCurves, drawSpectrogram, typeof drawAuto === 'function' && drawAuto] : [])];
+  for (const picture of pictures.filter(Boolean)) {
+    Frame.done(picture);
+    try { picture(); } catch (e) { console.error(e); }
+  }
+  if (state.tracks.length && typeof WaveView !== 'undefined') WaveView.painted();
+}
 function paint() {
-  Frame.ask(paintRuler);
   // With nothing loaded there is only the tempo to show. (A frame can come before every script has.)
-  if (!state.tracks.length) return;
-  for (const picture of [drawGap, drawOutput, drawSpectrum, drawSpectrogram, drawEq, drawCurves, drawRoll]) Frame.ask(picture);
-  if (typeof drawAuto === 'function') Frame.ask(drawAuto);
-  Frame.ask(paintLanes);
-  if (typeof WaveView !== 'undefined') WaveView.painted();
+  if (state.tracks.length) for (const picture of [drawSpectrum, drawEq, drawRoll]) Frame.ask(picture);
+  Frame.ask(paintTimeline);
 }
 
 // The marks along the top: with a transient designer in use, the notes' starts where nothing was detected.
@@ -1462,11 +1468,15 @@ function paintLanes() {
   });
 }
 
+// (The mix drawn last, kept on screen while an edit is worked out again: without it the Master went
+// blank for a moment after every change.)
+let mixShown = null;
 function drawOutput() {
   const { g, w, h } = fit($('output'));
+  if (made.heard || !state.tracks.length) mixShown = made.heard;
   g.fillStyle = '#30353e';
   g.fillRect(0, h / 2, w, 1);
-  if (made.heard) made.heard.forEach((ch) => wave(g, ch, w, h, Theme.name === 'light' ? 'rgba(120, 230, 160, .7)' : 'rgba(76, 194, 255, .8)'));
+  if (mixShown) mixShown.forEach((ch) => wave(g, ch, w, h, Theme.name === 'light' ? 'rgba(120, 230, 160, .7)' : 'rgba(76, 194, 255, .8)'));
   if ($('limiter').checked && state.hear === 'processed' && made.heard) {
     const at = 10 ** (limiter().ceilingDb / 20) * made.trim;
     g.strokeStyle = '#ff6b6b';
@@ -1495,7 +1505,17 @@ function switched(list, item, isOn, event, own) {
   return was.map((v, i) => i === at && !only);
 }
 
+// The lanes made again are painted before the browser shows them: a new canvas is blank, and drawing
+// left for a later frame showed as a flash after every edit.
 function lanes() {
+  buildLanes();
+  if (!state.tracks.length) return;
+  try {
+    paintTimeline();
+  } catch (e) { console.error(e); } // (the scheduled drawing tries again)
+}
+
+function buildLanes() {
   $('editor').hidden = !state.tracks.length;
   $('empty').hidden = !!state.tracks.length;
   const multi = state.mode === 'multi';
