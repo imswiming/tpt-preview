@@ -207,8 +207,9 @@ const Browser = (() => {
 
   const SECTIONS = ['All', 'Sounds', 'Drums', 'Percussion', 'Instruments', 'Effects', 'Plug-ins', 'Presets'];
   const itemsIn = (where) => {
+    for (const source of hooks.sources) { const found = source(where); if (found) return found; }
     const all = [...builtIn(), ...pluginItems()];
-    return where === 'All' ? all : all.filter((i) => i.section === where);
+    return where === 'All' ? [...all, ...hooks.mine.flatMap((make) => make())] : all.filter((i) => i.section === where);
   };
 
   // ------------------------------------------------------------------ hearing one
@@ -241,7 +242,7 @@ const Browser = (() => {
   let where = { section: 'Sounds', group: '' };
   const history = [where];
   let at = 0;
-  const hooks = { sides: [], filters: [], rows: [], keys: [], redraw: [] }; // for browserfind.js
+  const hooks = { sides: [], filters: [], rows: [], keys: [], redraw: [], sources: [], mine: [], notes: [] }; // for browserplaces.js and browserfind.js
 
   function go(next, record = true) {
     where = next;
@@ -306,6 +307,7 @@ const Browser = (() => {
       if (!where.group && item.group !== heading) rows.push(el('div', { className: 'libHead', textContent: (heading = item.group) }));
       rows.push(rowFor(item));
     }
+    for (const note of hooks.notes) rows.unshift(...note(where));
     if (!rows.length) rows.push(el('div', { className: 'libHead', textContent: where.section === 'Plug-ins' ? 'No plug-ins: they need the VST companion running.' : 'Nothing here.' }));
     list.replaceChildren(...rows);
     if (picked) [...list.children].find((r) => r.libItem?.id === picked.id)?.classList.add('picked');
@@ -497,6 +499,6 @@ const Browser = (() => {
 
   if (typeof document !== 'undefined' && document.addEventListener) addEventListener('DOMContentLoaded', build);
 
-  return { el, load, save, hooks, builtIn, itemsIn, draw: () => draw(), go, use, useSound, hear, stopPreview, pin, show, asFile,
+  return { el, load, save, hooks, builtIn, rowFor, targetSelected, itemsIn, draw: () => draw(), go, use, useSound, hear, stopPreview, pin, show, asFile,
     get where() { return where; }, get picked() { return picked; }, get shown() { return shown; }, get panel() { return panel; } };
 })();
