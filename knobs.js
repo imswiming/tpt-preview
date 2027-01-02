@@ -102,8 +102,9 @@
       tell('input');
       return true;
     };
-    // The equalizer's band can be heard changing as the knob turns; other things wait for release.
-    const atOnce = () => !!input.closest('#bandControls');
+    // Where the page says a change can be made while the knob turns (`data-live`, and the
+    // equalizer's band), it hears of it as it goes; other things wait for release.
+    const atOnce = () => input.dataset.live !== undefined || !!input.closest('#bandControls');
 
     dial.addEventListener('pointerdown', (down) => {
       if (input.disabled || down.button !== 0) return;

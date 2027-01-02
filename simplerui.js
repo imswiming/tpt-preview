@@ -441,6 +441,7 @@ const SimplerUI = (() => {
     const number = (label, value, set) => {
       const input = make('input', { type: 'number', step: 1, value: Math.round(value * 10) / 10 });
       input.dataset.plain = '';
+      input.oninput = () => { if (input.value !== '' && document.activeElement !== input) { set(Number(input.value) / long); notesChanged(track); } }; // (the knob turning)
       input.onchange = () => { set(Number(input.value) / long); again(track); };
       return make('label', { className: 'inline' }, make('span', { textContent: label }), input);
     };

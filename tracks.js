@@ -912,6 +912,7 @@ function typedControls(body, fx) {
     const [key, , min, max, step, start, unit] = Engine.FX[fx.type].controls[i];
     const box = make('input', { type: 'number', min, max, step, value: fx.params[key] });
     box.knobDefault = start;
+    box.dataset.live = '';
     box.onchange = () => {
       fx.params[key] = Math.max(min, Math.min(max, Number(box.value) || 0));
       box.value = fx.params[key];
@@ -930,7 +931,9 @@ function toneList(body, fx) {
   for (const t of tones) {
     const by = DSP.shiftOf(fx.params);
     const box = make('input', { type: 'number', min: 20, max: 20000, step: 0.1, value: Math.round((t.hz + by + t.move) * 10) / 10 });
-    box.onchange = () => { moveTone(fx, t.hz, Math.round((Math.max(20, Math.min(20000, Number(box.value) || 0)) - t.hz - DSP.shiftOf(fx.params)) * 10) / 10); showChain(); };
+    const move = () => moveTone(fx, t.hz, Math.round((Math.max(20, Math.min(20000, Number(box.value) || 0)) - t.hz - DSP.shiftOf(fx.params)) * 10) / 10);
+    box.oninput = () => { if (!box.classList.contains('typing') && document.activeElement !== box) move(); }; // (the knob turning)
+    box.onchange = () => { move(); showChain(); };
     const back = make('button', { textContent: '×', title: 'Put this tone back with the others' });
     back.onclick = () => { moveTone(fx, t.hz, 0); showChain(); };
     list.append(make('label', {}, `${t.hz.toFixed(1)} Hz →`, box, back));
@@ -1037,6 +1040,7 @@ function duckControls(body, track, fx) {
   slider('widthOct').disabled = !fx.params.bandOnly;
   // A frequency is easier typed than found on a slider.
   const hz = make('input', { type: 'number', min: 20, max: 16000, value: fx.params.freqHz, disabled: !fx.params.bandOnly });
+  hz.dataset.live = '';
   hz.onchange = () => { fx.params.freqHz = Math.max(20, Math.min(16000, Number(hz.value) || 100)); hz.value = fx.params.freqHz; audioChanged(); };
   slider('freqHz').nextElementSibling.textContent = 'Hz';
   slider('freqHz').replaceWith(hz);

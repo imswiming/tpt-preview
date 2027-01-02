@@ -244,6 +244,7 @@ const UnmixUI = (() => {
   }
   function hertz(label, value, apply) {
     const input = make('input', { type: 'number', min: 0, max: 24000, step: 10, value: Math.round(value) });
+    input.dataset.live = '';
     input.onchange = () => apply(Math.max(0, Math.min(24000, Number(input.value) || 0)));
     return make('label', {}, label, input);
   }

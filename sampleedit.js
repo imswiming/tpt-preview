@@ -105,6 +105,7 @@ const SampleEdit = (() => {
       const input = make('input', { type: 'number', min, max, step, title });
       input.knobDefault = read();
       const shown = () => { if (document.activeElement !== input) input.value = Math.round(read() * 100) / 100; };
+      input.oninput = () => { if (input.value !== '' && document.activeElement !== input) { write(Number(input.value)); moved(); } }; // (the knob turning)
       input.onchange = () => { if (input.value !== '') { write(Number(input.value)); moved(); done(); } else shown(); };
       fields.push(shown);
       const made = make('label', { title }, label, input);

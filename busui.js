@@ -144,6 +144,7 @@ const BusUI = (() => {
         'The track still goes where it did, and a copy of it goes to the bus'));
       if (sending) {
         const level = make('input', { type: 'range', min: 0, max: 1.5, step: 0.05, value: routed[0].send, title: 'Send level' });
+        level.oninput = () => { routed.forEach((t) => { t.send = Number(level.value); }); audioChanged(); };
         level.onchange = () => change(() => routed.forEach((t) => { t.send = Number(level.value); }));
         level.oninput = () => { routed.forEach((t) => { t.send = Number(level.value); }); audioChanged(); };
         out.push(make('label', { className: 'menuLabel' }, 'Send level ', level));

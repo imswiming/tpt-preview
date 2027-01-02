@@ -208,6 +208,7 @@ const ShatterUI = (() => {
           cell[1] = Math.max(1, Math.min(total - cell[0], Math.round(q.x - cell[0] + 0.3)));
         }
         paint();
+        changed(); // (heard as it is dragged)
       };
       canvas.onpointerup = canvas.onpointercancel = () => {
         canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
