@@ -92,14 +92,19 @@ function instrumentDevice(track) {
 // Gives an instrument's device its modulators: the settings with a control there can have one dropped
 // on it, the others have a chip in the panel.
 function withModulators(track, device) {
-  const targets = ModRack.ofInstrument(track), chips = [];
-  for (const spec of targets) {
+  const all = ModRack.ofInstrument(track), chips = [], targets = [];
+  // The sampler has far more settings than a list can hold: those with a knob on show, the pitch and
+  // volume, and whatever is already assigned.
+  const linked = new Set((track.modLinks || []).filter((l) => l.where === 'inst').map((l) => l.key));
+  for (const spec of all) {
     const row = device.querySelector(`[data-mod="${spec.key}"]`);
     if (row) {
       ModRack.target(row, { ...spec, holder: track, device: 'instrument' });
       autoInstrument(row, track, spec);
     }
-    else chips.push({ ...spec });
+    else if (track.instrument !== 'Sampler' || ['pitch', 'level'].includes(spec.key) || linked.has(spec.key)) chips.push({ ...spec });
+    else continue;
+    targets.push(spec);
   }
   device.append(ModRack.panel(track, 'instrument', targets, chips));
   device.classList.add('hasMods');

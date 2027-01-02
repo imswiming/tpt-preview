@@ -118,6 +118,72 @@
   const T = (key, label, lo, hi, unit, when, log) => ({ key, label, lo, hi, unit, when, log: !!log });
   const PITCH = T('pitch', 'Pitch', -48, 48, ' st', 'live'), LEVEL = T('level', 'Volume', 0, 1, '', 'live');
   const TIMES = [T('attack', 'Attack', 0, 1, ' s', 'note'), T('release', 'Release', 0.005, 2, ' s', 'note', true)];
+  // The Sampler's settings beyond those: every knob on its panel. Each is read once as a note starts.
+  // [label, lowest, highest, unit, log, value when not set]
+  const KNOBS = {
+    gainDb: ['Vol', -36, 12, ' dB', 0, 0], preDb: ['Gain', -24, 24, ' dB', 0, 0], decay: ['Decay', 0.005, 4, ' s', 1, 0.6], sustain: ['Sustain', 0, 1, '', 0, 1],
+    start: ['Start', 0, 0.998, '', 0, 0], length: ['Length', 0.002, 1, '', 0, 1], loop: ['Loop length', 0.01, 1, '', 0, 1], fade: ['Loop fade', 0, 500, ' ms', 0, 15],
+    'filter.freq': ['Filter Freq', 30, 22000, ' Hz', 1, 22000], 'filter.res': ['Filter Res', 0, 1, '', 0, 0], 'filter.drive': ['Filter Drive', 0, 30, ' dB', 0, 0],
+    'lfo.rate': ['LFO Rate', 0.05, 60, ' Hz', 1, 1], 'lfo.pitch': ['LFO Pitch', 0, 24, ' st', 0, 0], 'lfo.volume': ['LFO Level', 0, 1, '', 0, 0],
+    'lfo.cutoff': ['LFO Filter', 0, 5, ' oct', 0, 0], 'lfo.pan': ['LFO Pan', 0, 1, '', 0, 0],
+  };
+  const ROW = { at: ['Start', 0, 0.999, '', 0, 0], end: ['End', 0.002, 1, '', 0, 1], loopStart: ['Loop in', 0, 0.98, '', 0, 0], loopEnd: ['Loop out', 0.02, 1, '', 0, 1],
+    fade: ['Fade', 0, 500, ' ms', 0, 5], semis: ['Pitch', -24, 24, ' st', 0, 0], db: ['Level', -36, 12, ' dB', 0, 0], pan: ['Pan', -1, 1, '', 0, 0],
+    decay: ['Decay', 0, 2, ' s', 0, 0], prob: ['Chance', 0, 1, '', 0, 1], rep: ['Repeat', 1, 8, '', 0, 1] };
+  const SPEC = { semis: ['Pitch', -36, 36, ' st', 0, 0], speed: ['Speed', -2, 2, '×', 0, 1], position: ['Position', 0, 1, '', 0, 0],
+    blur: ['Blur', 0, 1, '', 0, 0], tilt: ['Tilt', -12, 12, ' dB', 0, 0], db: ['Level', -36, 12, ' dB', 0, 0] };
+  // A setting by its key: 'decay', 'filter.freq', 'loop:<row's id>:<key>' or 'spec:<slice>:<key>'.
+  function samplerKnob(key) {
+    const [a, b, c] = key.split(':');
+    const made = (spec, get, set, name = '') => spec && { label: name + spec[0], lo: spec[1], hi: spec[2], unit: spec[3], log: !!spec[4], home: spec[5], get, set };
+    if (a === 'loop' && c) {
+      const row = (s) => (s.loops || []).find((l) => String(l.id) === b);
+      return made(ROW[c], (s) => row(s)?.[c], (s, v) => { s.loops = (s.loops || []).map((l) => (String(l.id) === b ? { ...l, [c]: v } : l)); });
+    }
+    if (a === 'spec' && c) {
+      return made(SPEC[c], (s) => s.spec?.per?.[b]?.[c], (s, v) => { const per = (s.spec?.per || []).slice(); per[b] = { ...per[b], [c]: v }; s.spec = { ...s.spec, per }; }, `Slice ${Number(b) + 1}: `);
+    }
+    const spec = KNOBS[a];
+    if (a === 'start') return made(spec, (s) => s.start, (s, v) => { s.start = Math.min(v, (s.end ?? 1) - 0.002); });
+    if (a === 'length') return made(spec, (s) => (s.end ?? 1) - (s.start ?? 0), (s, v) => { s.end = Math.min(1, (s.start ?? 0) + Math.max(0.002, v)); });
+    if (a === 'loop') return made(spec, (s) => s.play && 1 - (s.play.loopStart ?? 0), (s, v) => { s.play = { ...s.play, loopStart: 1 - v, loopEnd: 1 }; });
+    if (a === 'fade') return made(spec, (s) => s.play?.xfadeMs, (s, v) => { s.play = { ...s.play, xfadeMs: v }; });
+    const [part, own] = a.split('.');
+    if (own) return made(spec, (s) => s[part]?.[own], (s, v) => { s[part] = { ...Sfx()[part === 'lfo' ? 'LFO' : 'FILTER'], ...s[part], on: true, [own]: v }; });
+    return made(spec, (s) => s[a], (s, v) => { s[a] = v; });
+  }
+  function samplerKeys(sample) {
+    if (!sample) return [];
+    const keys = Object.keys(KNOBS);
+    for (const l of sample.loops || []) for (const k of Object.keys(ROW)) keys.push(`loop:${l.id}:${k}`);
+    if (sample.spec && sample.spec.on && sample.slices) for (let n = 0; n < sample.slices.length - 1; n++) for (const k of Object.keys(SPEC)) keys.push(`spec:${n}:${k}`);
+    return keys;
+  }
+  // These move while a note sounds; the rest are read once as it starts.
+  const movesLive = (key) => key === 'gainDb' || key === 'filter.freq' || key === 'filter.res' || /^loop:\d+:db$/.test(key);
+  // The sampler as one note finds it, with what is modulated set. `tag` names those settings, so that
+  // pieces made from them are kept apart ('' when nothing moves). Values go in steps of a 128th of the
+  // range, so that a slow LFO makes a few dozen pieces and not one for every note.
+  function moddedSampler(sample, links, sr, timing) {
+    const wanted = links ? Object.keys(links).filter((k) => !['pitch', 'level', 'attack', 'release'].includes(k) && !movesLive(k)) : [];
+    if (!wanted.length) return { sample, tag: '' };
+    const out = { ...sample, pieces: null }, tag = [], DSP = Dsp();
+    for (const key of wanted.sort((a, b) => (b === 'start') - (a === 'start'))) {
+      const knob = samplerKnob(key), link = links[key];
+      if (!knob) continue;
+      const row = key.startsWith('loop:') ? (sample.loops || []).some((l) => `loop:${l.id}` === key.slice(0, key.lastIndexOf(':'))) : true;
+      if (!row) continue;
+      const base = knob.get(sample) ?? knob.home, v = once(link, base, sr, timing);
+      if (v === base) continue;
+      const u = Math.round(DSP.along(link, Math.min(link.hi, Math.max(link.lo, v))) * 128);
+      knob.set(out, DSP.back(link, u / 128));
+      tag.push(`${key}=${u}`);
+    }
+    return tag.length ? { sample: out, tag: tag.join(',') } : { sample, tag: '' };
+  }
+  // Whether anything modulated can put a sound to one side.
+  const movesPan = (drive) => !!drive && drive.some((l) => /(^|\.|:)pan$/.test(l.key));
+
   function targets(instrument, sample) {
     if (instrument === 'Note edit') return [];
     if (instrument === 'Eight drum' || instrument === 'Drum sound') {
@@ -130,7 +196,12 @@
       return list;
     }
     const common = [PITCH, LEVEL];
-    if (instrument === 'Sampler') return [...common, ...TIMES];
+    if (instrument === 'Sampler') {
+      return [...common, ...TIMES, ...samplerKeys(sample).map((key) => {
+        const k = samplerKnob(key), row = key.startsWith('loop:') && sample.loops.findIndex((l) => key.startsWith(`loop:${l.id}:`));
+        return T(key, row !== false ? `${row + 1} ${sample.loops[row].name}: ${k.label}` : k.label, k.lo, k.hi, k.unit, movesLive(key) ? 'live' : 'note', k.log);
+      })];
+    }
     if (instrument === 'Spectral') {
       return [...common, T('position', 'Position', 0, 1, '', 'note'), T('speed', 'Speed', -2, 2, '×', 'note'), T('blur', 'Blur', 0, 1, '', 'note'),
         T('tilt', 'Brightness', -6, 6, ' dB/oct', 'note'), ...TIMES];
@@ -613,14 +684,29 @@
     let n = pitch - SLICE_BASE;
     if (sample.map) n = (sample.map.find((e) => pitch >= e.low && pitch <= e.high) || {}).n ?? n;
     const found = Sfx().curvesOf(sample, n);
-    if (!found) return null;
+    const live = c.live;
+    if (!found && !live) return null;
     const C = Dsp().curves, ms = 1000 / c.sr;
-    return Object.fromEntries(Object.entries(found).map(([key, points]) => {
+    const drawn = Object.fromEntries(Object.entries(found || {}).map(([key, points]) => {
       const clean = C.clean(points.filter(Array.isArray)).slice().sort((a, b) => a[0] - b[0]);
       const fn = (i) => C.at(clean, i * ms, c.bpm);
       fn.low = Math.min(0, ...clean.map((p) => p[1] - ((p[3] && p[3].depth) || 0)));
       return [key, fn];
     }));
+    if (!live) return drawn;
+    // A filter that is modulated moves while the note sounds, on top of any curve drawn for it.
+    const add = (key, more) => {
+      const was = drawn[key];
+      drawn[key] = Object.assign(was ? (i) => was(i) + more(i) : more, { low: was ? was.low : 0 });
+    };
+    const on = sample.filter && sample.filter.on ? sample.filter : null;
+    for (const [name, key, fallback] of [['filter.freq', 'cutoff', 22000], ['filter.res', 'res', 0]]) {
+      const link = live.links[name];
+      if (!link) continue;
+      const base = (on && on[name.slice(7)]) ?? fallback, at = moving(link, base, c.sr, live.timing);
+      add(key, key === 'cutoff' ? (i) => Math.log2(at(i) / base) : (i) => at(i) - base);
+    }
+    return Object.keys(drawn).length ? drawn : null;
   }
 
   function bareVoice(c, at, held, pitch, sample, gl) {
@@ -991,8 +1077,21 @@
         if (!c.made.has(key)) c.made.set(key, new Map());
         c = { ...c, sample: own, made: c.made.get(key) };
       }
-      const set = settings(own, [['attack', 0.002], ['release', 0.05]]);
-      const voice = n.cut || (set.loops || []).some((l) => Sfx().LOOP_BASE + l.id === n.pitch) ? cutVoice(c, at, held, n.cut ? n : { ...n, cut: {} }, set, bend(null)) : samplerVoice(c, at, held, n.pitch, set, bend(glideOf(c.notes, n)));
+      const moved = moddedSampler(settings(own, [['attack', 0.002], ['release', 0.05]]), links, sr, timing), set = moved.sample;
+      if (moved.tag) {
+        const key = `mod ${n.shot ?? ''} ${moved.tag}`;
+        if (!c.made.has(key)) c.made.set(key, new Map());
+        c = { ...c, sample: set, made: c.made.get(key) };
+      }
+      if (links && (links['filter.freq'] || links['filter.res'])) c = { ...c, live: { links, timing } };
+      const row = (set.loops || []).find((l) => Sfx().LOOP_BASE + l.id === n.pitch);
+      let voice = n.cut || row ? cutVoice(c, at, held, n.cut ? n : { ...n, cut: {} }, set, bend(null)) : samplerVoice(c, at, held, n.pitch, set, bend(glideOf(c.notes, n)));
+      // The volume knobs that are modulated, as they move.
+      for (const [key, base] of [['gainDb', set.gainDb || 0], ...(row ? [[`loop:${row.id}:db`, row.db || 0]] : [])]) {
+        if (!voice || !links || !links[key]) continue;
+        const now = moving(links[key], base, sr, timing), whole = voice;
+        voice = levelled(whole, (i) => 10 ** ((now(i) - base) / 20));
+      }
       return voice && Object.assign(voice, { own });
     }
     if (instrument === 'Slice sequencer') return sample ? sequenceVoice(c, at, held, n.pitch, sample) : null;
@@ -1040,7 +1139,7 @@
     }
     const voices = fewer(c, notes.map((n) => voiceOfNote(c, n)), notes);
     return {
-      stereo: twoSided(instrument, sample, notes),
+      stereo: twoSided(instrument, sample, notes) || (instrument === 'Sampler' && movesPan(drive)),
       carries: instrument === 'Patch synth', // a changed one goes on where the last one was
       mix(L, R, from, n) {
         for (const v of voices) {
@@ -1062,7 +1161,7 @@
   // The same a note at a time, for the page to do in slices: yields between notes.
   function* rendering(notes, instrument, sr, bpm, offsetS, length, sample, drive) {
     const out = new Float32Array(length), beat = (60 / bpm) * sr;
-    if (twoSided(instrument, sample, notes)) out.right = new Float32Array(length);
+    if (twoSided(instrument, sample, notes) || (instrument === 'Sampler' && movesPan(drive))) out.right = new Float32Array(length);
     // What the recording held that is not a note (breath, noise, the hits) stays where it was.
     if (instrument === 'Note edit' && sample && sample.residual && sample.keepResidual !== false) {
       const from = Math.round(offsetS * sr + (sample.residualAt || 0) * beat), g = 10 ** ((sample.residualDb || 0) / 20);
@@ -1099,7 +1198,7 @@
     return { rows, notes: notes.map((n) => [n.start, n.length, named ? used.indexOf(n.pitch) : top - n.pitch + over, n.velocity === undefined ? 1 : n.velocity]) };
   }
 
-  const api = { foldRows, beatHit, targets, linksOf, timingOf, drumHit, drumSemis, drumHitKey, player, playable, slicePiece, hasPan, glideOf, DRUMS, SLICE_BASE, instruments, slicesFor, render, channels, work, SLICE_DEFAULTS, sliceSettings };
+  const api = { foldRows, beatHit, targets, samplerKnob, linksOf, timingOf, drumHit, drumSemis, drumHitKey, player, playable, slicePiece, hasPan, glideOf, DRUMS, SLICE_BASE, instruments, slicesFor, render, channels, work, SLICE_DEFAULTS, sliceSettings };
   api.source = String(midiModule); // for the audio thread
   if (typeof module !== 'undefined') module.exports = api;
   else root.Midi = api;
