@@ -272,6 +272,7 @@ const eqPreviewing = () => eqLive && eqIsOn() && eq.bands.length && eqInput();
 
 const drawSpectrum = () => Frame.ask(spectrumNow);
 function spectrumNow() {
+  if (!$('specOn').checked) return;
   if (!$('specPeak').checked && !Frame.visible($('spectrum'), drawSpectrum)) return; // peak hold listens unseen
   const { g, w, h, ratio } = fit($('spectrum'));
   if (!made.equalised || !w) return;
@@ -1067,6 +1068,11 @@ $('eqAll').onchange = () => {
 };
 $('eqLinear').onchange = () => { eq.linear = $('eqLinear').checked; eqChanged(true); };
 
+$('specOn').onchange = () => {
+  $('spectrumLane').hidden = !$('specOn').checked;
+  peaks = null;
+  draw();
+};
 $('gramOn').onchange = () => {
   $('gramLane').hidden = !$('gramOn').checked;
   draw();

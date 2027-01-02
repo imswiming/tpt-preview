@@ -1,4 +1,4 @@
-// The transport in the middle of the top bar (to the start, on a bar, play, stop, record, loop), a
+// The transport in the top bar (to the start, on a bar, play, stop, record, loop), a
 // small picture of the mix with its level.
 'use strict';
 
@@ -18,14 +18,11 @@ if (typeof document !== 'undefined') (() => {
     button('onBar', 'On one bar', fill('M2 3l6 5-6 5zM8 3l6 5-6 5z'), () => { if (state.tracks.length) moveTo(Math.min(length() - 1, position() + BAR * beatSamples())); }),
     button('transportPlay', 'Play (Space)', fill('M4 2.5L13 8l-9 5.5z'), () => { if (!source) play(); }),
     button('transportStop', 'Stop (Space)', fill('M4 4h8v8H4z'), () => stop()),
-    button('transportRec', 'Record notes and knob moves while playing', '<circle cx="8" cy="8" r="5" fill="currentColor"/>', () => $('recAuto').click()),
+    button('transportRec', $('recAuto').title, '<circle cx="8" cy="8" r="5" fill="currentColor"/>', () => $('recAuto').click()),
     button('transportLoop', 'Loop', '<path fill="none" stroke="currentColor" stroke-width="1.6" d="M4 11H3V5h9M9.5 2.5L12 5 9.5 7.5M12 7v4H4M6.5 8.5L4 11l2.5 2.5"/>', () => $('loop').click()));
   const picture = el('canvas', { id: 'transportScope', title: 'The mix, and how loud it is now' });
-  const bar = el('div', { id: 'transport' }, el('div', { className: 'side' }), el('div', { className: 'middle' }, buttons, picture), el('div', { className: 'side end' }));
-  const header = document.querySelector('header');
-  header.before(bar);
-  const title = header.querySelector('h1');
-  if (title) bar.firstChild.append(title);
+  const bar = el('span', { id: 'transport' }, buttons, picture);
+  document.querySelector('header h1').after(bar);
 
   let overview = null; // { of, width, peaks } of the mix
   function paint() {
@@ -82,10 +79,8 @@ if (typeof document !== 'undefined') (() => {
   addEventListener('themechange', lights);
   addEventListener('pointerup', () => setTimeout(lights, 300));
 
-  // The Menu goes to the right of the top bar, as soon as it has been made.
+  // The Menu's theme button.
   addEventListener('DOMContentLoaded', () => setTimeout(() => { // (after menu.js's own)
-    const menu = document.getElementById('mainMenu');
-    if (menu) bar.lastChild.append(menu);
     const themed = $('themeToggle');
     const say = () => { themed.textContent = Theme.name === 'light' ? 'Dark theme' : 'Light theme'; };
     themed.onclick = () => { Theme.set(Theme.name === 'light' ? 'dark' : 'light'); say(); showChain(); draw(); };
