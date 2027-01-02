@@ -278,10 +278,11 @@ const PatchScope = (() => {
       for (let i = 0; i < out.length; i++) { const x = (i / length) * w; if (i) g.lineTo(x, y(out[i])); else g.moveTo(x, y(out[i])); }
     } else {
       // More samples than pixels: each column shows how high and how low they went.
+      let low = Infinity, high = -Infinity; // the column before, which each one reaches to
       for (let x = 0; x < w; x++) {
         let a = Infinity, b = -Infinity;
         for (let i = Math.floor(x * per), end = Math.min(out.length, Math.floor((x + 1) * per) + 1); i < end; i++) { if (out[i] < a) a = out[i]; if (out[i] > b) b = out[i]; }
-        if (b >= a) { g.moveTo(x + 0.5, y(b)); g.lineTo(x + 0.5, y(a) + 1); }
+        if (b >= a) { g.moveTo(x + 0.5, y(Math.max(b, low))); g.lineTo(x + 0.5, y(Math.min(a, high)) + 1); low = a; high = b; }
       }
     }
     g.stroke();

@@ -1135,13 +1135,29 @@ function wave(g, data, w, h, colour, from = 0, sign = 1) {
   if (cols.h !== h) {
     cols.h = h;
     cols.path = new Path2D();
-    for (let x = 0; x < w; x++) {
-      if (!some[x]) continue;
-      cols.path.moveTo(x + 0.5, (h / 2) * (1 - hi[x]));
-      cols.path.lineTo(x + 0.5, (h / 2) * (1 - lo[x]) + 1);
+    cols.dots = null;
+    const per = state.view.length / w, y = (v) => (h / 2) * (1 - v);
+    if (per < 1) {
+      // Zoomed in past a sample a pixel: one line through the samples, each marked when far apart.
+      const a = Math.max(0, Math.floor(state.view.start - from) - 1), b = Math.min(data.length, Math.ceil(state.view.start + state.view.length - from) + 1);
+      if (per < 0.125) cols.dots = new Path2D();
+      for (let i = a; i < b; i++) {
+        const x = (i + from + 0.5 - state.view.start) / per, at = y(sign * data[i]);
+        cols.path[i === a ? 'moveTo' : 'lineTo'](x, at);
+        cols.dots?.rect(x - 2, at - 2, 4, 4);
+      }
+    } else {
+      // Each column reaches to the one before it, so a fast wave stays one unbroken trace.
+      for (let x = 0; x < w; x++) {
+        if (!some[x]) continue;
+        const joined = x && some[x - 1];
+        cols.path.moveTo(x + 0.5, y(joined ? Math.max(hi[x], lo[x - 1]) : hi[x]));
+        cols.path.lineTo(x + 0.5, y(joined ? Math.min(lo[x], hi[x - 1]) : lo[x]) + 1);
+      }
     }
   }
   g.stroke(cols.path);
+  if (cols.dots) { g.fillStyle = colour; g.fill(cols.dots); }
 }
 
 const merged = (a, b) => (b && b.length ? [...(a || []), ...b] : a);
