@@ -37,7 +37,10 @@
   .head .tapeState.replaying { color: #3fce6b; }
   .head .tapeState:empty { display: none; }
   canvas { display: block; width: 100%; height: 120px; }
-  #ruler { height: 24px; }
+  #ruler { height: 22px; display: block; }
+  /* The time ruler stays at the top while the tracks scroll under it. */
+  .rulerLane { position: sticky; top: 0; z-index: 20; background: var(--bg); }
+  .rulerLane > .head { padding-top: 0; padding-bottom: 0; }
   #output { height: 180px; }
   #spectrum { height: 380px; }
   #gram { height: 260px; }
@@ -803,7 +806,7 @@
 </div>
 
 <div id="editor" hidden>
-  <div class="lane"><div class="head"><small>Drag: set or resize the loop (right-click clears). Click: move the playback bar. Alt+click: add or remove a hit.</small></div><canvas id="ruler"></canvas></div>
+  <div class="lane rulerLane"><div class="head"></div><canvas id="ruler" title="Drag: set or resize the loop (right-click clears). Click: move the playback bar. Alt+click: add or remove a hit."></canvas></div>
   <div id="lanes"></div>
 <div id="rollPanel" hidden>
   <div class="strip">
