@@ -1049,9 +1049,7 @@ function duckControls(body, track, fx) {
 
 function openGraph(fx) {
   openedEq = fx;
-  showEq();
-  drawEq();
-  $('eqPanel').scrollIntoView({ block: 'nearest' });
+  largeView(true);
 }
 
 function showChain() {
@@ -1370,7 +1368,8 @@ const sampleToBeats = (sample) => (sample - grid().offset * state.sr) / beatSamp
 // Long enough for the other recordings and for the last note, in whole bars.
 function midiLength(track) {
   const recorded = state.tracks.reduce((n, t) => (t.midi ? n : Math.max(n, t.audio[0].length + Math.max(0, t.offset))), 0);
-  const last = track.notes.reduce((n, note) => Math.max(n, note.start + note.length), 0);
+  // (Its clips count too: one pulled out longer makes room after the last note.)
+  const last = [...track.notes, ...(track.midiClips || [])].reduce((n, x) => Math.max(n, x.start + x.length), 0);
   const bars = Math.max(recorded ? 1 : 4, Math.ceil(last / BAR));
   return Math.max(recorded, Math.round(beatsToSample(bars * BAR)));
 }

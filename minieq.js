@@ -25,10 +25,20 @@ function largeView(on) {
   eqBig = on;
   try { localStorage.setItem('eq-large', on ? 'on' : 'off'); } catch (e) { /* not remembered */ }
   showEq();
+  // (Asked for beside a track with no equalizer of its own: the Master's.)
+  if (on && $('eqPanel').hidden && state.selected) { select(null); showEq(); }
+  eqToggleLabel();
   draw();
   drawEq();
   if (on) $('eqPanel').scrollIntoView({ block: 'nearest' });
 }
+
+// The way back once it has been hidden: a button that menu.js puts in the header's Menu.
+const eqToggle = Object.assign(document.createElement('button'), { id: 'eqToggle', onclick: () => largeView(!eqBig) });
+const eqToggleLabel = () => { eqToggle.textContent = eqBig ? 'Hide equalizer' : 'Show equalizer'; };
+eqToggleLabel();
+$('status').before(eqToggle);
+$('eqHide').onclick = () => largeView(false);
 
 function toggleLarge(fx) {
   const showing = !$('eqPanel').hidden && eq === miniHolder(fx);

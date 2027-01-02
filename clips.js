@@ -112,7 +112,14 @@ function drawClips(g, w, h, track) {
   const top = track.midi ? 0 : CLIP_BAR * (window.devicePixelRatio || 1);
   if (range && range.track === track) { shade(range.from, range.to, top, 'rgba(255, 190, 70, .22)'); edges(range.from, range.to, top); }
   if (drag && drag.span && drag.to === track) { shade(drag.span[0], drag.span[1], top, 'rgba(255, 190, 70, .35)'); edges(drag.span[0], drag.span[1], top); }
-  if (track.midi) return;
+  const grip = clipUi.hover;
+  const drawGrip = () => {
+    if (!grip || grip.track !== track) return;
+    const wide = 4 * (window.devicePixelRatio || 1);
+    g.fillStyle = '#ff9d2e';
+    g.fillRect(Math.max(0, Math.min(w - wide, xOf(grip.at, w) - wide / 2)), 0, wide, h);
+  };
+  if (track.midi) return drawGrip();
   const ratio = window.devicePixelRatio || 1, bar = CLIP_BAR * ratio, shift = track.offset;
   const box = (clip, at, alpha, chosen) => {
     const x = xOf(at + shift, w), width = xOf(at + shift + clip.len, w) - x;
@@ -151,15 +158,24 @@ function drawClips(g, w, h, track) {
       box(m.clip, m.at, 0.6, true);
     }
   }
+  drawGrip();
 }
 
 // ---- the mouse
 
 function hit(canvas, track, event) {
   const rect = canvas.getBoundingClientRect(), at = sampleAt(canvas, event) - track.offset;
-  const near = (state.view.length / rect.width) * 6;
+  const near = (state.view.length / rect.width) * 8;
   const clips = clipsOf(track);
-  const edge = clips.map((c) => [c, Math.abs(at - c.at) < near ? 'left' : Math.abs(at - c.at - c.len) < near ? 'right' : null]).find((e) => e[1]);
+  // The nearest end within reach, one of the clip under the pointer first.
+  let edge = null, best = Infinity;
+  for (const c of clips) {
+    const within = at >= c.at && at < c.at + c.len;
+    for (const [side, where] of [['left', c.at], ['right', c.at + c.len]]) {
+      const off = Math.abs(at - where), far = off + (within ? 0 : near);
+      if (off < (within ? Math.min(near, c.len / 3) : near) && far < best) { edge = [c, side]; best = far; }
+    }
+  }
   return { at, clip: edge ? edge[0] : clips.find((c) => at >= c.at && at < c.at + c.len), edge: edge && edge[1], bar: event.clientY - rect.top < CLIP_BAR };
 }
 
@@ -365,7 +381,23 @@ const hoverLane = (canvas, track) => (event) => {
     const when = sampleAt(canvas, event), near = (state.view.length / canvas.clientWidth) * 6;
     cursor = Math.abs(when - range.from) < near || Math.abs(when - range.to) < near ? 'ew-resize' : 'grab';
   }
+  // A clip's end under the pointer shows a grip.
+  let grip = null;
+  if (!cursor && event.type !== 'pointerleave') {
+    if (track.midi) {
+      const at = !track.fold && MidiClips.edgeAt(canvas, track, event);
+      if (at !== false && at !== null) grip = { track, at };
+    } else {
+      const found = hit(canvas, track, event);
+      if (found.edge) grip = { track, at: found.clip.at + track.offset + (found.edge === 'right' ? found.clip.len : 0) };
+    }
+    if (grip) cursor = 'ew-resize';
+  }
   canvas.style.cursor = cursor;
+  canvas.onpointerleave = () => { if (clipUi.hover) { clipUi.hover = null; draw(); } };
+  const was = clipUi.hover;
+  clipUi.hover = grip;
+  if ((was && was.at) !== (grip && grip.at) || (was && was.track) !== (grip && grip.track)) draw();
 };
 
 // ---- the selection made into something to play

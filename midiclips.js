@@ -8,7 +8,7 @@
 'use strict';
 
 const MidiClips = (() => {
-  const EPS = 0.002, BAR = 4, TITLE = 15; // beats; beats; screen pixels
+  const EPS = 0.002, BAR = 4, TITLE = 15, EDGE = 8; // beats; beats; screen pixels; screen pixels
   let picked = null; // { track, id }: the clip a key or a menu works on
   let board = null; // a copied clip
   let ghost = null; // { track, start, length, name }: where a dragged clip would go
@@ -35,6 +35,7 @@ const MidiClips = (() => {
       track.midiClips = [{ id: freshId(), name: track.name.slice(0, 40), start: from, length: Math.max(BAR, to - from) }];
     }
     const clips = track.midiClips;
+    putBy(track);
     const loose = track.notes.filter((n) => !n.rep && !clips.some((c) => inside(c, n))).sort((a, b) => a.start - b.start);
     const open = typeof NotesView === 'undefined' ? null : NotesView.editing(track);
     for (const n of loose) {
@@ -57,6 +58,21 @@ const MidiClips = (() => {
     }
     clips.sort((a, b) => a.start - b.start);
     repeats(track);
+  }
+
+  // A step pattern writes all its notes again, also past an end that was pulled in (up to
+  // `clip.cut`, where it was): those are put by with the clip, which keeps its length.
+  function putBy(track) {
+    if (!(track.kit && track.kit.seq) && !(track.sample && track.sample.seq)) return;
+    for (const c of track.midiClips) {
+      if (!c.cut) continue;
+      const next = track.midiClips.reduce((n, x) => (x !== c && x.start >= end(c) - EPS ? Math.min(n, x.start) : n), c.cut);
+      const past = track.notes.filter((n) => !n.rep && n.start >= end(c) - EPS && n.start < next - EPS);
+      if (!past.length) continue;
+      track.notes = track.notes.filter((n) => !past.includes(n));
+      const fresh = past.map((n) => ({ ...n, start: n.start - c.start }));
+      c.hidden = [...(c.hidden || []).filter((n) => n.start + c.start >= next - EPS), ...fresh];
+    }
   }
 
   function repeats(track) {
@@ -130,6 +146,8 @@ const MidiClips = (() => {
   // The clip's right end: what falls outside is put by, what was put by comes back.
   function setEnd(track, c, to) {
     const length = Math.max(0.25, to - c.start);
+    if (length < c.length - EPS) c.cut = Math.max(c.cut || 0, end(c));
+    else if (c.cut && c.start + length >= c.cut - EPS) delete c.cut;
     if (c.loop) { c.length = length; if (length <= c.loop + EPS) delete c.loop; }
     if (length < c.length || !c.loop) {
       const out = track.notes.filter((n) => inside(c, n) && n.start >= c.start + length - EPS);
@@ -141,7 +159,15 @@ const MidiClips = (() => {
       const still = kept.filter((n) => !back.includes(n));
       if (still.length) c.hidden = still; else delete c.hidden;
     }
-    for (const n of track.notes) if (inside(c, n) && n.start + n.length > end(c) + EPS) n.length = end(c) - n.start;
+    // A note ringing past the end is stopped there, and gets its length back when there is room.
+    for (const n of track.notes) {
+      if (!inside(c, n)) continue;
+      if (n.full && Math.abs(n.length - n.short) < EPS) n.length = n.full;
+      if (n.start + n.length > end(c) + EPS) {
+        n.full = n.full || n.length;
+        n.length = n.short = end(c) - n.start;
+      } else { delete n.full; delete n.short; }
+    }
   }
 
   // The left end: the notes stay where they are in the song.
@@ -339,12 +365,19 @@ const MidiClips = (() => {
   function hitAt(canvas, track, e) {
     ensure(track);
     const box = canvas.getBoundingClientRect(), at = beatAt(canvas, e);
-    const near = (sampleToBeats((state.view.length / box.width) * 6) - sampleToBeats(0));
-    const c = clipsOn(track).find((x) => at >= x.start && at < end(x));
+    const near = (sampleToBeats((state.view.length / box.width) * EDGE) - sampleToBeats(0));
+    // The nearest end within reach, one of the clip under the pointer first.
+    let best = null;
+    for (const x of clipsOn(track)) {
+      const within = at >= x.start && at < end(x), reach = Math.min(near, x.length / 3);
+      for (const [edge, where] of [['start', x.start], ['end', end(x)]]) {
+        const far = Math.abs(at - where) + (within ? 0 : near);
+        if (Math.abs(at - where) <= (within ? reach : near) && (!best || far < best.far)) best = { clip: x, edge, far, where };
+      }
+    }
+    const c = best ? best.clip : clipsOn(track).find((x) => at >= x.start && at < end(x));
     if (!c) return { at, clip: null };
-    const title = e.clientY - box.top < TITLE;
-    const edge = !title ? null : end(c) - at < near ? 'end' : at - c.start < near ? 'start' : null;
-    return { at, clip: c, title, edge };
+    return { at, clip: c, title: e.clientY - box.top < TITLE, edge: best && best.edge, where: best && best.where };
   }
 
   function menu(canvas, track, e) {
@@ -371,6 +404,12 @@ const MidiClips = (() => {
     draw();
   }
 
+  // Where the clip end under the pointer is (as a sample of the song), or null.
+  function edgeAt(canvas, track, e) {
+    const found = hitAt(canvas, track, e);
+    return found.edge ? beatsToSample(found.where) : null;
+  }
+
   // A press on a MIDI lane. A clip's title bar picks it up (its ends stretch it); anywhere else is
   // the lane's own selecting of time. Says whether the press was used.
   function down(canvas, track, e) {
@@ -381,7 +420,7 @@ const MidiClips = (() => {
     }
     if (e.button !== 0 || e.shiftKey) return false;
     const found = hitAt(canvas, track, e);
-    if (!found.clip || !found.title) {
+    if (!found.clip || (!found.title && !found.edge)) {
       if (picked) { picked = null; draw(); }
       return false;
     }
@@ -463,7 +502,7 @@ const MidiClips = (() => {
     if (used) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
 
-  return { ensure, paint, down, open, find, create, span, remove, copy, paste, duplicate, split, loop, move, cut, setStart, setEnd, clear, end, inside,
+  return { ensure, paint, down, edgeAt, open, find, create, span, remove, copy, paste, duplicate, split, loop, move, cut, setStart, setEnd, clear, end, inside,
     pick: (track, id) => { picked = id ? { track, id } : null; }, picked: () => picked };
 })();
 
