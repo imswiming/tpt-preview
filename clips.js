@@ -234,6 +234,36 @@ function drawClips(g, w, h, track) {
   drawGrip();
 }
 
+// ---- a clip's window onto its sound, moved from the editors in the dock
+
+// The clip with its start or end taken to `to`, a sample of its recording, or ('slip') with the
+// window beginning there at the same place in the song. It stops at the clips either side.
+function windowed(track, clip, edge, to) {
+  const others = clipsOf(track).filter((o) => o !== clip), total = clip.src[0].length;
+  const before = others.filter((o) => o.at + o.len <= clip.at).reduce((n, o) => Math.max(n, o.at + o.len), 0);
+  const after = others.filter((o) => o.at >= clip.at + clip.len).reduce((n, o) => Math.min(n, o.at), Infinity);
+  const within = (v, a, b) => Math.round(Math.max(a, Math.min(b, v)));
+  let { from, len, at } = clip;
+  if (edge === 'slip') from = within(to, 0, total - len);
+  else if (edge === 'start') {
+    const start = within(to, Math.max(0, from - (at - before)), from + len - 64);
+    at += start - from;
+    len -= start - from;
+    from = start;
+  } else len = within(to - from, 64, Math.min(total - from, after - at));
+  return { ...clip, from, len, at };
+}
+
+// Puts `next` in the clip's place.
+function rewindow(track, clip, next) {
+  if (next.from === clip.from && next.len === clip.len && next.at === clip.at) return clip;
+  delete next.raw; delete next.warp; delete next.to; // (the toolbar's Warp was for the old window)
+  remember();
+  track.clips = clipsOf(track).map((c) => (c === clip ? next : c));
+  commitWave(track);
+  return next;
+}
+
 // ---- dragging into the empty space under the tracks, for a track of its own
 
 // Whether the pointer is below the last track (over the empty space or the Master lane).
@@ -335,7 +365,9 @@ function clipDown(canvas, track, down) {
     ? (Math.abs(when - range.from) < Math.abs(when - range.to) ? 'from' : 'to') : null;
   const inRange = !!range && !end && when >= range.from && when < range.to;
   const free = (e) => (e.altKey ? sampleAt(canvas, e) : snap(sampleAt(canvas, e), canvas.clientWidth));
-  const copying = (e) => e.ctrlKey || e.metaKey || e.altKey;
+  // Ctrl at any time, or Alt from the press, copies; Alt pressed during a drag leaves the grid.
+  const copying = (e) => e.ctrlKey || e.metaKey || down.altKey;
+  const loose = (e) => e.altKey && !down.altKey;
   let moved = false, finish = null, drag = null;
   canvas.setPointerCapture(down.pointerId);
 
@@ -364,7 +396,7 @@ function clipDown(canvas, track, down) {
     const target = laneUnder(e);
     drag.fresh = belowTracks(e);
     let start = range.from + (sampleAt(canvas, e) - sampleAt(canvas, down));
-    start = Math.max(0, snap(start, canvas.clientWidth));
+    start = Math.max(0, loose(e) ? Math.round(start) : snap(start, canvas.clientWidth));
     let by = start - range.from;
     if (drag.moving.length) by = Math.max(by, -Math.min(...drag.moving.map((m) => m.clip.at)));
     if (target && !!target.midi === !!track.midi) drag.to = target;
@@ -380,7 +412,8 @@ function clipDown(canvas, track, down) {
     const lead = drag.moving.find((m) => m.clip === found.clip) || drag.moving[0];
     if (!lead) return;
     // Snap where the dragged clip starts; everything picked moves by the same amount.
-    const start = snap(lead.clip.at + lead.from.offset + (sampleAt(canvas, e) - sampleAt(canvas, down)), canvas.clientWidth);
+    const moved = lead.clip.at + lead.from.offset + (sampleAt(canvas, e) - sampleAt(canvas, down));
+    const start = loose(e) ? Math.round(moved) : snap(moved, canvas.clientWidth);
     const earliest = Math.min(...drag.moving.map((m) => m.clip.at));
     const by = Math.max(-earliest, start - lead.from.offset - lead.clip.at);
     const rows = audioTracks();

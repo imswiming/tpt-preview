@@ -297,7 +297,7 @@ const NotesView = (() => {
     const canvas = el('rollCanvas'), tall = `${rollPitches(track).length * rowHeight(track)}px`;
     if (canvas.style.height !== tall) { canvas.style.height = tall; Frame.ask(drawRoll); return; } // folded rows came or went
     const box = el('rollScroll'), gap = `${box.offsetWidth - box.clientWidth}px`;
-    el('rollRuler').style.width = el('velCanvas').style.width = `calc(100% - ${gap})`;
+    el('rollRuler').style.width = el('velCanvas').style.width = el('nvRegion').style.width = `calc(100% - ${gap})`;
     el('nvTime').style.marginRight = gap;
     el('rollPanel').classList.toggle('named', named(track));
     el('nvScaleKey').hidden = el('nvScaleMode').hidden = !scale || named(track);
@@ -315,15 +315,71 @@ const NotesView = (() => {
   }
 
   // The time outside the clip being edited, dimmed on the grid.
-  function shade() {
+  function shade(track) {
     const c = clipNow();
     el('nvScope').title = c ? c.name : '';
+    region(c);
     if (!c) return;
     const canvas = el('rollCanvas'), g = canvas.getContext('2d'), w = canvas.width;
     const a = tx(beatsToSample(c.start), w), b = tx(beatsToSample(c.start + (c.loop || c.length)), w);
     g.fillStyle = 'rgba(0,0,0,.42)';
     if (a > 0) g.fillRect(0, 0, a, canvas.height);
     if (b < w) g.fillRect(Math.max(0, b), 0, w - b, canvas.height);
+    // Notes put by when the clip was shortened: faintly, where they would come back.
+    const pitches = rollPitches(track), rh = canvas.height / pitches.length;
+    g.fillStyle = 'rgba(255, 157, 46, .2)';
+    g.strokeStyle = 'rgba(255, 157, 46, .7)';
+    g.lineWidth = 1;
+    for (const n of c.hidden || []) {
+      const row = pitches.indexOf(n.pitch), left = tx(beatsToSample(c.start + n.start), w), wide = tx(beatsToSample(c.start + n.start + n.length), w) - left;
+      if (row < 0 || left > w || left + wide < 0) continue;
+      g.fillRect(left, row * rh, wide, rh - 1);
+      g.strokeRect(left + 0.5, row * rh + 0.5, Math.max(1, wide - 1), Math.max(1, rh - 2));
+    }
+  }
+
+  // The bar under the ruler for the clip being edited: its ends lengthen and shorten it, its middle
+  // slides the notes under it.
+  let shaping = null; // { start, length } while it is being dragged
+  function region(c) {
+    el('nvRegionRow').hidden = !c;
+    if (!c) return;
+    const { g, w, h, ratio } = fit(el('nvRegion'));
+    if (!w) return;
+    const shown = shaping || c;
+    const a = tx(beatsToSample(shown.start), w), b = tx(beatsToSample(shown.start + shown.length), w);
+    g.clearRect(0, 0, w, h);
+    g.fillStyle = 'rgba(255, 157, 46, .45)';
+    g.fillRect(a, 0, Math.max(ratio, b - a), h);
+    g.fillStyle = '#ff9d2e';
+    g.fillRect(a, 0, 5 * ratio, h);
+    g.fillRect(b - 5 * ratio, 0, 5 * ratio, h);
+  }
+  function regionDown(down) {
+    const c = clipNow(), track = rollTrack(), canvas = el('nvRegion');
+    if (!c || down.button !== 0) return;
+    down.preventDefault();
+    const box = canvas.getBoundingClientRect(), k = time.length / beatSamples() / box.width; // beats a pixel
+    const at = (e) => sampleToBeats(time.start) + (e.clientX - box.left) * k;
+    const press = at(down), a = c.start, b = c.start + c.length, near = 8 * k;
+    const edge = Math.abs(press - a) <= near && Math.abs(press - a) <= Math.abs(press - b) ? 'start' : Math.abs(press - b) <= near ? 'end' : press > a && press < b ? 'slip' : '';
+    if (!edge) return;
+    const step = el('snapBeats').checked ? gridStep(1 / k) : 0, snapped = (v, e) => (step && !e.altKey ? Math.round(v / step) * step : v);
+    let to = null;
+    canvas.setPointerCapture(down.pointerId);
+    canvas.onpointermove = (e) => {
+      const by = at(e) - press;
+      if (edge === 'slip') to = snapped(by, e);
+      else to = snapped((edge === 'start' ? a : b) + by, e);
+      shaping = edge === 'slip' ? null : edge === 'start' ? { start: Math.max(0, Math.min(b - 0.25, to)), length: b - Math.max(0, Math.min(b - 0.25, to)) } : { start: a, length: Math.max(0.25, to - a) };
+      drawRoll();
+    };
+    canvas.onpointerup = canvas.onpointercancel = () => {
+      canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
+      shaping = null;
+      if (to !== null) MidiClips.reshape(track, c, edge, to);
+      drawRoll();
+    };
   }
 
   // ------------------------------------------------------------------- commands
@@ -589,6 +645,7 @@ const NotesView = (() => {
     if (away && e.detail < 2) show('devices');
   }, true);
 
+  el('nvRegion').onpointerdown = regionDown;
   el('nvFold').onclick = () => { fold = !fold; el('nvFold').className = fold ? 'on' : ''; showRoll(); requestAnimationFrame(centre); };
   el('nvScale').onclick = () => { scale = !scale; el('nvScale').className = scale ? 'on' : ''; drawRoll(); };
   el('nvScaleKey').append(...Harmony.NAMES.map((n, i) => new Option(n, i)));

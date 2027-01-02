@@ -101,25 +101,51 @@ function beatText(sample, step) {
   return `${bar}.${inBar}.${Math.round((b - whole) * 4 + 1e-9) + 1}`;
 }
 
-// The nearest marker on the ruler, when snapping is on.
+// The grid's step in beats at this zoom, for the lines that are drawn and for what snaps to them:
+// bars, beats, then down to 1/64 notes; 0 where zoomed so far in that nothing snaps.
+const GRID_STEPS = [1 / 16, 1 / 8, 1 / 4, 1 / 2, 1, 4, 16, 64, 256];
+const gridStep = (pxPerBeat) => (pxPerBeat / 16 > 48 ? 0 : GRID_STEPS.find((s) => s * pxPerBeat >= 12) || 256);
+
+// Alternate beats (or bars, or quarters of a beat, as the zoom has it) shaded, with the grid's lines,
+// over a picture that shows beats `left` to `right`. Nothing before beat `first`.
+function beatShade(g, w, h, left, right, { top = 0, lines = true, first = -Infinity } = {}) {
+  const px = w / (right - left);
+  if (!(px > 0 && px < 1e7)) return;
+  const band = [0.25, 1, 4, 16, 64, 256].find((b) => b * px >= 40) || 1024;
+  const X = (beat) => (beat - left) * px, from = Math.max(left, first);
+  g.fillStyle = 'rgba(128, 140, 170, .075)';
+  for (let k = Math.floor(from / band); k * band < right; k++) {
+    if (!(k & 1)) continue;
+    const a = X(Math.max(k * band, first));
+    g.fillRect(a, top, X((k + 1) * band) - a, h - top);
+  }
+  if (!lines) return;
+  const step = gridStep(px) || 1 / 16;
+  for (let k = Math.ceil(from / step - 1e-9); k * step < right; k++) {
+    const beat = k * step, bar = Math.abs(beat / 4 - Math.round(beat / 4)) < 1e-9, whole = Math.abs(beat - Math.round(beat)) < 1e-9;
+    g.fillStyle = bar ? 'rgba(120, 160, 255, .3)' : whole ? 'rgba(120, 160, 255, .15)' : 'rgba(120, 160, 255, .08)';
+    g.fillRect(Math.round(X(beat)), top, 1, h - top);
+  }
+}
+
+// The nearest grid line, when snapping is on.
 function snap(sample, width = $('ruler').clientWidth) {
-  if (!$('snapBeats').checked || !width) return sample;
-  const step = rulerStep(width) * beatSamples(), first = grid().offset * state.sr;
+  return width ? snapBy(sample, state.view.length / width) : sample;
+}
+// The same for a picture of its own, showing `perPx` samples of the song to a pixel.
+function snapBy(sample, perPx) {
+  if (!$('snapBeats').checked) return sample;
+  const step = gridStep(beatSamples() / perPx) * beatSamples(), first = grid().offset * state.sr;
+  if (!step) return Math.round(sample);
   return Math.max(0, Math.round(first + Math.round((sample - first) / step) * step));
 }
-const snapAt = (canvas, event) => snap(sampleAt(canvas, event), canvas.clientWidth);
+// (Alt held: exactly where the pointer is.)
+const snapAt = (canvas, event) => (event.altKey ? Math.round(sampleAt(canvas, event)) : snap(sampleAt(canvas, event), canvas.clientWidth));
 
-// Faint lines on the beats (stronger on the first beat of a bar), in every view.
+// The shaded beats and grid lines, in every view of the song.
 function beatLines(g, w, h) {
-  const beat = beatSamples(), first = grid().offset * state.sr;
-  let step = 1;
-  while ((step * beat * w) / state.view.length < 10 && step < 128) step *= 2;
-  const from = Math.ceil((Math.max(0, state.view.start) - first) / (beat * step)), to = Math.floor((state.view.start + state.view.length - first) / (beat * step));
-  for (let i = from; i <= to; i++) {
-    const bar = (i * step) % 4 === 0;
-    g.fillStyle = bar ? 'rgba(120, 160, 255, .28)' : 'rgba(120, 160, 255, .12)';
-    g.fillRect(Math.round(xOf(first + i * beat * step, w)), 0, 1, h);
-  }
+  const left = sampleToBeats(state.view.start);
+  beatShade(g, w, h, left, left + state.view.length / beatSamples(), { first: sampleToBeats(0) });
 }
 
 function settings() {

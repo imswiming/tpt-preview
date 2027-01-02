@@ -299,6 +299,32 @@ const MidiClips = (() => {
     remember();
   }
 
+  // From the piano roll's clip bar: an end taken to a beat, or ('slip') the notes slid by `to`
+  // beats under the clip, those that leave it put by.
+  function reshape(track, c, edge, to) {
+    if (edge === 'end') {
+      const finish = Math.max(c.start + 0.25, to);
+      if (Math.abs(finish - end(c)) < EPS) return;
+      clear(track, end(c), finish, c);
+      setEnd(track, c, finish);
+    } else if (edge === 'start') {
+      const start = Math.max(0, Math.min(end(c) - 0.25, to));
+      if (Math.abs(start - c.start) < EPS) return;
+      clear(track, start, c.start, c);
+      setStart(track, c, start);
+    } else {
+      if (Math.abs(to) < EPS) return;
+      if (c.loop) unloop(track, c);
+      const all = [...(c.hidden || []).map((n) => ({ ...n, start: n.start + c.start })), ...track.notes.filter((n) => inside(c, n))];
+      track.notes = track.notes.filter((n) => !inside(c, n));
+      const moved = all.map((n) => ({ ...n, start: n.start + to }));
+      track.notes.push(...moved.filter((n) => inside(c, n)));
+      const out = moved.filter((n) => !inside(c, n)).map((n) => ({ ...n, start: n.start - c.start }));
+      if (out.length) c.hidden = out; else delete c.hidden;
+    }
+    done(track);
+  }
+
   function edit(track, c) {
     picked = { track, id: c.id };
     select(track);
@@ -372,7 +398,7 @@ const MidiClips = (() => {
   // ------------------------------------------------------------------- pointer
 
   const beatAt = (canvas, e) => sampleToBeats(sampleAt(canvas, e));
-  const gridBeats = () => ($('snapBeats').checked && $('ruler').clientWidth ? rulerStep($('ruler').clientWidth) : 0); // the ruler's marks
+  const gridBeats = () => ($('snapBeats').checked && $('ruler').clientWidth ? gridStep(($('ruler').clientWidth / state.view.length) * beatSamples()) : 0); // the grid's lines
   function snapBeat(b, e) {
     const step = gridBeats();
     return e && e.altKey ? b : step ? Math.round(b / step) * step : b;
@@ -441,7 +467,7 @@ const MidiClips = (() => {
       if (picked) { picked = null; draw(); }
       return false;
     }
-    const c = found.clip, copying = (ev) => ev.ctrlKey || ev.metaKey || ev.altKey || e.ctrlKey || e.metaKey || e.altKey;
+    const c = found.clip, copying = (ev) => ev.ctrlKey || ev.metaKey || e.ctrlKey || e.metaKey || e.altKey;
     let fresh = false;
     picked = { track, id: c.id };
     clipUi.range = null;
@@ -464,7 +490,7 @@ const MidiClips = (() => {
         const start = Math.max(0, Math.min(end(c) - (gridBeats() || 0.25), snapBeat(c.start + by, ev)));
         ghost = { ...c, track, start, length: end(c) - start, loop: 0 };
       } else {
-        const start = Math.max(0, snapBeat(c.start + by, copying(ev) ? null : ev));
+        const start = Math.max(0, snapBeat(c.start + by, ev.altKey && !e.altKey ? ev : null));
         fresh = belowTracks(ev);
         ghost = { ...c, track: fresh ? null : laneUnder(ev) || ghost?.track || track, start };
         newLane(fresh && [[beatsToSample(start), beatsToSample(start + c.length)]]);
@@ -529,7 +555,7 @@ const MidiClips = (() => {
     if (used) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
 
-  return { ensure, paint, outline, down, edgeAt, open, find, create, span, remove, copy, paste, duplicate, split, loop, move, cut, setStart, setEnd, clear, end, inside,
+  return { reshape, ensure, paint, outline, down, edgeAt, open, find, create, span, remove, copy, paste, duplicate, split, loop, move, cut, setStart, setEnd, clear, end, inside,
     pick: (track, id) => { picked = id ? { track, id } : null; }, picked: () => picked };
 })();
 

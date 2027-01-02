@@ -254,6 +254,7 @@ const SamplerXUI = (() => {
         g.fillRect(X(now.at), top, X(now.end) - X(now.at), h - top);
       }
       const step = gridStep(s, w), beat = (60 / grid().bpm) * s.sr / s.data.length;
+      beatShade(g, w, h, v.from / beat, (v.from + v.span) / beat, { top, lines: false });
       for (let k = Math.ceil(v.from / step); k * step <= v.from + v.span; k++) {
         const beats = (k * step) / beat;
         g.fillStyle = Math.abs(beats / 4 - Math.round(beats / 4)) < 1e-6 ? '#59626f' : Math.abs(beats - Math.round(beats)) < 1e-6 ? '#3a414c' : '#262b33';

@@ -171,7 +171,7 @@ function autoPanel(track) {
 function editCurve(canvas, entry) {
   const place = (event) => {
     const box = canvas.getBoundingClientRect();
-    return { box, at: Math.max(0, Math.min(length(), sampleAt(canvas, event))), v: Math.min(1, Math.max(0, 1 - (event.clientY - box.top - PAD) / (box.height - 2 * PAD))) };
+    return { box, at: Math.max(0, Math.min(length(), snapAt(canvas, event))), v: Math.min(1, Math.max(0, 1 - (event.clientY - box.top - PAD) / (box.height - 2 * PAD))) };
   };
   const hitAt = (event) => {
     const { box } = place(event);

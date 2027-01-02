@@ -213,9 +213,9 @@ const OnOff = (() => {
   const canvases = new Map(); // canvas -> the switch it draws
   let picked = null; // { canvas, from }: the block the keys work on
 
-  const step = (canvas) => Math.max(1, rulerStep(canvas.clientWidth) * beatSamples());
+  const step = (canvas) => Math.max(1, gridStep((canvas.clientWidth / state.view.length) * beatSamples()) * beatSamples());
   const gridded = (canvas, at, event, how = Math.round) => {
-    if (!$('snapBeats').checked || (event && event.shiftKey)) return Math.max(0, Math.round(at));
+    if (!$('snapBeats').checked || (event && (event.shiftKey || event.altKey))) return Math.max(0, Math.round(at));
     const s = step(canvas), first = grid().offset * state.sr;
     return Math.max(0, Math.round(first + how((at - first) / s + (how === Math.floor ? 1e-6 : how === Math.ceil ? -1e-6 : 0)) * s));
   };

@@ -1568,7 +1568,9 @@ const rowName = (track, p) => {
   return padded(track.sample) ? `${i + 1} ${(track.sample.pads[i]?.name || '').slice(0, 9)}` : `Slice ${i + 1}`;
 };
 const noteName2 = (p) => `${['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'][p % 12]}${Math.floor(p / 12) - 1}`;
-const rollStep = () => ($('rollGrid').value === '0' ? 0 : Number($('rollGrid').value)); // in beats
+// In beats; on "auto" it follows the zoom.
+const rollStep = () => ($('rollGrid').value !== 'auto' ? Number($('rollGrid').value)
+  : gridStep((($('rollCanvas').clientWidth || 600) / rollView().length) * beatSamples()));
 
 // The glide and velocity boxes show the first selected note's; typing sets it on all the selected.
 function updateRollTools(track) {
@@ -1632,15 +1634,9 @@ function drawRoll() {
     g.fillStyle = black || (drums && i % 2) ? '#191c21' : '#20242b';
     g.fillRect(0, i * rh, w, rh - 1);
   });
-  // Grid lines: the step being drawn on, beats, and bars.
-  const step = Math.max(rollStep() || 0.25, 0.0625);
-  if ((step * beatSamples() * w) / rollView().length > 5) {
-    for (let b = Math.ceil(sampleToBeats(rollView().start) / step) * step; beatsToSample(b) < rollView().start + rollView().length; b += step) {
-      const bar = Math.abs(b / BAR - Math.round(b / BAR)) < 1e-6, beat = Math.abs(b - Math.round(b)) < 1e-6;
-      g.fillStyle = bar ? '#59626f' : beat ? '#3a414c' : '#2b3038';
-      g.fillRect(Math.round(rollX(beatsToSample(b), w)), 0, 1, h);
-    }
-  }
+  // Shaded beats and the grid's lines.
+  const left = sampleToBeats(rollView().start);
+  beatShade(g, w, h, left, left + rollView().length / beatSamples(), { first: sampleToBeats(0) });
   g.font = `${10 * ratio}px system-ui`;
   for (const note of track.notes) {
     const row = pitches.indexOf(note.pitch);

@@ -15,7 +15,7 @@ const WaveView = (() => {
   const SHAPES = ['sine', 'triangle', 'saw', 'square', 'noise'];
   const NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
-  let box = null, canvas, over, mini;
+  let box = null, canvas, over, mini, strip;
   let on = null; // { track, clip, at, from, len }
   let tool = 'pencil', chosen = 0, sel = null, size = 12, strength = 1, note = 57, fill = 'sine';
   let view = [0, 1]; // samples of the recording across the editor
@@ -32,7 +32,10 @@ const WaveView = (() => {
     return c || null;
   }
   const waveOf = (c) => c.wave || { src: c.src, layers: [] };
-  const limits = () => (sel ? [sel[0], sel[1]] : [on.from, on.from + on.len]);
+  // The whole recording: the clip is a window onto it, and it can be drawn on outside that.
+  const total = () => on.clip.src[0].length;
+  const limits = () => (sel ? [sel[0], sel[1]] : [0, total()]); // for drawing
+  const chosenStretch = () => (sel ? [sel[0], sel[1]] : [on.from, on.from + on.len]); // for the buttons
   const current = (wave) => wave.layers[clamp(chosen, 0, wave.layers.length - 1)];
 
   // Where on the track two takes of a clip can differ: no further than their layers' stretches
@@ -44,7 +47,9 @@ const WaveView = (() => {
       hi = Math.max(hi, s.at + s.data.length);
     }
     const pad = Math.ceil(state.sr * 0.02);
-    return hi < lo ? null : [now.at + Math.max(lo - pad, now.from) - now.from, now.at + Math.min(hi + pad, now.from + now.len) - now.from];
+    if (hi < lo) return null;
+    const a = Math.max(lo - pad, now.from), b = Math.max(a + 1, Math.min(hi + pad, now.from + now.len));
+    return [now.at + a - now.from, now.at + b - now.from];
   }
 
   // The clip takes on `wave` (with `src` what it makes, if already worked out).
@@ -57,8 +62,9 @@ const WaveView = (() => {
     remember();
     track.clips = clipsOf(track).map((c) => (c === clip ? next : c));
     on.clip = next;
-    commitWave(track, touched(clip, next));
-    status('Waveform edited.');
+    const changed = touched(clip, next);
+    commitWave(track, changed);
+    status(changed && changed[1] - changed[0] <= 1 ? 'Drawn outside the clip: heard once the clip is lengthened over it.' : 'Waveform edited.');
     render();
   }
   // With a layer to draw on.
@@ -155,7 +161,7 @@ const WaveView = (() => {
   // A button's work on the selection (or the whole clip).
   function operate(name) {
     if (!find()) return;
-    const d = begin(), [a, b] = limits(), sr = state.sr, half = Math.max(2, Math.round(sr / 8000));
+    const d = begin(), [a, b] = chosenStretch(), sr = state.sr, half = Math.max(2, Math.round(sr / 8000));
     if (name === 'erase') edit(d, d.wave, (layer) => P.rub(layer, sr, a, b));
     else if (name === 'fill') {
       const step = hz() / sr, data = values(a, b, (i) => 0.5 * strength * E.shape(fill, (i - a) * step, step, i));
@@ -201,7 +207,7 @@ const WaveView = (() => {
       const fixed = sel && Math.abs(first.s - sel[0]) < near ? sel[1] : sel && Math.abs(first.s - sel[1]) < near ? sel[0] : first.s;
       sel = fixed === first.s ? null : sel;
       return drag((e) => {
-        const s = point(e).s, a = Math.round(clamp(Math.min(s, fixed), on.from, on.from + on.len)), b = Math.round(clamp(Math.max(s, fixed), on.from, on.from + on.len));
+        const s = point(e).s, a = Math.round(clamp(Math.min(s, fixed), 0, total())), b = Math.round(clamp(Math.max(s, fixed), 0, total()));
         sel = b - a > 1 ? [a, b] : null;
         render();
       }, () => { panel(); render(); });
@@ -252,16 +258,16 @@ const WaveView = (() => {
 
   function look(from, length) {
     if (!on) return;
-    const least = Math.min(24, on.len);
-    length = clamp(length, least, on.len);
-    from = clamp(from, on.from, on.from + on.len - length);
+    length = clamp(length, Math.min(24, total()), total());
+    from = clamp(from, 0, total() - length);
     view = [from, from + length];
     render();
   }
   function zoom(factor, at = 0.5) {
-    const length = view[1] - view[0], next = clamp(length * factor, Math.min(24, on.len), on.len);
+    const length = view[1] - view[0], next = clamp(length * factor, Math.min(24, total()), total());
     look(view[0] + at * (length - next), next);
   }
+  const fitClip = () => look(on.from - on.len * 0.04, on.len * 1.08);
   // The wheel zooms about the pointer; sideways (or with Shift) it moves along.
   function wheel(event) {
     event.preventDefault(); // (so neither the dock nor the page scrolls)
@@ -274,7 +280,56 @@ const WaveView = (() => {
     else zoom(Math.exp(clamp(dy, -240, 240) * (event.ctrlKey && Math.abs(dy) < 40 ? 0.01 : 0.002)), clamp((event.clientX - r.left) / r.width, 0, 1));
   }
 
-  // The whole clip in miniature under the picture, with a box round the part in view.
+  // Where a sample of the recording falls in the song, and back.
+  const inSong = (s) => on.at + on.track.offset + s - on.from;
+  let win = null; // the clip's window as it is being dragged
+  const shownClip = () => win || find();
+
+  // The bar over the picture: the part of the recording the clip plays. Its ends lengthen and
+  // shorten the clip, its middle slides the recording under it.
+  function regionDown(down) {
+    const clip = find();
+    if (!clip || down.button !== 0) return;
+    down.preventDefault();
+    const r = strip.getBoundingClientRect(), k = (view[1] - view[0]) / r.width, at = (e) => view[0] + (e.clientX - r.left) * k;
+    const press = at(down), near = 8 * k, a = clip.from, b = clip.from + clip.len;
+    const edge = Math.abs(press - a) <= near && Math.abs(press - a) <= Math.abs(press - b) ? 'start' : Math.abs(press - b) <= near ? 'end' : press > a && press < b ? 'slip' : '';
+    if (!edge) return;
+    const track = on.track, shift = inSong(0); // (held still while the ends move)
+    drag((e) => {
+      let to;
+      if (edge === 'slip') {
+        const by = at(e) - press;
+        to = a + (e.altKey ? by : snapBy(shift + a + by, k) - (shift + a));
+      } else {
+        to = (edge === 'start' ? a : b) + at(e) - press;
+        if (!e.altKey) to = snapBy(shift + to, k) - shift;
+      }
+      win = windowed(track, clip, edge, to);
+      render();
+    }, () => {
+      const next = win;
+      win = null;
+      if (next) { on.clip = rewindow(track, clip, next); find(); panel(); }
+      render();
+    });
+  }
+  function region() {
+    const clip = shownClip();
+    if (!clip) return;
+    const { g, w, h, ratio } = fit(strip);
+    if (!w) return;
+    const X = (s) => ((s - view[0]) / (view[1] - view[0])) * w;
+    g.clearRect(0, 0, w, h);
+    const a = X(clip.from), b = X(clip.from + clip.len);
+    g.fillStyle = 'rgba(255, 157, 46, .45)';
+    g.fillRect(a, 0, Math.max(ratio, b - a), h);
+    g.fillStyle = '#ff9d2e';
+    g.fillRect(a, 0, 5 * ratio, h);
+    g.fillRect(b - 5 * ratio, 0, 5 * ratio, h);
+  }
+
+  // The whole recording in miniature under the picture, with a box round the part in view.
   function overview() {
     const clip = find();
     if (!clip) return;
@@ -282,16 +337,20 @@ const WaveView = (() => {
     if (!w) return;
     const data = (draft ? draft.src : pending ? pending.d.src : clip.src)[0];
     g.fillStyle = '#4cc2ff';
-    const step = on.len / w, p = step > BLOCK * 2 ? peaks(data) : null;
+    const step = total() / w, p = step > BLOCK * 2 ? peaks(data) : null;
     for (let x = 0; x < w; x++) {
-      const a = Math.max(0, Math.floor(on.from + x * step)), b = Math.min(data.length, Math.floor(on.from + (x + 1) * step) + 1);
+      const a = Math.max(0, Math.floor(x * step)), b = Math.min(data.length, Math.floor((x + 1) * step) + 1);
       let v = 0;
       if (p) for (let k = Math.floor(a / BLOCK), end = Math.ceil(b / BLOCK); k < end; k++) v = Math.max(v, p.hi[k], -p.lo[k]);
       else for (let i = a; i < b; i++) v = Math.max(v, Math.abs(data[i]));
       const tall = Math.max(ratio, Math.min(1, v) * (h - 4 * ratio));
       g.fillRect(x, (h - tall) / 2, 1, tall);
     }
-    const left = ((view[0] - on.from) / on.len) * w, wide = ((view[1] - view[0]) / on.len) * w;
+    const part = shownClip();
+    g.fillStyle = 'rgba(128, 128, 128, .45)';
+    g.fillRect(0, 0, (part.from / total()) * w, h);
+    g.fillRect(((part.from + part.len) / total()) * w, 0, w, h);
+    const left = (view[0] / total()) * w, wide = ((view[1] - view[0]) / total()) * w;
     g.strokeStyle = '#ffffff';
     g.lineWidth = 2 * ratio;
     g.strokeRect(Math.min(w - 5 * ratio, left + ratio), ratio, Math.max(4 * ratio, wide - 2 * ratio), h - 2 * ratio);
@@ -301,15 +360,15 @@ const WaveView = (() => {
     if (down.button !== 0 && down.button !== 1) return;
     down.preventDefault();
     if (!on) return;
-    const at = (e) => { const r = mini.getBoundingClientRect(); return on.from + ((e.clientX - r.left) / r.width) * on.len; };
-    const press = at(down), near = (6 / mini.getBoundingClientRect().width) * on.len, [a, b] = view;
+    const at = (e) => { const r = mini.getBoundingClientRect(); return ((e.clientX - r.left) / r.width) * total(); };
+    const press = at(down), near = (6 / mini.getBoundingClientRect().width) * total(), [a, b] = view;
     const edge = Math.min(Math.abs(press - a), Math.abs(press - b)) > near ? '' : Math.abs(press - a) < Math.abs(press - b) ? 'from' : 'to';
     const held = press >= a && press <= b ? press - a : (b - a) / 2;
-    const least = Math.min(24, on.len);
+    const least = Math.min(24, total());
     const go = (e) => {
       const to = at(e);
-      if (edge === 'from') { const from = clamp(to, on.from, b - least); look(from, b - from); }
-      else if (edge === 'to') look(a, Math.min(to, on.from + on.len) - a);
+      if (edge === 'from') { const from = clamp(to, 0, b - least); look(from, b - from); }
+      else if (edge === 'to') look(a, Math.min(to, total()) - a);
       else look(to - held, view[1] - view[0]);
     };
     drag(go, () => {});
@@ -377,6 +436,8 @@ const WaveView = (() => {
     const X = (s) => ((s - view[0]) / (view[1] - view[0])) * w;
     g.fillStyle = '#14161a';
     g.fillRect(0, 0, w, h);
+    // The song's beats, as they fall on the recording.
+    beatShade(g, w, h, sampleToBeats(inSong(view[0])), sampleToBeats(inSong(view[1])));
     if (sel) { g.fillStyle = 'rgba(255,190,70,.2)'; g.fillRect(X(sel[0]), 0, X(sel[1]) - X(sel[0]), h); }
     g.fillStyle = '#30353e';
     g.fillRect(0, h / 2, w, ratio);
@@ -396,6 +457,15 @@ const WaveView = (() => {
       for (const [s, gain] of [...draft.gains].sort((a, b) => a[0] - b[0])) g.lineTo(X(s), h / 2 - (gain - 1) * (h / 2) * 0.94);
       g.stroke();
     }
+    // Outside the clip's window, dimmed.
+    const part = shownClip();
+    g.fillStyle = 'rgba(128, 128, 128, .22)';
+    g.fillRect(0, 0, Math.max(0, X(part.from)), h);
+    g.fillRect(X(part.from + part.len), 0, Math.max(0, w - X(part.from + part.len)), h);
+    g.fillStyle = '#ff9d2e';
+    g.fillRect(X(part.from), 0, ratio, h);
+    g.fillRect(X(part.from + part.len) - ratio, 0, ratio, h);
+    region();
     const length = (view[1] - view[0]) / state.sr;
     el('wvInfo').textContent = view[1] - view[0] < 2000 ? `${Math.round(view[1] - view[0])} samples in view` : length < 1 ? `${(length * 1000).toFixed(0)} ms in view` : `${length.toFixed(2)} s in view`;
     overview();
@@ -446,7 +516,7 @@ const WaveView = (() => {
       button('Flatten', 'Make the layers into one', () => { chosen = 0; give(E.flattened(wave, state.sr)); }),
       button('Restore original', 'Take all the layers off: the recording as it was', () => { chosen = 0; give({ src: wave.src, layers: [] }); }));
     for (const b of document.querySelectorAll('#wvTools [data-tool]')) b.className = b.dataset.tool === tool ? 'on' : '';
-    el('wvSel').textContent = sel ? `On the selection (${((sel[1] - sel[0]) / state.sr).toFixed(3)} s)` : 'On the whole clip';
+    el('wvSel').textContent = sel ? `On the selection (${((sel[1] - sel[0]) / state.sr).toFixed(3)} s)` : 'Buttons work on the clip';
     el('wvName').textContent = `${clip.name || on.track.name} · ${on.track.name}`;
   }
 
@@ -466,7 +536,8 @@ const WaveView = (() => {
     for (let m = 24; m <= 108; m++) notes.push(new Option(`${NOTES[m % 12]}${Math.floor(m / 12) - 1}`, m));
     canvas = make('canvas', {});
     over = make('canvas', { className: 'wvHead' });
-    mini = make('canvas', { className: 'wvMini', title: 'The whole clip. Press or drag to move along it; drag an edge of the box to zoom. Mouse wheel zooms, Shift+wheel scrolls.' });
+    strip = make('canvas', { className: 'wvRegion', title: 'The part the clip plays: drag an end to lengthen or shorten it, the middle to slide the sound under it (Alt: off the grid). What is drawn outside it is heard once the clip reaches it.' });
+    mini = make('canvas', { className: 'wvMini', title: 'The whole recording. Press or drag to move along it; drag an edge of the box to zoom. Mouse wheel zooms, Shift+wheel scrolls.' });
     const op = (text, name, title) => button(text, title, () => operate(name));
     box = make('div', { id: 'waveView', hidden: true },
       make('div', { id: 'wvLayers' }),
@@ -483,14 +554,16 @@ const WaveView = (() => {
           op('Reverse', 'reverse'), op('Fade in', 'fadeIn'), op('Fade out', 'fadeOut'), op('Louder', 'louder', '+3 dB'), op('Quieter', 'quieter', '−3 dB'),
           op('Smooth all', 'smooth'), op('Sharpen all', 'sharpen'), op('Revert', 'erase', 'Take this layer’s drawing off the stretch'),
           select('wvFill', 'Wave to fill with', SHAPES.map((s) => new Option(s, s)), fill, (v) => { fill = v; }), op('Fill', 'fill', 'Fill the stretch with this wave'),
-          button('−', 'Zoom out (mouse wheel)', () => zoom(2)), button('+', 'Zoom in (mouse wheel)', () => zoom(0.5)), button('Fit', 'The whole clip', () => look(on.from, on.len)),
+          button('−', 'Zoom out (mouse wheel)', () => zoom(2)), button('+', 'Zoom in (mouse wheel)', () => zoom(0.5)), button('Fit', 'The clip', fitClip), button('All', 'The whole recording', () => look(0, total())),
           make('span', { id: 'wvInfo' }), make('b', { id: 'wvName' }), button('Close', 'Back to the devices (Esc)', close)),
-        make('div', { className: 'wvStage' }, canvas, over), mini));
+        strip, make('div', { className: 'wvStage' }, canvas, over), mini));
     el('dock').before(box);
     canvas.addEventListener('pointerdown', down);
     canvas.addEventListener('pointermove', (e) => { if (pending) pending.move(e); });
     canvas.addEventListener('wheel', wheel, { passive: false });
     canvas.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
+    strip.addEventListener('pointerdown', regionDown);
+    strip.addEventListener('wheel', wheel, { passive: false });
     mini.addEventListener('pointerdown', miniDown);
     mini.addEventListener('wheel', wheel, { passive: false });
     mini.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
@@ -506,7 +579,9 @@ const WaveView = (() => {
     if (!box) build();
     const same = on && on.clip === clip;
     on = { track, clip, at: clip.at, from: clip.from, len: clip.len };
-    if (!same) { view = [clip.from, clip.from + clip.len]; chosen = 0; }
+    if (!same) chosen = 0;
+    const fresh = !same;
+    win = null;
     sel = null;
     if (range) {
       const a = clamp(Math.round(range.from) - track.offset - clip.at, 0, clip.len), b = clamp(Math.round(range.to) - track.offset - clip.at, 0, clip.len);
@@ -522,6 +597,7 @@ const WaveView = (() => {
     inside = true;
     seen = '';
     NotesView.selected(); // hides the devices and the notes
+    if (fresh && !sel) { const n = clip.src[0].length, len = Math.min(n, clip.len * 1.08), from = clamp(clip.from - clip.len * 0.04, 0, n - len); view = [from, from + len]; }
     panel();
     render();
     window.ClipView?.opened(track, clip, range); // the warp view, its other tab (warpview.js)
@@ -545,8 +621,8 @@ const WaveView = (() => {
     if (!clip) return close();
     const key = `${css('--bg', '')}|${clip.at}|${clip.from}|${clip.len}`;
     if (clip !== seen.clip || clip.src !== seen.src || key !== seen.key) {
-      if (view[0] < clip.from || view[1] > clip.from + clip.len) view = [clip.from, clip.from + clip.len];
-      if (sel && (sel[0] < clip.from || sel[1] > clip.from + clip.len)) sel = null;
+      if (view[1] > clip.src[0].length || view[0] < 0) view = [0, clip.src[0].length];
+      if (sel && sel[1] > clip.src[0].length) sel = null;
       seen = { clip, src: clip.src, key };
       panel();
       render();

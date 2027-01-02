@@ -17,7 +17,7 @@ const ClipView = (() => {
     complex: 'For whole mixes: an FFT (phase vocoder) stretch. Slower to make.',
     pro: 'Complex, with the formants held while the pitch moves. Slowest.',
   };
-  const RULER = 16, BRACE = 12, MARKS = 16, TOP = RULER + BRACE + MARKS;
+  const RULER = 16, BRACE = 12, MARKS = 16, TOP = RULER + BRACE + MARKS, SLIP = 11;
 
   // ------------------------------------------------------------------- making the sound
 
@@ -274,9 +274,11 @@ const ClipView = (() => {
     const wx = pending ? pending.wx : wxOf(clean), bpm = grid().bpm, plan = planOf(wx, bpm), src = viewOf(wx.src, wx.set.reverse);
     const at = (s) => Warp.toOut(plan.anchors, s);
     const span = pending ? pending.span : windowOf(clean);
-    const from = at(span[0]), len = at(span[1]) - from, spb = (state.sr * 60) / bpm;
+    // (While an end of the window is being dragged, the window shown is the one being made.)
+    const win = drag && drag.win;
+    const from = win ? win.from + plan.t0 : at(span[0]), len = win ? win.len : at(span[1]) - at(span[0]), spb = (state.sr * 60) / bpm;
     // The song time of t is song + t: the window's start sits where the clip does.
-    const song = clip.at + on.track.offset - (pending && pending.hold ? pending.abs : from), beat0 = grid().offset * state.sr;
+    const song = (win ? win.at : clip.at) + on.track.offset - (pending && pending.hold ? pending.abs : from), beat0 = grid().offset * state.sr;
     return { clip, wx, src, plan, at, source: (t) => Warp.toSource(plan.anchors, t), t0: plan.t0, total: plan.total, from, len, spb, song, beat0 };
   }
 
@@ -312,6 +314,9 @@ const ClipView = (() => {
     g.fillStyle = 'rgba(128,128,128,.14)';
     g.fillRect(0, TOP, Math.max(0, X(d.from, w)), h - TOP);
     g.fillRect(X(d.from + d.len, w), TOP, w, h - TOP);
+    // Alternate beats shaded.
+    const inBeats = (t) => (d.song + t - d.beat0) / d.spb;
+    beatShade(g, w, h, inBeats(view[0]), inBeats(view[1]), { top: TOP, lines: false });
     // The bar ruler, on the song's grid.
     const step = division(d, w), d0 = step * d.spb, first = Math.ceil((d.song + view[0] - d.beat0) / d0);
     g.font = '10px system-ui';
@@ -386,6 +391,14 @@ const ClipView = (() => {
         }
       });
     }
+    // The window's ends, and the bar along the foot that slides the sound under it.
+    const wa = X(d.from, w), wb = X(d.from + d.len, w);
+    g.fillStyle = accent;
+    g.fillRect(wa, TOP, 2, h - TOP);
+    g.fillRect(wb - 2, TOP, 2, h - TOP);
+    g.globalAlpha = 0.45;
+    g.fillRect(wa, h - SLIP, wb - wa, SLIP);
+    g.globalAlpha = 1;
     // Where the song is.
     const now = X(position() - d.song, w);
     if (now >= 0 && now <= w) { g.fillStyle = text; g.fillRect(now, 0, 1, h); }
@@ -415,6 +428,14 @@ const ClipView = (() => {
     d.wx.markers.forEach((m, i) => { const away = Math.abs(X(d.at(m.s), q.w) - q.x); if (away < near) { near = away; best = i; } });
     return best;
   }
+  // The window's start or end under the pointer, or ('slip') the bar along its foot.
+  function windowAt(d, q) {
+    if (q.y < TOP || (d.clip.raw && !d.clip.wx) || d.clip.wave && d.clip.wx) return '';
+    const a = X(d.from, q.w), b = X(d.from + d.len, q.w);
+    if (Math.abs(q.x - a) < 7 && Math.abs(q.x - a) <= Math.abs(q.x - b)) return 'start';
+    if (Math.abs(q.x - b) < 7) return 'end';
+    return q.y > q.h - SLIP && q.x > a && q.x < b ? 'slip' : '';
+  }
   // A song position on the grid (unless Shift).
   function snapped(d, t, w, free) {
     if (free) return t;
@@ -439,9 +460,10 @@ const ClipView = (() => {
       else if (loop && q.x > a && q.x < b) drag = { loop: loop.slice(), move: loop.slice(), x: q.x };
       else drag = { loop: [t(q.x), t(q.x)], anchor: t(q.x) };
     } else {
-      const i = markerAt(d, q);
-      if (i < 0) return;
-      drag = { marker: i, d, x: q.x, moved: false };
+      const i = markerAt(d, q), edge = windowAt(d, q);
+      if (i >= 0) drag = { marker: i, d, x: q.x, moved: false };
+      else if (edge) drag = { edge, d, x: q.x, clip: d.clip, track: on.track, win: null };
+      else return;
     }
     canvas.setPointerCapture(e.pointerId);
     render();
@@ -450,8 +472,18 @@ const ClipView = (() => {
     const d = shape();
     if (!d) return;
     const q = spot(e);
-    if (!drag) { canvas.style.cursor = markerAt(d, q) >= 0 || (q.y >= RULER && q.y < RULER + BRACE) ? 'ew-resize' : 'default'; return; }
-    if (drag.pan) {
+    if (!drag) { const edge = windowAt(d, q); canvas.style.cursor = markerAt(d, q) >= 0 || (q.y >= RULER && q.y < RULER + BRACE) || edge === 'start' || edge === 'end' ? 'ew-resize' : edge ? 'grab' : 'default'; return; }
+    if (drag.edge) {
+      // In the picture's own time: the clip's sound is `t - t0` into its recording.
+      const was = drag.d, k = (view[1] - view[0]) / q.w, by = (q.x - drag.x) * k, clip = drag.clip;
+      let to = drag.edge === 'end' ? clip.from + clip.len + by : clip.from + by;
+      if (!e.altKey && !e.shiftKey) {
+        const song = was.song + was.t0 + (drag.edge === 'slip' ? clip.from : to);
+        to += snapBy(song, k) - song;
+      }
+      drag.win = windowed(drag.track, clip, drag.edge, to);
+      render();
+    } else if (drag.pan) {
       const length = drag.pan[1] - drag.pan[0];
       look(drag.pan[0] - ((q.x - drag.x) / q.w) * length, length);
     } else if (drag.loop) {
@@ -482,6 +514,7 @@ const ClipView = (() => {
       const [a, b] = drag.loop;
       if (b - a > 100) setLoop([a, b]);
     }
+    if (drag && drag.win) on.clip = rewindow(drag.track, drag.clip, drag.win);
     drag = null;
     render();
   }
