@@ -3202,6 +3202,8 @@
   // { start, held } in samples, with its pitch and velocity: envelopes (and retriggered LFOs) then
   // follow that note alone.
   function sourceValue(given, at, sr, voice) {
+    // (A panel's modulator of the other kind: its own list, on its knob. See panelmod.js.)
+    if (given.type === 'item') return modValues(given.mods, at, sr, given, voice).x ?? given.x;
     const m = moved(given, at, sr, voice), u = rawValue(m, at, sr, voice);
     if (m.amp === undefined || m.amp === 1) return u;
     // (Its amount: an LFO swings about its middle.)

@@ -12,9 +12,10 @@
 
 const Panels = (() => {
   const SNAP = 10, NEAR = 6;
-  const SIZES = { knob: [70, 100], slider: [60, 120], button: [70, 70], xy: [120, 130], mod: [90, 100], scope: [180, 120], spectrum: [180, 120], spectrogram: [180, 120] };
+  const SIZES = { knob: [70, 100], slider: [60, 120], button: [70, 70], xy: [120, 130], mod: [120, 100], scope: [180, 120], spectrum: [180, 120], spectrogram: [180, 120] };
   const NAMES = { knob: 'Knob', slider: 'Slider', button: 'Button', xy: 'XY pad', mod: 'Mod', scope: 'Scope', spectrum: 'Spectrum', spectrogram: 'Spectrogram' };
-  const MOD_KINDS = [['lfo', 'LFO'], ['env', 'Envelope follower'], ['seq', 'Step sequencer'], ['physics', 'Physics'], ['hits', 'Transient (ducking)'], ['pitch', 'Note pitch'], ['vel', 'Note velocity'], ['resbank', 'Resonator bank']];
+  const RACK_KINDS = [['lfo', 'LFO (drawn)'], ['env', 'Envelope (ADSR or drawn)']];
+  const MOD_KINDS = [ ['env', 'Envelope follower'], ['seq', 'Step sequencer'], ['physics', 'Physics'], ['hits', 'Transient (ducking)'], ['pitch', 'Note pitch'], ['vel', 'Note velocity'], ['resbank', 'Resonator bank']];
   let layout = false;
   let learn = null; // { id, axis }
   let probing = false;
@@ -60,7 +61,7 @@ const Panels = (() => {
     const at = all().indexOf(m);
     if (at >= 0) all().splice(at, 1);
     if (learn && learn.id === m.id) stopLearn();
-    if (m.mods) audioChanged();
+    if (m.look === 'mod') audioChanged();
     render();
   }
   function removePanel(p) {
@@ -77,6 +78,7 @@ const Panels = (() => {
     if (!holder) return 'A track that has gone';
     const who = String(t.track) === 'master' ? 'Master' : holder.name;
     if (t.node === 'gain') return `${who}: Volume`;
+    if (t.node === 'bpm') return 'Tempo (BPM)';
     if (t.node === 'path') return `${who}: ${t.label || t.key}`;
     const found = macroFind(t);
     if (!found) return `${who}: a setting that has gone`;
@@ -85,8 +87,8 @@ const Panels = (() => {
   }
 
   // ------------------------------------------------------------ finding what a control sets
-  const SKIP = new Set(['audio', 'processed', 'info', 'hits', 'hitsFor', 'built', 'clips', 'job', 'waiting', 'levels', 'driven', 'notes', 'midiClips', 'map', 'mapAt', 'modOpen', 'open', 'folded', 'modT', 'uiOpen']);
-  function walk() {
+  const SKIP = new Set(['modGate', 'audio', 'processed', 'info', 'hits', 'hitsFor', 'built', 'clips', 'job', 'waiting', 'levels', 'driven', 'notes', 'midiClips', 'map', 'mapAt', 'modOpen', 'open', 'folded', 'modT', 'uiOpen']);
+  function walk(words = false) {
     const out = new Map();
     const holders = [['master', state.masterTrack], ...state.tracks.map((t) => [t.id, t])];
     for (const [key, holder] of holders) {
@@ -101,7 +103,7 @@ const Panels = (() => {
           const v = obj[name];
           let seg = name;
           if (isList && v && typeof v === 'object') seg = v.id !== undefined ? { id: v.id } : v.mid !== undefined ? { mid: v.mid } : name;
-          if (typeof v === 'number' || typeof v === 'boolean') out.set(`${key}|${JSON.stringify([...path, seg])}`, { key, holder, path: [...path, seg], obj, name, value: v });
+          if (typeof v === 'number' || typeof v === 'boolean' || (words && typeof v === 'string' && v.length < 40)) out.set(`${key}|${JSON.stringify([...path, seg])}`, { key, holder, path: [...path, seg], obj, name, value: v });
           else if (v && typeof v === 'object' && !ArrayBuffer.isView(v) && !(v instanceof ArrayBuffer) && !(v instanceof Node)) go(v, [...path, seg], depth + 1);
         }
       };
@@ -127,12 +129,15 @@ const Panels = (() => {
   // The control at `el`, if there is one.
   function controlOf(el) {
     if (!(el instanceof Element) || el.closest('.pnl, #panelLearn, .modMenu')) return null;
+    // A mode button stands for its list.
+    const mode = el.closest('.modeBtns button[data-value]');
+    if (mode) { const list = mode.closest('.modeBtns').previousElementSibling; return list?.tagName === 'SELECT' ? list : null; }
     const dial = el.closest('.knob');
     if (dial) {
       const input = dial.parentElement && [...dial.parentElement.children].find((c) => c.matches('input.knobbed'));
       return input || null;
     }
-    const direct = el.closest('input[type=range], input[type=number], input[type=checkbox]');
+    const direct = el.closest('input[type=range], input[type=number], input[type=checkbox], select');
     if (direct) return direct;
     const button = el.closest('button');
     if (button && ['M', 'S'].includes(button.textContent.trim())) return button;
@@ -147,6 +152,8 @@ const Panels = (() => {
   function resolve(input) {
     const row = input.closest('.modTarget'), spec = row && row.modt;
     const label = textNear(input);
+    if (input.id === 'bpm') { const now = Number(input.value) || 120; return { track: 'master', node: 'bpm', key: 'bpm', min: Math.max(20, now - 30), max: now + 30 }; }
+    if (input.tagName === 'SELECT') return resolveList(input, label);
     if (spec && spec.where === 'fx' && spec.fx && spec.holder) {
       spec.fx.mid = spec.fx.mid || macroNextMid();
       return { track: keyOf(spec.holder), node: spec.fx.mid, key: spec.key, min: spec.lo, max: spec.hi };
@@ -195,10 +202,33 @@ const Panels = (() => {
     if (!found) return null;
     const { hit, min, max, bool, step } = found, path = hit.path, track = hit.key === 'master' ? 'master' : hit.key;
     if (path.length === 1 && path[0] === 'gain') return { track, node: 'gain', key: 'gain', min, max };
+    const mkey = spec?.where === 'inst' ? { mkey: spec.key } : {};
     // Which sound of a kit, and that a switch is one.
     const at = path.indexOf('channels'), sound = at >= 0 ? `sound ${path[at + 1] + 1}` : '';
     const named = [label, sound, bool ? (path[path.length - 1] === 'on' ? 'on/off' : path[path.length - 1]) : ''].filter(Boolean).join(' · ') || path.join('.');
-    return { track, node: 'path', path, key: String(path[path.length - 1]), label: named, min, max, step: step || 0, ...(bool ? { bool: true } : {}) };
+    return { track, node: 'path', path, key: String(path[path.length - 1]), label: named, min, max, step: step || 0, ...(bool ? { bool: true } : {}), ...mkey };
+  }
+
+  // A list of modes or types: which setting it is, and what that is for each choice.
+  function resolveList(list, label) {
+    const was = list.value, options = [...list.options].filter((o) => !o.disabled);
+    if (options.length < 2 || options.length > 60) return null;
+    const fire = (v) => { list.value = v; list.dispatchEvent(new Event('input', { bubbles: true })); list.dispatchEvent(new Event('change', { bubbles: true })); };
+    const before = walk(true), seen = [];
+    probing = true;
+    try {
+      for (const o of options) { fire(o.value); seen.push(walk(true)); }
+      fire(was);
+    } finally { probing = false; }
+    // The setting that took the most different values, nearest the top.
+    const ids = new Set(seen.flatMap((s) => [...s.keys()]));
+    const found = [...ids].map((id) => ({ id, entry: seen.find((s) => s.has(id)).get(id), values: seen.map((s) => s.get(id)?.value) }))
+      .filter((x) => x.values.every((v) => v !== undefined) && new Set(x.values).size > 1)
+      .sort((a, b) => new Set(b.values).size - new Set(a.values).size || a.entry.path.length - b.entry.path.length)[0];
+    putBack(changes(before, walk(true)));
+    if (!found) return null;
+    const { path, key, name } = found.entry;
+    return { track: key === 'master' ? 'master' : key, node: 'path', path, key: String(name), label: label || list.title || String(name), values: found.values, min: 0, max: options.length - 1, step: 1 };
   }
 
   const same = (a, b) => String(a.track) === String(b.track) && a.node === b.node && a.key === b.key && JSON.stringify(a.path) === JSON.stringify(b.path);
@@ -206,7 +236,11 @@ const Panels = (() => {
     if (m.targets.some((t) => same(t, target) && (t.axis || 'x') === axis)) { status(`${m.name} already moves ${labelOf(target)}.`); return; }
     m.targets.push({ ...target, invert: false, axis });
     status(`${m.name} now moves ${labelOf(target)}.`);
-    if (m.mods?.length) audioChanged(); // the modulator is handed to the effect
+    if (m.look === 'mod') {
+      if (PanelMod.way(target)) PanelMod.ready(target);
+      else status(`${labelOf(target)} can’t follow a modulator as the song plays: it only moves when you turn ${m.name}.`);
+      audioChanged();
+    }
     render();
   }
 
@@ -290,6 +324,8 @@ const Panels = (() => {
     const found = macroFind(t);
     if (!found) return undefined;
     if (found.gain) return found.holder.gain;
+    if (found.bpm) return Number($('bpm').value);
+    if (t.values) return t.values.indexOf(found.obj[found.last]);
     if (found.path) return found.obj[found.last];
     return found.fx.params[t.key];
   }
@@ -301,6 +337,9 @@ const Panels = (() => {
     document.body.append(pop);
     const z = Number(getComputedStyle(document.documentElement).getPropertyValue('--zoom')) || 1;
     const box = anchor.getBoundingClientRect();
+    // (Again once it is its full height: editors are drawn after they are put in.)
+    const place = () => { pop.style.top = `${Math.max(4, Math.min(box.bottom + 4, innerHeight - pop.offsetHeight * z - 8)) / z}px`; };
+    requestAnimationFrame(() => requestAnimationFrame(place));
     pop.style.left = `${Math.max(4, Math.min(box.left, innerWidth - pop.offsetWidth * z - 8)) / z}px`;
     pop.style.top = `${Math.max(4, Math.min(box.bottom + 4, innerHeight - pop.offsetHeight * z - 8)) / z}px`;
     return pop;
@@ -309,15 +348,16 @@ const Panels = (() => {
     const rows = m.targets.map((t, i) => {
       const number = (key, title) => {
         const input = make('input', { type: 'text', inputMode: 'decimal', title, value: Number(Number(t[key]).toPrecision(5)) });
-        input.onchange = () => { const v = Number(input.value); if (Number.isFinite(v)) { t[key] = v; move(m); render(); } };
+        input.onchange = () => { const v = Number(input.value); if (Number.isFinite(v)) { t[key] = v; move(m); if (m.look === 'mod') audioChanged(); render(); } };
         return input;
       };
       const invert = make('input', { type: 'checkbox', checked: !!t.invert });
-      invert.onchange = () => { t.invert = invert.checked; move(m); };
+      invert.onchange = () => { t.invert = invert.checked; move(m); if (m.look === 'mod') audioChanged(); };
       return make('div', { className: 'pnlTarget' }, make('span', { textContent: `${m.kind === 'xy' ? `${(t.axis || 'x').toUpperCase()} · ` : ''}${labelOf(t)}` }),
-        t.bool ? make('small', { textContent: 'on / off' }) : make('span', {}, make('label', {}, 'from ', number('min', 'Value with the control at its lowest')), make('label', {}, ' to ', number('max', 'Value with the control at its highest'))),
+        m.look === 'mod' && !PanelMod.way(t) ? make('small', { textContent: '(only moves with the knob)' }) : '',
+        t.bool || t.values ? make('small', { textContent: t.bool ? 'on / off' : 'through its modes' }) : make('span', {}, make('label', {}, 'from ', number('min', 'Value with the control at its lowest')), make('label', {}, ' to ', number('max', 'Value with the control at its highest'))),
         make('label', {}, invert, ' invert'),
-        make('button', { textContent: 'Remove', onclick: () => { m.targets.splice(i, 1); if (m.mods?.length) audioChanged(); render(); targetList(m, anchor); } }));
+        make('button', { textContent: 'Remove', onclick: () => { m.targets.splice(i, 1); if (m.look === 'mod') audioChanged(); render(); targetList(m, anchor); } }));
     });
     const learnButtons = (m.kind === 'xy' ? ['x', 'y'] : ['x']).map((axis) => make('button', { textContent: m.kind === 'xy' ? `Assign ${axis.toUpperCase()}` : 'Assign', onclick: () => { document.querySelector('.pnlPop')?.remove(); startLearn(m, axis); } }));
     popover(anchor, make('b', { textContent: `${m.name} moves` }), ...(rows.length ? rows : [make('small', { textContent: 'Nothing yet.' })]), make('div', {}, ...learnButtons));
@@ -325,9 +365,22 @@ const Panels = (() => {
   function modEditor(m, anchor) {
     const mine = (m.mods || [])[0];
     if (mine) m.modOpen = true;
-    const again = () => { audioChanged(); render(); const live = byId(m.id); if (live) modEditor(live, document.querySelector(`[data-item="${m.id}"]`) || anchor); };
-    popover(anchor, make('b', { textContent: m.name }), modList(m, macroModInfo(m), state.masterTrack, again),
-      make('small', { textContent: 'A modulator moves effect settings that can be modulated, as the song plays. Each setting’s from and to set how far.' }));
+    const again = () => { audioChanged(); render(); const live = byId(m.id); if (live) modEditor(live, document.querySelector(`[data-item="${m.id}"] .pnlEdit`) || anchor); };
+    const head = [make('b', { textContent: m.name })];
+    if (!m.rack) {
+      popover(anchor, ...head, modList(m, macroModInfo(m), state.masterTrack, again));
+      return;
+    }
+    // An envelope or a drawn LFO: the same editor as a track's, started by the notes or hits of any track.
+    const from = make('select', { title: 'Whose notes or hits start it' }, ...state.tracks.map((t) => new Option(t.name, t.id)), new Option('Master (the song’s hits)', 'master'));
+    const holder = holderOf(m.src) || state.tracks.find((t) => t.midi) || state.masterTrack;
+    from.value = String(keyOf(holder));
+    from.onchange = () => { m.src = from.value; again(); };
+    const pop = popover(anchor, ...head, make('label', { className: 'pnlFrom' }, 'Started by ', from), make('div', { className: 'modRack pnlRack' }, ...ModRack.editor(holder, m.rack)));
+    // (Choices that change what is shown draw the editor afresh.)
+    const redraw = () => setTimeout(() => { if (pop.isConnected) modEditor(m, anchor.isConnected ? anchor : document.querySelector(`[data-item="${m.id}"]`) || anchor); });
+    pop.querySelector('.pnlRack').addEventListener('change', (e) => { if (e.target.tagName === 'SELECT') redraw(); });
+    pop.querySelector('.pnlRack').addEventListener('click', (e) => { if (e.target.closest('.modOptions > button')) redraw(); });
   }
 
   function valueControl(p, m) {
@@ -417,7 +470,7 @@ const Panels = (() => {
       } else [m.px, m.py] = snapped(p, m, was[0] + dx, was[1] + dy, m.pw, m.ph);
       Object.assign(el.style, { left: `${m.px}px`, top: `${m.py}px`, width: `${m.pw}px`, height: `${m.ph}px` });
     };
-    const up = () => { removeEventListener('pointermove', moved); removeEventListener('pointerup', up); render(); };
+    const up = () => { removeEventListener('pointermove', moved); removeEventListener('pointerup', up); if ([m.px, m.py, m.pw, m.ph].some((v, i) => v !== was[i])) render(); };
     addEventListener('pointermove', moved);
     addEventListener('pointerup', up);
   }
@@ -447,18 +500,16 @@ const Panels = (() => {
       const list = make('button', { textContent: `${m.targets.length} ▾`, title: 'The settings it moves' });
       list.onclick = () => targetList(m, list);
       foot.append(make('button', { textContent: learnOn ? 'Done' : 'Assign', className: learnOn ? 'on' : '', title: 'Then click any setting, on any track', onclick: () => (learnOn ? stopLearn() : startLearn(m)) }), list);
-      if (m.look === 'mod') { const edit = make('button', { textContent: 'Edit', title: 'The modulator’s shape and speed' }); edit.onclick = () => modEditor(m, edit); foot.append(edit); }
+      if (m.look === 'mod') { const edit = make('button', { textContent: 'Edit', className: 'pnlEdit', title: 'The modulator’s shape and speed' }); edit.onclick = () => modEditor(m, edit); foot.append(edit); }
       el.append(foot);
     }
     if (layout) {
       el.classList.add('moving');
-      el.addEventListener('pointerdown', (e) => { if (!e.target.closest('button')) dragItem(p, m, el, e, false); }, true);
+      el.addEventListener('pointerdown', (e) => { if (!e.target.closest('button, .pnlGrip, input')) dragItem(p, m, el, e, false); }, true);
       const grip = make('span', { className: 'pnlGrip' });
       grip.onpointerdown = (e) => dragItem(p, m, el, e, true);
       const shut = make('button', { className: 'pnlShut', textContent: '✕', title: 'Remove', onclick: () => removeItem(m) });
       el.append(shut, grip);
-      // (The grip is not the item's body.)
-      grip.addEventListener('pointerdown', (e) => { e.stopPropagation(); dragItem(p, m, el, e, true); }, true);
     }
     return el;
   }
@@ -472,6 +523,15 @@ const Panels = (() => {
         addMod(m, macroModInfo(m), 'x', kind, () => { audioChanged(); render(); });
       },
     }));
+    mods.unshift(...RACK_KINDS.map(([type, title]) => make('button', {
+      textContent: title, onclick: () => {
+        document.querySelector('.pnlPop')?.remove();
+        const m = addItem(p, 'mod', { name: title.split(' (')[0], x: 0.5 });
+        m.rack = { ...ModRack.make(type), id: `panel${m.id}`, panel: true };
+        audioChanged();
+        render();
+      },
+    })));
     popover(anchor, make('b', { textContent: 'Add a control' }), make('div', { className: 'pnlChoices' }, ...plain), make('b', { textContent: 'Add a modulator' }), make('div', { className: 'pnlChoices' }, ...mods));
   }
 
@@ -628,15 +688,15 @@ const Panels = (() => {
     running = true;
     const tick = () => {
       const views = document.querySelectorAll('canvas.pnlView');
-      const moved = all().some((m) => m.panel && m.mods?.length);
+      const moved = all().some((m) => m.panel && m.look === 'mod');
       if (!views.length && !moved) { running = false; return; }
       if (++ticks % 2 === 0) {
         for (const c of views) { const m = byId(c.view); if (m && c.offsetParent) paintView(c, m); }
         // A modulated control goes where the song has it.
         if (moved && state.sr) {
           for (const m of all()) {
-            if (!m.panel || !m.mods?.length) continue;
-            const x = DSP.modValues(m.mods, position(), state.sr, m).x ?? m.x;
+            if (!m.panel || m.look !== 'mod') continue;
+            const x = PanelMod.valueNow(m);
             for (const el of document.querySelectorAll(`[data-item="${m.id}"] .pnlKnob`)) el.firstChild.style.transform = `rotate(${-135 + 270 * x}deg)`;
           }
         }
@@ -683,6 +743,7 @@ const Panels = (() => {
       .pnlPop { position: fixed; z-index: 120; background: var(--panel, #1d2025); border: 1px solid #ffffff33; border-radius: 6px; box-shadow: 0 6px 24px #000a; padding: 8px; padding-right: 26px; display: flex; flex-direction: column; gap: 6px; max-width: 560px; max-height: 70vh; overflow: auto; }
       .pnlTarget { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
       .pnlTarget input[type=text] { width: 68px; }
+      .pnlRack { max-width: 520px; }
       .pnlChoices { display: flex; flex-wrap: wrap; gap: 4px; max-width: 300px; }
       #panelLearn { position: fixed; left: 50%; transform: translateX(-50%); top: 6px; z-index: 130; display: flex; gap: 10px; align-items: center; background: #ff9d2e; color: #111; padding: 5px 12px; border-radius: 6px; box-shadow: 0 4px 14px #0008; }
       #panelLearn button { background: #111; color: #fff; }
@@ -698,6 +759,8 @@ const Panels = (() => {
     new MutationObserver((_, self) => { if (document.getElementById('patchPanel')) { self.disconnect(); observe(); render(); } }).observe(document.body, { childList: true });
     observe();
     render();
+    // (A project opened before this ran is heard with its panels too.)
+    if (state.sr && all().some((m) => m.panel && m.look === 'mod')) audioChanged();
   }
   addEventListener('load', start);
 

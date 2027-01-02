@@ -673,6 +673,19 @@
         };
       },
 
+      // (A level as it is, for a panel's volume modulation.)
+      panelvol(pull) {
+        let g = 1, was = null;
+        return {
+          set: (p) => { g = p.level; },
+          pull(n) {
+            const block = pull(n), from = was === null ? g : was;
+            for (const ch of block) for (let i = 0; i < n; i++) ch[i] *= from + ((g - from) * (i + 1)) / n;
+            was = g;
+            return block;
+          },
+        };
+      },
       gain(pull) {
         let g = 1, was = null;
         return {

@@ -383,7 +383,7 @@
   // so is not played as it goes.
   const curvedWhole = (fx) => !FX[fx.type].stream && !!fx.auto && fx.auto.some((a) => !a.off && a.points && a.points.length);
   // Switched on and off over the song (its own switch, or its group's): worked out ahead, not live.
-  const gates = (fx) => [fx.onAuto, fx.group && fx.group.onAuto].filter((a) => a && !a.off && a.blocks && a.blocks.length);
+  const gates = (fx) => [fx.onAuto, fx.group && fx.group.onAuto, fx.modGate].filter((a) => a && !a.off && a.blocks && a.blocks.length);
   // Played all the same where it can be: the stage's settings are worked out beforehand for every level
   // the curves pass through, and the player picks the one for where it has got to (see curved in
   // live.js). So a curve being edited is heard at once, without the song being reworked first.
@@ -572,6 +572,24 @@
       if (!now) return result;
       const gain = Math.sqrt(power(run(wires.filter((w) => !w.back))) / now);
       return result.map((ch) => ch.map((v) => v * gain));
+    },
+  };
+
+  // A level a panel's modulator moves: put at the end of a track's chain (see panelmod.js).
+  FX.panelvol = {
+    name: 'Volume modulation', hidden: true, controls: [['level', 'Volume', 0, 32, 0.001, 1]], params: () => ({ level: 1 }),
+    live: (p) => ({ type: 'panelvol', ...p }),
+    apply: (DSP, t, sr, p) => t.map((ch) => ch.map((v) => v * p.level)),
+    stream: () => {
+      let was = null;
+      return {
+        process(p, l, r) {
+          const g = p.level, from = was === null ? g : was;
+          was = g;
+          const ramp = (ch) => Float32Array.from(ch, (v, i) => v * (from + ((g - from) * (i + 1)) / ch.length));
+          return [ramp(l), ramp(r)];
+        },
+      };
     },
   };
 

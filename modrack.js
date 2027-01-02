@@ -234,9 +234,11 @@ const ModRack = (() => {
   // The assignments to a track's instrument, or undefined.
   function drive(track, wired = null) {
     const curves = (track.instAuto || []).filter((a) => !a.off && a.points.length);
-    if (!curves.length && !links(track).some((l) => l.where === 'inst')) return undefined;
     const targets = instTargets(track);
+    const panel = typeof PanelMod !== 'undefined' && state.sr ? PanelMod.drive(track, targets) : [];
+    if (!curves.length && !panel.length && !links(track).some((l) => l.where === 'inst')) return undefined;
     const made = compiled(track, links(track).filter((l) => l.where === 'inst'), targets, (wired || wiring()).blocked, true);
+    made.push(...panel);
     for (const a of curves) {
       // (A patch synth's knobs carry their own range.)
       const t = a.key.startsWith('knob:') ? { lo: a.min, hi: a.max, log: a.log, base: () => a.min } : targets.find((x) => x.key === a.key);
@@ -523,7 +525,7 @@ const ModRack = (() => {
     };
     const hits = triggerKind(holder, m) === 'hits';
     const row = make('div', { className: 'modOptions' },
-      make('button', { textContent: 'Make it an LFO', title: 'Repeat this curve over and over, at a rate in Hz or in time with the BPM', onclick: toLfo }),
+      m.panel ? '' : make('button', { textContent: 'Make it an LFO', title: 'Repeat this curve over and over, at a rate in Hz or in time with the BPM', onclick: toLfo }),
       make('button', { textContent: 'Back to ADSR', title: 'Forget the drawn curve; the knobs shape it again', onclick: () => { delete m.points; changed(holder); showChain(); } }),
       make('label', { title: 'What starts the envelope for effects. An instrument is always started by its notes.' }, 'Effects start at ',
         pick(holder, m, 'trigger', [['auto', holder.midi ? 'each note (automatic)' : 'each hit (automatic)'], ['notes', 'each note'], ['hits', 'each hit in the sound']], showChain)),
@@ -857,5 +859,10 @@ const ModRack = (() => {
     } catch (e) { /* a picture must not stop anything */ }
   }, 80);
 
-  return { compile, drive, note, refresh, changed, panel, target, ofEffect, ofInstrument, add, assign, unassign, remove, nameOf, wiring, MOST };
+  // For panels: a modulator of their own, compiled as a track's are, and its editor.
+  const source = (holder, m) => compileSource(holder, m);
+  const editor = (holder, m) => (m.type === 'env' ? envelopeEditor(holder, m) : lfoEditor(holder, m));
+  const fresh_ = (type) => ({ type, ...DEFAULTS[type]() });
+
+  return { compile, drive, note, refresh, changed, panel, target, ofEffect, ofInstrument, add, assign, unassign, remove, nameOf, wiring, source, editor, make: fresh_, MOST };
 })();

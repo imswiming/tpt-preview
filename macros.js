@@ -20,6 +20,7 @@ function macroFind(target) {
   if (!hold) return null;
   const [holder] = hold;
   if (target.node === 'gain') return { holder, gain: true };
+  if (target.node === 'bpm') return { holder, bpm: true };
   // Any other setting, by the way to it from the track: names, and { id } or { mid } in a list.
   if (target.node === 'path') {
     let obj = holder;
@@ -39,7 +40,7 @@ function macroFind(target) {
 // What a setting can be moved over.
 function macroRange(target, found) {
   if (found.gain) return [0, 1.5, 0.05];
-  if (found.path) return [target.min, target.max, target.step || 0];
+  if (found.path || found.bpm) return [target.min, target.max, target.step || 0];
   const c = Engine.FX[found.fx.type].controls.find((x) => x[0] === target.key);
   return c ? [c[2], c[3], c[4]] : [0, 1, 0.01];
 }
@@ -47,7 +48,7 @@ function macroRange(target, found) {
 const macroSubs = new Set();
 // Instrument tracks whose own settings were moved: their notes are played again, not on every step.
 const macroNotes = new Set();
-let macroNotesDue = 0, macroPatched = false;
+let macroNotesDue = 0, macroPatched = false, macroBpm = null;
 function macroPlayNotes() {
   macroNotesDue = 0;
   for (const track of macroNotes) {
@@ -68,8 +69,15 @@ function macroRedraw() {
   if (typeof lanes === 'function') lanes();
   showChain(); // the sliders on the devices follow
 }
-for (const type of ['pointerup', 'pointercancel']) addEventListener(type, () => { if (macroStale) Frame.ask(macroRedraw); }, true);
+for (const type of ['pointerup', 'pointercancel']) addEventListener(type, () => { if (macroStale) Frame.ask(macroRedraw); if (macroBpm !== null) setTimeout(() => Frame.ask(macroApply)); }, true);
 function macroApply() {
+  // (The tempo is told only as it stands now: it re-times everything.)
+  if (macroBpm !== null && !pointerHeld) {
+    const input = $('bpm');
+    input.value = Math.round(macroBpm * 10) / 10;
+    macroBpm = null;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }
   audioChanged();
   for (const track of macroSubs) subsSchedule(track);
   macroSubs.clear();
@@ -87,8 +95,10 @@ function macroPush(m) {
     if (step) v = Math.round(v / step) * step;
     v = Math.round(v * 1e6) / 1e6;
     if (found.gain) found.holder.gain = v;
+    else if (found.bpm) { macroBpm = v; }
     else if (found.path) {
-      found.obj[found.last] = t.bool ? u >= 0.5 : v;
+      // (A list of modes: the number picks one.)
+      found.obj[found.last] = t.values ? t.values[Math.max(0, Math.min(t.values.length - 1, Math.round(v)))] : t.bool ? u >= 0.5 : v;
       if (found.holder.midi) macroNotes.add(found.holder);
       if (t.path[0] === 'patch') macroPatched = true;
       if (t.path.includes('subs')) macroSubs.add(found.holder);
@@ -106,7 +116,8 @@ function macroPush(m) {
 function macroDriven(fx) {
   const out = [];
   for (const m of state.macros || []) {
-    if (!(m.mods || []).some((q) => q.on !== false)) continue;
+    // (Panels' modulators are handed out by panelmod.js.)
+    if (m.panel || !(m.mods || []).some((q) => q.on !== false)) continue;
     for (const t of m.targets) {
       const axis = m.kind === 'knob' ? 'x' : t.axis || 'x';
       if (!m.mods.some((q) => q.key === axis && q.on !== false) || macroFind(t)?.fx !== fx || !Engine.modKeys(fx.type).includes(t.key)) continue;
