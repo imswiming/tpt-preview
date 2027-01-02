@@ -126,7 +126,7 @@
     return button;
   }
 
-  const api = { open, effectButton, effectGroups, listing, favourites, favour };
+  const api = { close: () => now?.close(), open, effectButton, effectGroups, listing, favourites, favour };
   root.AddMenu = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(typeof self !== 'undefined' ? self : globalThis);
