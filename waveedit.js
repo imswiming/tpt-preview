@@ -18,9 +18,40 @@
   // How far outside a stretch its samples can depend on (FM layers read to either side).
   const reach = (layers, sr) => layers.reduce((n, l) => n + (l.mode === 'fm' && used(l) ? Math.ceil((FM_MS / 1000) * sr * l.level) + 1 : 0), 0);
 
+  // ---- shapes: lines and curves that stay editable
+  // A layer's `shapes` are drawn curves as everywhere else (dsp.js, curves): each { pts } with points
+  // [ms into the recording, value -1..1, bend, lfo?], lying on top of the layer's strokes.
+  const C = () => (typeof module !== 'undefined' ? require('./dsp.js') : window.DSP).curves;
+  const tempo = () => (typeof grid === 'function' ? grid().bpm : 120);
+  // The samples a shape covers: [first, past the last].
+  const extent = (shape, sr) => [Math.max(0, Math.floor((shape.pts[0][0] * sr) / 1000)), Math.ceil((shape.pts[shape.pts.length - 1][0] * sr) / 1000) + 1];
+  const valueAt = (shape, ms, bpm = tempo()) => clamp(C().at(shape.pts, ms, bpm, shape.pts[shape.pts.length - 1][0]), -1, 1);
+  // The layer with its shapes put into its strokes: what is heard.
+  const made = new WeakMap();
+  function effective(l, sr, length) {
+    if (!l.shapes || !l.shapes.length) return l;
+    const bpm = tempo();
+    let kept = made.get(l);
+    if (kept && kept.bpm === bpm && kept.sr === sr) return kept.layer;
+    let ch = l.ch;
+    for (const shape of l.shapes) {
+      const [a, end] = extent(shape, sr), b = Math.min(length, end);
+      if (b <= a) continue;
+      const data = new Float32Array(b - a);
+      for (let i = a; i < b; i++) data[i - a] = valueAt(shape, (i * 1000) / sr, bpm);
+      ch = ch.map((c) => P.write(c, sr, a, data));
+    }
+    kept = { bpm, sr, layer: { ...l, ch, shapes: undefined } };
+    made.set(l, kept);
+    return kept.layer;
+  }
+  const heard = (layers, sr, length) => layers.map((l) => effective(l, sr, length));
+
   // One channel from `from` to `to`, with the layers put on in order.
   function bakeRange(wave, c, from, to, sr, layers = wave.layers) {
-    const src = wave.src[c], pad = reach(layers, sr);
+    const src = wave.src[c];
+    layers = heard(layers, sr, src.length);
+    const pad = reach(layers, sr);
     const a = Math.max(0, from - pad), b = Math.min(src.length, to + pad);
     let out = src.slice(a, b);
     for (const l of layers) {
@@ -57,7 +88,7 @@
   const bake = (wave, sr) => wave.src.map((ch, c) => bakeRange(wave, c, 0, ch.length, sr).slice());
   // `old` with only from..to worked out again (quicker than the whole of a long recording).
   function rebake(wave, sr, old, from, to) {
-    const pad = reach(wave.layers, sr), a = Math.max(0, from - pad), b = Math.min(wave.src[0].length, to + pad);
+    const pad = reach(heard(wave.layers, sr, wave.src[0].length), sr), a = Math.max(0, from - pad), b = Math.min(wave.src[0].length, to + pad);
     return wave.src.map((ch, c) => {
       const out = old[c].slice();
       if (b > a) out.set(bakeRange(wave, c, a, b, sr), a);
@@ -68,7 +99,7 @@
   // All the layers made into one replacing layer that sounds the same.
   function flattened(wave, sr) {
     const all = [];
-    for (const l of wave.layers) if (used(l)) for (const c of l.ch) for (const s of c.spans) all.push([s.at, s.at + s.data.length]);
+    for (const l of heard(wave.layers, sr, wave.src[0].length)) if (used(l)) for (const c of l.ch) for (const s of c.spans) all.push([s.at, s.at + s.data.length]);
     // (Wide enough that easing the new layer's ends falls where nothing was changed.)
     const edge = Math.round((FEATHER_MS / 1000) * sr);
     for (const s of all) { s[0] = Math.max(0, s[0] - edge); s[1] = Math.min(wave.src[0].length, s[1] + edge); }
@@ -100,7 +131,7 @@
     return P.WAVE_SHAPES[name](t);
   }
 
-  const api = { MODES, FM_MS, layer, bake, bakeRange, rebake, flattened, shape };
+  const api = { MODES, FM_MS, layer, bake, bakeRange, rebake, flattened, shape, effective, extent, valueAt };
   if (typeof module !== 'undefined') module.exports = api;
   else window.WaveEdit = api;
 })();

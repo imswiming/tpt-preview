@@ -9,7 +9,7 @@ const WaveView = (() => {
   const el = (id) => document.getElementById(id);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const TOOLS = [['select', 'Select', 'Drag over a stretch; drawing and the buttons then keep inside it'], ['pencil', 'Pencil', 'Draw the samples (zoom right in for single ones)'],
-    ['line', 'Line', 'A straight line from press to release'], ['curve', 'Curve', 'Drag from end to end, then move to bend it and click'], ['erase', 'Eraser', 'Takes this layer’s drawing away, showing the recording again'],
+    ['line', 'Line', 'A straight line from press to release. It stays editable: drag its nodes, drag it to bend it, double-click to add or remove a node'], ['curve', 'Curve', 'Drag from end to end, then move to bend it and click. It stays editable, like Line'], ['erase', 'Eraser', 'Takes this layer’s drawing away, showing the recording again'],
     ['smooth', 'Smooth', 'Rounds off what you go over'], ['sharpen', 'Sharpen', 'Brings out the edges'], ['nudge', 'Nudge', 'Pushes the wave up or down'], ['volume', 'Volume', 'Draw the loudness: middle is unchanged, top is double, bottom is silent'],
     ['sine', 'Sine', 'Paint a sine wave; distance from the middle is how loud'], ['triangle', 'Triangle', 'Paint a triangle wave'], ['saw', 'Saw', 'Paint a saw wave'], ['square', 'Square', 'Paint a square wave'], ['noise', 'Noise', 'Paint noise']];
   const SHAPES = ['sine', 'triangle', 'saw', 'square', 'noise'];
@@ -42,7 +42,7 @@ const WaveView = (() => {
   // reach (an FM layer reads a few ms to either side).
   function touched(was, now) {
     let lo = Infinity, hi = -Infinity;
-    for (const c of [was, now]) for (const l of c.wave ? c.wave.layers : []) for (const ch of l.ch) for (const s of ch.spans) {
+    for (const c of [was, now]) for (const l of c.wave ? c.wave.layers.map((x) => E.effective(x, state.sr, c.src[0].length)) : []) for (const ch of l.ch) for (const s of ch.spans) {
       lo = Math.min(lo, s.at);
       hi = Math.max(hi, s.at + s.data.length);
     }
@@ -72,6 +72,190 @@ const WaveView = (() => {
     if (wave.layers.length) return wave;
     chosen = 0;
     return { ...wave, layers: [E.layer('Layer 1', wave.src.length)] };
+  }
+
+  // ------------------------------------------------------------------- shapes
+  // Lines and curves stay as they were drawn: nodes to drag, stretches to bend or turn into LFOs.
+
+  let picked = null; // { i: which shape of the layer, node or seg: which point of it }
+  const toMs = (s) => (s * 1000) / state.sr, toS = (ms) => (ms * state.sr) / 1000;
+  const shapesOf = (wave) => (wave.layers.length && current(wave).shapes) || [];
+  const withShapes = (wave, list) => { const l = current(wave); return { ...wave, layers: wave.layers.map((x) => (x === l ? { ...x, shapes: list } : x)) }; };
+  // `d` with shape `i` made `shape` (none: taken away; i past the end: added), its sound worked out
+  // again over where it was and where it is.
+  function setShape(d, i, shape) {
+    const list = shapesOf(d.base).slice(), was = list[i];
+    if (shape) list[i] = shape; else list.splice(i, 1);
+    const both = [was, shape, d.last].filter(Boolean).map((x) => E.extent(x, state.sr));
+    d.last = shape;
+    d.wave = withShapes(d.base, list);
+    refresh(d, Math.min(...both.map((x) => x[0])), Math.max(...both.map((x) => x[1])));
+  }
+  // The same in one step, as a button or a click does it.
+  function changeShape(i, shape) {
+    if (!find()) return;
+    const d = begin();
+    setShape(d, i, shape);
+    give(d.wave, d.src);
+  }
+  // Brushes work on samples: a shape they touch becomes strokes first.
+  function settle(d, a, b) {
+    const list = shapesOf(d.wave);
+    const touched = list.filter((x) => { const [from, to] = E.extent(x, state.sr); return from < b && to > a; });
+    if (!touched.length) return;
+    const l = current(d.wave), flat = E.effective({ ...l, shapes: touched }, state.sr, d.src[0].length);
+    const rest = { ...flat, shapes: list.filter((x) => !touched.includes(x)) };
+    d.wave = { ...d.wave, layers: d.wave.layers.map((x) => (x === l ? rest : x)) };
+    picked = null;
+  }
+  // Where things are on the picture, in its own screen pixels.
+  function screen() {
+    const r = canvas.getBoundingClientRect(), half = r.height / 2;
+    return { r, X: (s) => ((s - view[0]) / (view[1] - view[0])) * r.width, Y: (v) => half - v * half * 0.94 };
+  }
+  // What of a shape is under the pointer: a node first, else the stretch.
+  function shapeAt(e) {
+    const clip = find();
+    if (!clip || !clip.wave) return null;
+    const list = shapesOf(clip.wave), { r, X, Y } = screen(), x = e.clientX - r.left, y = e.clientY - r.top, ms = toMs(view[0] + (x / r.width) * (view[1] - view[0]));
+    for (let i = list.length - 1; i >= 0; i--) {
+      const node = list[i].pts.findIndex((p) => Math.hypot(X(toS(p[0])) - x, Y(p[1]) - y) < 8);
+      if (node >= 0) return { i, node };
+    }
+    for (let i = list.length - 1; i >= 0; i--) {
+      const pts = list[i].pts;
+      if (ms < pts[0][0] || ms > pts[pts.length - 1][0]) continue;
+      let seg = pts.length - 2;
+      while (seg > 0 && pts[seg][0] > ms) seg--;
+      const lfo = pts[seg][3], away = Math.abs(Y(E.valueAt(list[i], ms)) - y);
+      if (away < 8 || (lfo && away < Math.abs(Y(0) - Y(lfo.depth)) * 2 + 8)) return { i, seg };
+    }
+    return null;
+  }
+  // A node dragged, or a stretch bent (an LFO's: its swing).
+  function dragShape(hit, down) {
+    const d = begin(), shape = shapesOf(d.base)[hit.i], { r, Y } = screen();
+    let moved = false;
+    picked = hit;
+    shapeBar();
+    render();
+    draft = d;
+    drag((e) => {
+      if (!moved && Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 3) return;
+      moved = true;
+      const pts = shape.pts.map((p) => p.slice()), dv = -(e.clientY - down.clientY) / ((r.height / 2) * 0.94);
+      if (hit.node !== undefined) {
+        const p = point(e), n = hit.node;
+        let s = p.s;
+        if (!e.altKey) s = snapBy(inSong(s), per()) - inSong(0);
+        const low = n ? pts[n - 1][0] + toMs(1) : 0, high = n < pts.length - 1 ? pts[n + 1][0] - toMs(1) : toMs(total());
+        pts[n][0] = clamp(toMs(s), low, high);
+        pts[n][1] = p.v;
+      } else {
+        const a = pts[hit.seg], b = pts[hit.seg + 1];
+        if (a[3]) a[3] = { ...a[3], depth: clamp(shape.pts[hit.seg][3].depth + dv, 0, 1) };
+        else if (Math.abs(b[1] - a[1]) > 0.01) a[2] = clamp((shape.pts[hit.seg][2] || 0) - (dv / Math.sign(b[1] - a[1])) * 1.5, -50, 50);
+        else { a[1] = clamp(shape.pts[hit.seg][1] + dv, -1, 1); b[1] = clamp(shape.pts[hit.seg + 1][1] + dv, -1, 1); }
+      }
+      setShape(d, hit.i, { ...shape, pts });
+      render();
+    }, () => {
+      draft = null;
+      if (moved) give(d.wave, d.src);
+      shapeBar();
+      render();
+    });
+  }
+  // Double-click: a node where there was none, or the node under the pointer taken out.
+  function twice(event) {
+    const hit = shapeAt(event);
+    if (!hit) return;
+    const shape = shapesOf(find().wave)[hit.i];
+    let pts = shape.pts.slice();
+    if (hit.node !== undefined) {
+      pts.splice(hit.node, 1);
+      picked = null;
+    } else {
+      const ms = toMs(point(event).s), a = pts[hit.seg];
+      pts.splice(hit.seg + 1, 0, [ms, E.valueAt({ pts: pts.map((p) => p.slice(0, 3)) }, ms), a[2] || 0, ...(a[3] ? [{ ...a[3], cont: 1 }] : [])]);
+      picked = { i: hit.i, node: hit.seg + 1 };
+    }
+    changeShape(hit.i, pts.length > 1 ? { ...shape, pts } : null);
+    shapeBar();
+  }
+  function deletePicked() {
+    const clip = find(), shape = clip && clip.wave && picked && shapesOf(clip.wave)[picked.i];
+    if (!shape) return false;
+    const pts = shape.pts.slice(), i = picked.i;
+    if (picked.node !== undefined) pts.splice(picked.node, 1);
+    else if (pts.length > 2) pts.splice(picked.seg ? picked.seg : picked.seg + 1, 1);
+    else pts.length = 0;
+    picked = null;
+    changeShape(i, pts.length > 1 ? { ...shape, pts } : null);
+    shapeBar();
+    return true;
+  }
+  // The settings of the picked stretch, in the row under the tools.
+  function shapeBar() {
+    const row = el('wvShape');
+    const clip = find(), shape = clip && clip.wave && picked && shapesOf(clip.wave)[picked.i];
+    row.hidden = !shape;
+    if (!shape) return;
+    const seg = Math.min(picked.seg ?? picked.node, shape.pts.length - 2), a = shape.pts[seg], lfo = a[3];
+    const put = (value) => { // the stretch's start with an LFO of `value`, or none
+      const pts = shape.pts.map((p, n) => (n === seg ? (value ? [p[0], p[1], p[2] || 0, value] : [p[0], p[1], p[2] || 0]) : p));
+      changeShape(picked.i, { ...shape, pts });
+      shapeBar();
+    };
+    const range = (title, value, show, set) => {
+      const out = make('output', { textContent: show(value) });
+      const input = make('input', { type: 'range', min: 0, max: 1000, value: Math.round(value.position), title });
+      input.oninput = () => { out.textContent = show({ position: Number(input.value) }); };
+      input.onchange = () => set(Number(input.value));
+      return make('label', { title }, `${title} `, input, out);
+    };
+    const kids = [button(lfo ? 'Back to a line' : 'Make it an LFO', 'Swing about this stretch (or stop)', () => put(lfo ? null : { depth: 0.3, shape: 0, rate: 110, beats: 0, fadeIn: 0, fadeOut: 0 }))];
+    if (lfo) {
+      const SHAPE_NAMES = DSP.curves.SHAPES, kind = make('select', { title: 'Shape of the swing' }, ...SHAPE_NAMES.map((n, i) => new Option(n, i)));
+      kind.value = lfo.shape;
+      kind.onchange = () => put({ ...lfo, shape: Number(kind.value) });
+      const hzAt = (p) => Math.round(0.5 * 4000 ** (p / 1000) * 10) / 10;
+      const long = Math.max(1, Math.round(shape.pts[seg + 1][0] - a[0]));
+      kids.push(kind,
+        range('Rate', { position: (Math.log(Math.max(0.5, lfo.rate) / 0.5) / Math.log(4000)) * 1000 }, (v) => `${hzAt(v.position)} Hz`, (p) => put({ ...lfo, rate: hzAt(p), beats: 0 })),
+        range('Depth', { position: lfo.depth * 1000 }, (v) => `${Math.round(v.position / 10)}%`, (p) => put({ ...lfo, depth: p / 1000 })),
+        range('Fade in', { position: ((lfo.fadeIn || 0) / long) * 1000 }, (v) => `${Math.round((v.position / 1000) * long)} ms`, (p) => put({ ...lfo, fadeIn: Math.round((p / 1000) * long) })),
+        range('Fade out', { position: ((lfo.fadeOut || 0) / long) * 1000 }, (v) => `${Math.round((v.position / 1000) * long)} ms`, (p) => put({ ...lfo, fadeOut: Math.round((p / 1000) * long) })));
+    }
+    kids.push(button(picked.node !== undefined ? 'Delete node' : 'Delete stretch', 'Delete key does the same', deletePicked),
+      button('Delete shape', 'The whole line or curve', () => { const i = picked.i; picked = null; changeShape(i, null); shapeBar(); }));
+    row.replaceChildren(...kids);
+  }
+  // The shapes of the layer being drawn on, over the wave.
+  function drawShapes(g, wave, w, h, ratio) {
+    const list = shapesOf(wave);
+    const X = (ms) => ((toS(ms) - view[0]) / (view[1] - view[0])) * w, Y = (v) => h / 2 - v * (h / 2) * 0.94;
+    list.forEach((shape, i) => {
+      const first = shape.pts[0][0], last = shape.pts[shape.pts.length - 1][0];
+      if (X(last) < 0 || X(first) > w) return;
+      g.strokeStyle = picked && picked.i === i ? '#ffb454' : '#ffe066';
+      g.lineWidth = 1.5 * ratio;
+      g.beginPath();
+      const from = Math.max(0, X(first)), to = Math.min(w, X(last));
+      for (let x = from; ; x += 1) {
+        const at = Math.min(x, to), ms = toMs(view[0] + (at / w) * (view[1] - view[0]));
+        g.lineTo(at, Y(E.valueAt(shape, Math.max(first, Math.min(last, ms)))));
+        if (x >= to) break;
+      }
+      g.stroke();
+      shape.pts.forEach((p, n) => {
+        g.fillStyle = picked && picked.i === i && picked.node === n ? '#ff9d2e' : '#ffffff';
+        g.beginPath();
+        g.arc(X(p[0]), Y(p[1]), 4 * ratio, 0, 2 * Math.PI);
+        g.fill();
+        g.stroke();
+      });
+    });
   }
 
   // ------------------------------------------------------------------- a stroke
@@ -118,6 +302,7 @@ const WaveView = (() => {
     if (tool === 'pencil' || SHAPES.includes(tool)) {
       const s = span(prev, now);
       if (!s) return;
+      settle(d, s.a, s.b);
       const step = hz() / sr;
       const data = values(s.a, s.b, tool === 'pencil' ? s.v : (i) => Math.min(1, Math.abs(s.v(i))) * strength * E.shape(tool, (i - anchor) * step, step, i));
       put(d, d.wave, s.a, () => data);
@@ -125,6 +310,7 @@ const WaveView = (() => {
     }
     const r = radius(), a = Math.max(lo, Math.floor(Math.min(prev.s, now.s)) - r), b = Math.min(hi, Math.ceil(Math.max(prev.s, now.s)) + r + 1);
     if (b <= a) return;
+    settle(d, a, b);
     if (tool === 'erase') {
       edit(d, d.wave, (layer) => P.rub(layer, sr, a, b));
     } else {
@@ -154,6 +340,8 @@ const WaveView = (() => {
       const ease = Math.min(1, Math.min(i - a, b - 1 - i) / (state.sr * 0.002));
       gains[i - a] = 1 + (g - 1) * ease;
     }
+    settle(d, a, b);
+    d.base = d.wave;
     put(d, d.base, a, (c) => { const x = holds(d, d.base, c, a, b); for (let i = 0; i < x.length; i++) x[i] *= gains[i]; return x; });
     refresh(d, a, b);
   }
@@ -162,6 +350,8 @@ const WaveView = (() => {
   function operate(name) {
     if (!find()) return;
     const d = begin(), [a, b] = chosenStretch(), sr = state.sr, half = Math.max(2, Math.round(sr / 8000));
+    settle(d, a, b);
+    d.base = d.wave;
     if (name === 'erase') edit(d, d.wave, (layer) => P.rub(layer, sr, a, b));
     else if (name === 'fill') {
       const step = hz() / sr, data = values(a, b, (i) => 0.5 * strength * E.shape(fill, (i - a) * step, step, i));
@@ -201,7 +391,12 @@ const WaveView = (() => {
     if (event.button !== 0) return;
     event.preventDefault();
     const first = point(event);
-    if (pending) { const d = pending.d; pending = null; return give(d.wave, d.src); } // the click that sets a curve
+    if (pending) { const p = pending; pending = null; draft = p.d; return p.done(); } // the click that sets a curve
+    if (['select', 'pencil', 'line', 'curve'].includes(tool)) {
+      const hit = shapeAt(event);
+      if (hit) return dragShape(hit, event);
+    }
+    if (picked) { picked = null; shapeBar(); render(); }
     if (tool === 'select') {
       const near = per() * 7;
       const fixed = sel && Math.abs(first.s - sel[0]) < near ? sel[1] : sel && Math.abs(first.s - sel[1]) < near ? sel[0] : first.s;
@@ -219,21 +414,26 @@ const WaveView = (() => {
     let prev = first;
     const done = () => { draft = null; if (d.dirty) give(d.wave, d.src); else render(); };
     if (tool === 'line' || tool === 'curve') {
+      const i = shapesOf(d.base).length, [lo, hi] = limits();
       let end = first;
-      const line = (to, bend = 0) => {
-        d.wave = d.base;
-        d.src.forEach((ch, c) => { const s = span(first, end); if (s) ch.set(d.was[c].subarray(s.a, s.b), s.a); });
-        const s = span(first, to);
-        if (!s) return;
-        const data = values(s.a, s.b, (i) => { const t = (i - s.a) / Math.max(1, s.b - 1 - s.a); return s.v(i) + bend * 4 * t * (1 - t); });
-        put(d, d.base, s.a, () => data);
-        refresh(d, s.a, s.b);
+      const ends = (to) => {
+        const p = { s: clamp(first.s, lo, hi), v: first.v }, q = { s: clamp(to.s, lo, hi), v: to.v };
+        return p.s <= q.s ? [p, q] : [q, p];
+      };
+      // A line is two nodes; a curve has a third at its middle, drawn to where the pointer is.
+      const line = (to, middle) => {
+        const [p, q] = ends(to);
+        if (q.s - p.s < 2) return;
+        const pts = middle === undefined ? [[toMs(p.s), p.v, 0], [toMs(q.s), q.v, 0]]
+          : [[toMs(p.s), p.v, -0.35], [toMs((p.s + q.s) / 2), middle, 0.35], [toMs(q.s), q.v, 0]];
+        setShape(d, i, { pts });
         end = to;
       };
       return drag((e) => { line(point(e)); render(); }, () => {
-        if (tool === 'line' || !d.dirty) return done();
+        const finish = () => { draft = null; if (d.dirty) { picked = { i, seg: 0 }; give(d.wave, d.src); shapeBar(); } else render(); };
+        if (tool === 'line' || !d.dirty) return finish();
         draft = null;
-        pending = { d, move: (e) => { const p = point(e); line(end, p.v - (first.v + end.v) / 2); render(); } };
+        pending = { d, move: (e) => { line(end, point(e).v); render(); }, done: finish };
         status('Move to bend the curve, then click. Esc gives it up.');
       });
     }
@@ -450,6 +650,7 @@ const WaveView = (() => {
     if (l && l.mode !== 'replace') {
       for (const s of l.ch[0].spans) if (s.at < view[1] && s.at + s.data.length > view[0]) trace(g, s.data, s.at, w, h, 'rgba(255,157,46,.85)', ratio);
     }
+    drawShapes(g, wave, w, h, ratio);
     if (draft && draft.gains) {
       g.strokeStyle = '#ffe066';
       g.lineWidth = 2 * ratio;
@@ -543,10 +744,11 @@ const WaveView = (() => {
       make('div', { id: 'wvLayers' }),
       make('div', { className: 'wvMain' },
         make('div', { id: 'wvTools', className: 'wvRow' }, ...TOOLS.map(([id, text, title]) => {
-          const b = button(text, title, () => { tool = id; if (pending) { pending = null; } panel(); render(); });
+          const b = button(text, title, () => { tool = id; if (pending) { pending = null; } picked = null; shapeBar(); panel(); render(); });
           b.dataset.tool = id;
           return b;
         })),
+        make('div', { id: 'wvShape', className: 'wvRow', hidden: true }),
         make('div', { className: 'wvRow' },
           slider('Brush', 1, 120, size, (v) => { size = v; }), slider('Strength', 1, 100, 100, (v) => { strength = v / 100; }),
           make('label', { title: 'Pitch of the painted waves' }, 'Pitch ', select('wvPitch', 'Pitch of the painted waves', notes, note, (v) => { note = Number(v); })),
@@ -559,6 +761,8 @@ const WaveView = (() => {
         strip, make('div', { className: 'wvStage' }, canvas, over), mini));
     el('dock').before(box);
     canvas.addEventListener('pointerdown', down);
+    canvas.addEventListener('dblclick', twice);
+    canvas.addEventListener('contextmenu', (e) => { const hit = shapeAt(e); if (!hit) return; e.preventDefault(); picked = hit; shapeBar(); render(); });
     canvas.addEventListener('pointermove', (e) => { if (pending) pending.move(e); });
     canvas.addEventListener('wheel', wheel, { passive: false });
     canvas.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
@@ -579,7 +783,7 @@ const WaveView = (() => {
     if (!box) build();
     const same = on && on.clip === clip;
     on = { track, clip, at: clip.at, from: clip.from, len: clip.len };
-    if (!same) chosen = 0;
+    if (!same) { chosen = 0; picked = null; }
     const fresh = !same;
     win = null;
     sel = null;
@@ -625,6 +829,7 @@ const WaveView = (() => {
       if (sel && sel[1] > clip.src[0].length) sel = null;
       seen = { clip, src: clip.src, key };
       panel();
+      shapeBar();
       render();
     } else head();
   }, 120);
@@ -663,7 +868,7 @@ const WaveView = (() => {
       if (pending) { pending = null; render(); }
       else if (sel) { sel = null; panel(); render(); }
       else close();
-    } else if ((key === 'delete' || key === 'backspace') && inside) operate('erase');
+    } else if ((key === 'delete' || key === 'backspace') && inside) { if (!deletePicked()) operate('erase'); }
     else return;
     e.preventDefault();
     e.stopPropagation();
