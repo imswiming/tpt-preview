@@ -98,6 +98,25 @@
   #dock { flex: none; height: 262px; min-height: min(230px, 45vh); display: flex; gap: 3px; padding: 4px; overflow-x: auto; overflow-y: hidden; background: #0e1013; border-top: 2px solid #000; }
   .device { flex: none; display: flex; flex-direction: column; background: #262a31; border: 1px solid #000; border-radius: var(--radius-s); min-width: 250px; max-width: 640px; overflow: hidden; }
   .device.wide { width: 560px; }
+  /* The drum machine's card (beatui.js): the looper's bar and grid, with drum rows. */
+  #dock .device.drumDock > .body { display: flex; flex-direction: column; gap: 4px; width: 815px; max-width: none; overflow: hidden; }
+  #dock .device.drumDock.hasMods > .body { grid-column: 1; }
+  .drumDock .sxBar { flex: none; gap: 4px; font-size: 11px; white-space: nowrap; }
+  .drumDock .sxBar button, .drumDock .sxBar select { font-size: 11px; padding: 1px 5px; min-width: 0; }
+  .drumDock .sxBar > * { flex: none; }
+  .drumDock .sxBar select { width: auto; }
+  .drumDock .sxBar > select:first-child { width: 100px; }
+  .drumDock .sxBar > select:nth-last-child(2) { width: 66px; }
+  .drumDock .sxGrid { flex: 0 1 auto; min-height: 32px; max-height: 127px; }
+  .drumDock .sxGrid button.gone, .drumDock .sxGrid button.gone + * { font-size: 9px; }
+  .drumDock .sxGrid button.label.picked { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .drumDock .sxGrid button.has { --shot: var(--accent); }
+  .drumDock .sxGrid button.has:not(.acc) { opacity: .82; }
+  .drumDock .sxGrid button.muted { color: var(--accent); }
+  .drumKnobs { flex: none; display: flex; justify-content: space-between; gap: 4px; }
+  #dock .drumKnobs label { display: flex; flex-direction: column; align-items: center; gap: 0; font-size: 10px; min-width: 52px; }
+  #dock .drumKnobs label output { font-size: 10px; text-align: center; }
+  .drumKnobs .knob svg { width: 24px; height: 24px; }
   .device.reverbDevice { width: 660px; max-width: none; min-width: 650px; resize: horizontal; overflow: hidden; }
   .device.reverbDevice > .body { --tint: #7ff6ff; --deep: #4aa9b0; display: flex; flex-wrap: wrap; align-items: flex-start; align-content: flex-start; gap: 4px 12px; padding: 5px 8px; }
   .device.reverbDevice > .body.oldSchool { --tint: #ffc457; --deep: #a9702c; background: #3a2d20; }

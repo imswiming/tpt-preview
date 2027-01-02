@@ -1215,11 +1215,13 @@ function subsDevices(track) {
   }
   const device = make('section', { className: 'device subs' }, make('div', { className: 'title', textContent: track.instrument === 'Note edit' ? 'Notes' : 'Tracks in this instrument' }),
     make('div', { className: 'body' }, list, make('small', { textContent: 'Pick one to give that sound effects of its own. The chain to the right is the whole instrument.' })));
-  if (picked === null || !keys.includes(picked)) return [device];
+  // (The drum machine's card has a row for each sound: no list beside it.)
+  const listed = BeatUI.compactFor(track) ? [] : [device];
+  if (picked === null || !keys.includes(picked)) return listed;
   const sub = track.subs[picked] = track.subs[picked] || { fx: [] };
   const view = { fx: sub.fx, owner: track, key: picked, name: subLabel(track, picked) };
   const add = AddMenu.effectButton(`+ Add effect to ${view.name}…`, Engine.FX, (type) => { sub.fx.push(newEffect(type)); chainChanged(); }, ['map', 'bandsplit', 'duck']);
-  return [device, ...FxGroup.arrange(view, sub.fx.map((fx, i) => { const d = effectDevice(view, fx, i); d.classList.add('subFx'); return d; })),
+  return [...listed, ...FxGroup.arrange(view, sub.fx.map((fx, i) => { const d = effectDevice(view, fx, i); d.classList.add('subFx'); return d; })),
     make('section', { className: 'device add subFx' }, make('div', { className: 'title', textContent: `Effects for ${view.name}` }), make('div', { className: 'body' }, add))];
 }
 

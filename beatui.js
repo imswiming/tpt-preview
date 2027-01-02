@@ -131,6 +131,16 @@ const BeatUI = (() => {
     setLoop(range);
   }
 
+  // A click on a hit already there plays it; a second one straight after takes it out.
+  let lastHit = null;
+  function again(ch, i) {
+    const key = `${track.id}:${seqNow().at}:${ch}:${i}`, twice = !!lastHit && lastHit.key === key && performance.now() - lastHit.at < 400;
+    lastHit = twice ? null : { key, at: performance.now() };
+    return twice;
+  }
+  const audition = (ch) => playNote(track, B.BASE + ch, 0.5, 1.5);
+  const drop = (ch, i) => steps((s) => { const r = s.patterns[s.at].rows[ch]; r.t &= ~(1 << i); r.a &= ~(1 << i); r.f &= ~(1 << i); });
+
   function hear(ch) {
     if (sampled()) return;
     if (!source) playNote(track, single() ? kit().root : B.BASE + ch, 0.5, single() ? 3 : 1.5);
@@ -444,44 +454,53 @@ const BeatUI = (() => {
   };
 
   let addUnder = null; // the "+" under the step grid: the same list as "+ Add sound…"
+  const soundGroups = () => Object.entries(B.SOUNDS).map(([category, list]) => {
+    const set = make('optgroup', { label: category });
+    set.append(...list.map((s) => new Option(s.name, s.name)));
+    return set;
+  });
+  function addSound(name) {
+    const ch = kit().channels.length;
+    if (ch >= B.MOST) return;
+    sounds((k) => {
+      k.channels.push(B.sound(name));
+      k.mute[ch] = false;
+      k.seq = { ...k.seq, patterns: k.seq.patterns.map((p) => B.widen(p, ch + 1)) };
+    });
+    morphing = null;
+    chosen = ch;
+    if (track.subSel != null) track.subSel = String(B.BASE + ch);
+    notesChanged(track);
+    show();
+    showRoll();
+    hear(ch);
+  }
+  function removeSound(gone) {
+    rekey((c, l) => (c === gone ? null : [c > gone ? c - 1 : c, l]));
+    const left = B.without(kit(), track.notes, gone);
+    morphing = null;
+    track.kit = left.kit;
+    track.notes = left.notes;
+    // (The effects chains of the sounds after it move up with them.)
+    if (track.subs) {
+      track.subs = Object.fromEntries(Object.entries(track.subs).filter(([key]) => Number(key) !== B.BASE + gone)
+        .map(([key, v]) => [Number(key) > B.BASE + gone ? String(Number(key) - 1) : key, v]));
+    }
+    chosen = Math.min(chosen > gone ? chosen - 1 : chosen, left.kit.channels.length - 1);
+    if (track.subSel != null) track.subSel = String(B.BASE + chosen);
+    notesChanged(track);
+    show();
+    showRoll();
+  }
   function header() {
     addUnder = null;
-    const groups = Object.entries(B.SOUNDS).map(([category, list]) => {
-      const set = make('optgroup', { label: category });
-      set.append(...list.map((s) => new Option(s.name, s.name)));
-      return set;
-    });
+    const groups = soundGroups();
     if (single()) return singleHeader(groups);
     // (A kit of eight leaves any sounds added beyond them as they are.)
     const newKit = (channels) => { morphing = null; sounds((k) => { k.channels = [...channels, ...k.channels.slice(channels.length)]; }); notesChanged(track); show(); };
-    const add = (name) => {
-      const ch = kit().channels.length;
-      if (ch >= B.MOST) return;
-      sounds((k) => {
-        k.channels.push(B.sound(name));
-        k.mute[ch] = false;
-        k.seq = { ...k.seq, patterns: k.seq.patterns.map((p) => B.widen(p, ch + 1)) };
-      });
-      morphing = null;
-      chosen = ch;
-      notesChanged(track);
-      show();
-      showRoll();
-      hear(ch);
-    };
+    const add = addSound;
     if (kit().channels.length < B.MOST) addUnder = () => picker('Add another sound to the kit', '+', groups.map((g) => g.cloneNode(true)), add);
-    const remove = () => {
-      const gone = chosen;
-      rekey((c, l) => (c === gone ? null : [c > gone ? c - 1 : c, l]));
-      const left = B.without(kit(), track.notes, chosen);
-      morphing = null;
-      track.kit = left.kit;
-      track.notes = left.notes;
-      chosen = Math.min(chosen, left.kit.channels.length - 1);
-      notesChanged(track);
-      show();
-      showRoll();
-    };
+    const remove = () => removeSound(chosen);
     const morph = make('input', { type: 'range', min: 0, max: 1, step: 0.01, value: morphing ? morphing.at : 0, disabled: !morphing });
     morph.knobDefault = 0;
     morph.oninput = () => { morphing.at = Number(morph.value); sounds((k) => { k.channels = B.morph(morphing.from, morphing.to, morphing.at); }); };
@@ -517,14 +536,15 @@ const BeatUI = (() => {
     const pad = (el, ch) => (sampled() ? el : takesFiles(el, ch));
     return Array.from({ length: count() }, (_, ch) => pad(make('div', { className: `beatCh${ch === picked() ? ' on' : ''}` },
       make('button', { className: 'name', onclick: () => { if (sampled()) choose(ch); else { chosen = ch; hear(ch); show(); } } }, make('b', { textContent: ch + 1 }), nameOf(ch)),
-      make('button', { textContent: 'M', title: 'Mute only this channel; Shift+click for several', className: muted(ch) ? 'muted' : '', onclick: (event) => {
-        const all = Array.from({ length: count() }, (_, i) => i), next = switched(all, ch, muted, event);
-        if (sampled()) { const mute = (track.sample.mute || []).slice(); next.forEach((on, i) => { mute[i] = on; }); track.sample.mute = mute; }
-        else sounds((k) => { next.forEach((on, i) => { k.mute[i] = on; }); });
-        notesChanged(track);
-        show();
-      } })), ch));
+      muteButton(ch)), ch));
   }
+  const muteButton = (ch) => make('button', { textContent: 'M', title: 'Mute only this channel; Shift+click for several', className: muted(ch) ? 'muted' : '', onclick: (event) => {
+    const all = Array.from({ length: count() }, (_, i) => i), next = switched(all, ch, muted, event);
+    if (sampled()) { const mute = (track.sample.mute || []).slice(); next.forEach((on, i) => { mute[i] = on; }); track.sample.mute = mute; }
+    else sounds((k) => { next.forEach((on, i) => { k.mute[i] = on; }); });
+    notesChanged(track);
+    show();
+  } });
 
   // This pattern's steps, accents, fills and length, put over another letter's.
   const copied = (p) => ({ ...p, rows: p.rows.map((r) => ({ ...r })) });
@@ -556,12 +576,24 @@ const BeatUI = (() => {
     const row = (ch, key, label) => make('div', { className: `beatRow ${key}` },
       make('span', key === 't' ? { textContent: label, className: 'pick', title: 'Show this sound’s settings, and play it', onclick: () => choose(ch) } : { textContent: label }), ...Array.from({ length: 16 }, (_, i) => make('button', {
       className: `${(p.rows[ch][key] >> i) & 1 ? 'on' : ''}${i >= p.len ? ' past' : ''}${i % 4 === 0 ? ' beat' : ''}`,
-      onclick: () => steps((s) => {
-        const r = s.patterns[s.at].rows[ch];
-        r[key] ^= 1 << i;
-        if (key !== 't' && (r[key] >> i) & 1) r.t |= 1 << i; // an accent or a fill needs its hit
-        if (key === 't' && !((r.t >> i) & 1)) { r.a &= ~(1 << i); r.f &= ~(1 << i); }
-      }),
+      onclick: () => {
+        const hit = (p.rows[ch].t >> i) & 1;
+        if (key === 't' && hit && !sampled()) {
+          if (again(ch, i)) { drop(ch, i); return; }
+          chosen = ch;
+          audition(ch);
+          show();
+          return;
+        }
+        steps((s) => {
+          const r = s.patterns[s.at].rows[ch];
+          r[key] ^= 1 << i;
+          if (key !== 't' && (r[key] >> i) & 1) r.t |= 1 << i; // an accent or a fill needs its hit
+          if (key === 't' && !((r.t >> i) & 1)) { r.a &= ~(1 << i); r.f &= ~(1 << i); }
+        });
+        if (key === 't' && !hit && !sampled()) audition(ch);
+      },
+      oncontextmenu: (e) => { e.preventDefault(); if ((p.rows[ch].t >> i) & 1) drop(ch, i); },
     })));
     const num = (label, value, min, max, set, title) => {
       const input = make('input', { type: 'number', min, max, value, style: 'width:56px' });
@@ -594,7 +626,7 @@ const BeatUI = (() => {
   }
 
   function show() {
-    if (!panel || panel.hidden) return;
+    if (!panel || panel.hidden) { if (card && card.isConnected) showChain(); return; }
     const head = make('div', { className: 'beatHead' }, ...(sampled() ? [make('strong', { textContent: 'STEP PADS' }), make('span', { textContent: track.name }), notesButton(picked()), ...transport('Normal pads')] : header()));
     const bars = single() ? [] : sequencer();
     // (The swing slider only takes effect once let go, or the screen would be remade under the pointer.)
@@ -616,6 +648,19 @@ const BeatUI = (() => {
   const look = () => (sampled() ? `${picked()}|${Array.from({ length: count() }, (_, i) => nameOf(i)).join('|')}` : '');
   let shown = '';
 
+  // The step of the pattern shown that is being played, or -1.
+  function stepNow(seq) {
+    if (!source) return -1;
+    const rate = B.RATES[seq.rate][1], { bpm, offset } = grid();
+    let beats = (position() / state.sr - offset) * (bpm / 60);
+    for (let n = 0; n < seq.loops * seq.chain.length && beats >= 0; n++) {
+      const which = seq.chain[n % seq.chain.length], long = seq.patterns[which].len * rate;
+      if (beats < long) return which === seq.at ? Math.floor(beats / rate) : -1;
+      beats -= long;
+    }
+    return -1;
+  }
+
   // Lights the step being played.
   function follow() {
     if (!panel || panel.hidden) return;
@@ -623,17 +668,7 @@ const BeatUI = (() => {
     if (single()) return;
     keepChain();
     if (look() !== shown) { show(); return; }
-    const seq = seqNow(), rate = B.RATES[seq.rate][1];
-    let step = -1;
-    if (source) {
-      const { bpm, offset } = grid();
-      let beats = (position() / state.sr - offset) * (bpm / 60);
-      for (let n = 0; n < seq.loops * seq.chain.length && beats >= 0; n++) {
-        const which = seq.chain[n % seq.chain.length], long = seq.patterns[which].len * rate;
-        if (beats < long) { if (which === seq.at) step = Math.floor(beats / rate); break; }
-        beats -= long;
-      }
-    }
+    const step = stepNow(seqNow());
     if (step === shownStep) return;
     shownStep = step;
     for (const row of panel.querySelectorAll('.beatRow')) [...row.querySelectorAll('button')].forEach((b, i) => b.classList.toggle('now', i === step));
@@ -701,6 +736,108 @@ const BeatUI = (() => {
     show();
   }
 
+  // ------------------------------------------------------------ the card in the dock
+  // The drum machine in small: the same kit and patterns as the full screen, one row a sound.
+  let card = null;
+  const LETTERS = 'abcdefghijkl';
+  function compact(t, pick) {
+    endChain();
+    track = t;
+    const n = kit().channels.length;
+    if (t.subSel != null && Number(t.subSel) >= B.BASE && Number(t.subSel) < B.BASE + n) chosen = Number(t.subSel) - B.BASE;
+    chosen = Math.max(0, Math.min(chosen, n - 1));
+    const seq = seqNow(), p = B.widen(seq.patterns[seq.at], n);
+    const select = (title, value, options, take) => {
+      const el = make('select', { title }, ...options.map(([v, text]) => new Option(text, v)));
+      el.value = value;
+      el.onchange = () => take(Number(el.value));
+      return el;
+    };
+    const button = (textContent, title, onclick, className = '') => make('button', { textContent, title, onclick, className });
+    const chooseRow = (ch) => { chosen = ch; t.subSel = String(B.BASE + ch); showChain(); audition(ch); };
+    // A click on an empty step puts a hit there; on a hit it plays it. Either way that sound is picked
+    // and heard through its effects. Double-click or right-click takes a hit out.
+    const press = (ch, i) => {
+      const hit = (p.rows[ch].t >> i) & 1;
+      chosen = ch;
+      t.subSel = String(B.BASE + ch);
+      if (hit && again(ch, i)) { drop(ch, i); return; }
+      if (hit) showChain();
+      else steps((s) => { s.patterns[s.at].rows[ch].t |= 1 << i; });
+      audition(ch);
+    };
+    const lengths = [...new Set([4, 6, 8, 12, 16, p.len])].sort((a, b) => a - b);
+    const turn = (by) => steps((s) => { s.at = (s.at + by + 12) % 12; });
+    const add = picker('Add a sound from any preset as a new row', '+ Row', n >= B.MOST ? [] : soundGroups(), addSound);
+    const bar = make('div', { className: 'sxBar' }, pick,
+      select('Steps in this pattern', p.len, lengths.map((v) => [v, `${v} steps`]), (v) => steps((s) => { s.patterns[s.at].len = v; })),
+      select('Length of a step', seq.rate, B.RATES.map(([name], i) => [i, name]), (v) => steps((s) => { s.rate = v; })),
+      select('Swing', seq.swing, [...new Set([0, 0.2, 0.33, 0.5, 0.66, seq.swing])].sort().map((v) => [v, `swing ${Math.round(v * 100)}%`]), (v) => steps((s) => { s.swing = v; })),
+      button('‹', 'The pattern before', () => turn(-1)),
+      make('span', { textContent: `Pattern ${LETTERS[seq.at]}${seq.chain.includes(seq.at) ? '' : ' (not in chain)'}` }),
+      button('›', 'The pattern after', () => turn(1)),
+      button('Copy on', 'Copy this pattern over the next one and show it', () => steps((s) => {
+        const next = (s.at + 1) % 12;
+        s.patterns[next] = { ...s.patterns[next], len: s.patterns[s.at].len, rows: s.patterns[s.at].rows.map((r) => ({ ...r })) };
+        s.at = next;
+      })),
+      button('🎲 Randomise', 'Change a few steps of this pattern', () => steps((s) => { s.patterns[s.at] = B.alter(s.patterns[s.at]); })),
+      add,
+      button('Open the drum machine', 'The full screen: every setting, layers, accents and fills', () => open(t)));
+    const rows = make('div', { className: 'sxGrid' });
+    rows.style.gridTemplateColumns = `110px 18px 18px repeat(${p.len}, minmax(0, 1fr))`;
+    for (let ch = 0; ch < n; ch++) {
+      const name = button(`${ch + 1} ${nameOf(ch)}`, 'Pick and hear this sound; its own effects show to the right', () => chooseRow(ch), `label${ch === chosen ? ' picked' : ''}`);
+      takesFiles(name, ch);
+      const gone = button('×', 'Delete this row: the sound, its steps and its notes', () => removeSound(ch), 'gone');
+      gone.disabled = n < 2;
+      rows.append(name, muteButton(ch), gone);
+      const r = p.rows[ch];
+      for (let i = 0; i < p.len; i++) {
+        const hit = (r.t >> i) & 1;
+        const cell = button(hit && (r.f >> i) & 1 ? '≡' : '', `${nameOf(ch)}, step ${i + 1}: ${hit ? 'click to hear it, double-click or right-click to clear' : 'click to add a hit'}`, () => press(ch, i), `${Math.floor(i / 4) % 2 ? 'beat' : ''}${hit ? ' has' : ''}${hit && (r.a >> i) & 1 ? ' acc' : ''}`);
+        cell.oncontextmenu = (e) => { e.preventDefault(); if (hit) { chosen = ch; drop(ch, i); } };
+        cell.dataset.step = i;
+        rows.append(cell);
+      }
+    }
+
+    // The main settings of the sound picked (of its layer last shown in the full screen).
+    const ch = chosen, at = current(), c = layer();
+    const targets = new Map(ModRack.ofInstrument(t).map((x) => [x.key, x]));
+    const s = (label, key, min, max, opts = {}) => modulable(slider(label, c[key] ?? B.PLAIN[key], min, max, (v) => editLayer(ch, at, (x) => { x[key] = v; }), { home: (c.sample ? B.SAMPLE : B.sound(c.name))[key], ...opts, done: () => hear(ch) }), targets.get(`drum:${ch}:${at}:${key}`));
+    const hz = (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${v.toFixed(0)}`), ms = (v) => (v >= 1000 ? `${(v / 1000).toFixed(2)}s` : `${v.toFixed(0)}ms`);
+    const pct = (v) => `${Math.round(v * 100)}%`, db = (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}dB`;
+    const pan = s('Pan', 'pan', -1, 1, { show: (v) => (v ? `${v < 0 ? 'L' : 'R'}${Math.round(Math.abs(v) * 100)}` : 'C') });
+    const level = s('Level', 'level', -36, 12, { show: db });
+    const knobRow = make('div', { className: 'drumKnobs' }, ...(c.sample
+      ? [s('Tune', 'tune', -48, 48, { show: (v) => `${v.toFixed(0)}st` }), s('Start', 'start', 0, 1, { show: pct }), s('End', 'end', 0, 1, { show: pct }), s('Attack', 'sA', 0, 2000, { show: ms }), s('Decay', 'decay', 0, 6000, { show: (v) => (v ? ms(v) : 'off') }), level, pan]
+      : [s('Freq', 'freq', 20, 20000, { log: true, show: hz }), s('Attack', 'oA', 0, 1500, { show: ms }), s('Decay', 'oD', 10, 3000, { log: true, show: ms }), s('Noise Hz', 'nFreq', 40, 18000, { log: true, show: hz }),
+        s('Noise dec', 'nD', 5, 3000, { log: true, show: ms }), s('Osc/noise', 'mix', 0, 1, { show: pct }), s('Dist', 'dist', 0, 1, { show: pct }), level, pan]));
+
+    card = make('section', { className: 'device drumDock' }, make('div', { className: 'title', textContent: 'Drum machine' }),
+      make('div', { className: 'body' }, bar, rows, knobRow));
+    card.append(ModRack.panel(t, 'instrument', ModRack.ofInstrument(t), []));
+    card.classList.add('hasMods');
+    // The step being played is lit; steps written from elsewhere (a recorded hit) are taken up.
+    const mine = card, drawn = kit().seq;
+    let last = -1, seen = false;
+    const tick = () => {
+      if (!mine.isConnected) { if (!seen) requestAnimationFrame(tick); seen = true; return; }
+      seen = true;
+      if (card !== mine || track !== t) return;
+      if (t.kit.seq !== drawn) { showChain(); return; }
+      const step = stepNow(t.kit.seq);
+      if (step !== last) {
+        last = step;
+        for (const cell of rows.children) cell.classList.toggle('now', cell.dataset.step !== undefined && Number(cell.dataset.step) === step);
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    return card;
+  }
+
   function device(t, pick) {
     soundOf(t);
     if (t.instrument === 'Drum sound') {
@@ -709,6 +846,8 @@ const BeatUI = (() => {
           make('small', { textContent: `${t.drum.channels[0].name}, higher or lower with each note: as it was at middle C.` }),
           ModRack.panel(t, 'instrument', ModRack.ofInstrument(t), [])));
     }
+    if (!panel || panel.hidden) return compact(t, pick);
+    // (Under the full screen the card would only say again what is above it.)
     return make('section', { className: 'device' }, make('div', { className: 'title', textContent: 'Drum machine' }),
       make('div', { className: 'body' }, make('label', {}, 'Sound ', pick), make('button', { textContent: 'Open the drum machine', onclick: () => open(t) }),
         make('small', { textContent: `${t.kit.channels.length} synthesised drums and a pattern sequencer, which writes this track’s notes. Right-click a drum’s knob to modulate it.` }),
@@ -729,5 +868,5 @@ const BeatUI = (() => {
     open(t);
   };
 
-  return { device, open, close, patFor: (t) => (panel && !panel.hidden && track === t && !sampled() ? kit().seq.at : undefined), showing: (t) => !!panel && !panel.hidden && track === t };
+  return { device, open, close, compactFor: (t) => t.instrument === 'Eight drum' && (!panel || panel.hidden), patFor: (t) => (panel && !panel.hidden && track === t && !sampled() ? kit().seq.at : undefined), showing: (t) => !!panel && !panel.hidden && track === t };
 })();
