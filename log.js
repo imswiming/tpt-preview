@@ -17,69 +17,127 @@ const AppLog = (() => {
     .replace(/(^|[\s('"=])(?:\/[\w.~%-]+)+\//g, '$1')
     .slice(0, 2000);
 
-  // Kept by the browser, so a reload or a crash doesn't lose them.
+  // Kept by the browser, so a reload or a crash doesn't lose them. Several tabs share the store, so
+  // each adds its own lines to what is there rather than replacing it.
   const KEY = 'daw.log';
+  const TAB = Math.random().toString(36).slice(2, 8);
+  let count = 0;
   const native = () => window.__JUCE__?.backend;
-  try {
-    const kept = JSON.parse(localStorage.getItem(KEY));
-    if (Array.isArray(kept)) entries.push(...kept.slice(-500));
-  } catch (e) { /* no storage, or not ours */ }
+  const stored = () => {
+    try {
+      const kept = JSON.parse(localStorage.getItem(KEY));
+      if (Array.isArray(kept)) return kept.map((e) => (e.id ? e : { ...e, id: `${e.day} ${e.at} ${e.what}` }));
+    } catch (e) { /* no storage, or not ours */ }
+    return [];
+  };
+  entries.push(...stored().slice(-500));
   let keeping = 0;
-  const keep = () => {
+  // fresh: a different file has been picked, so nothing counts as written yet.
+  const keep = (fresh) => {
     clearTimeout(keeping);
     keeping = 0;
-    try { localStorage.setItem(KEY, JSON.stringify(entries)); } catch (e) { /* full or blocked */ }
+    const all = new Map(stored().map((e) => [e.id, e]));
+    if (fresh) [...all.values(), ...entries].forEach((e) => { delete e.saved; });
+    for (const e of entries) {
+      if (all.get(e.id)?.saved) e.saved = 1;
+      all.set(e.id, e);
+    }
+    const when = (e) => `${e.day} ${e.at}`;
+    const merged = [...all.values()].sort((a, b) => when(a).localeCompare(when(b))).slice(-500);
+    try { localStorage.setItem(KEY, JSON.stringify(merged)); } catch (e) { /* full or blocked */ }
   };
 
-  // The file: the desktop program's, or the one picked in the browser.
-  let handle = null, paused = false, sending = 0, writing = null, show = () => {};
-  const MOST = 2e6;
+  // The file: the desktop program's, or the one picked in the browser. The browser copies the whole
+  // file to add to it (in its own process, not holding up the page), so a big one is written less often.
+  let handle = null, paused = false, failing = '', sending = 0, due = 0, size = 0, writing = null, show = () => {};
+  const MOST = 50e6;
   const unsaved = () => entries.filter((e) => !e.saved);
   const write = async (batch) => {
     const text = `${batch.map(line).join('\n')}\n`;
-    if (native()) {
-      native().emitEvent('host', { type: 'log', text });
-      return;
-    }
     const file = await handle.getFile();
     const stream = await handle.createWritable({ keepExistingData: true });
-    // One file is all the page may write to, so when it gets big the older half is dropped.
+    // Past 50 MB the oldest tenth goes. (One picked file is all the page may write to, so it
+    // can't put an old one by beside it.)
+    let from = file.size;
     if (file.size > MOST) {
+      const rest = file.slice(file.size - MOST * 0.9);
+      from = rest.size;
       await stream.truncate(0);
-      await stream.write(await file.slice(file.size - MOST / 2).text());
+      await stream.write(rest);
     } else await stream.seek(file.size);
     await stream.write(text);
     await stream.close();
+    size = from + text.length;
+  };
+  // One tab at a time, or two copying the file at once would lose the other's lines.
+  const alone = (run) => (navigator.locks ? navigator.locks.request('daw-log-file', run) : run());
+  const save = async () => {
+    if (native()) {
+      const batch = unsaved();
+      native().emitEvent('host', { type: 'log', text: `${batch.map(line).join('\n')}\n` });
+      batch.forEach((e) => { e.saved = 1; });
+      return keep();
+    }
+    await alone(async () => {
+      const done = new Set(stored().filter((e) => e.saved).map((e) => e.id));
+      entries.forEach((e) => { if (done.has(e.id)) e.saved = 1; });
+      const batch = unsaved();
+      if (!batch.length || !handle) return;
+      await write(batch);
+      batch.forEach((e) => { e.saved = 1; });
+      keep();
+    });
   };
   const flush = () => {
     clearTimeout(sending);
     sending = 0;
     if (writing || paused || !(native() || handle)) return writing;
-    const batch = unsaved();
-    if (!batch.length) return null;
-    writing = write(batch).then(() => {
-      batch.forEach((e) => { e.saved = 1; });
-      keep();
+    if (!unsaved().length) return null;
+    writing = save().then(() => {
       writing = null;
+      if (failing) { failing = ''; show(); add('log file: saving again'); }
       if (unsaved().length) later();
-    }, () => {
+    }, async (error) => {
+      let may = 'granted';
+      try { may = await handle.queryPermission({ mode: 'readwrite' }); } catch (e) { /* treat as a passing fault */ }
       writing = null;
-      paused = true;
+      // A file another program has hold of (a sync folder, say) is tried again; only a permission
+      // taken back needs a click.
+      if (may !== 'granted') paused = true;
+      else {
+        const first = !failing;
+        failing = error?.name || 'error';
+        if (first) add(`ERROR log file could not be written (${failing}: ${error?.message || ''}); trying again`);
+        clearTimeout(sending);
+        due = Date.now() + 10000;
+        sending = setTimeout(flush, 10000);
+      }
       show();
     });
     return writing;
   };
-  const later = () => { if (!sending && (native() || handle)) sending = setTimeout(flush, native() ? 300 : 1500); };
+  const later = (soon) => {
+    if (!(native() || handle)) return;
+    let wait = native() ? 300 : size < 2e6 ? 1500 : size < 10e6 ? 10000 : 60000;
+    if (soon) wait = Math.min(wait, 5000);
+    if (!native() && unsaved().length >= 300) wait = 1500; // before the oldest fall off the list
+    if (sending && due <= Date.now() + wait) return;
+    clearTimeout(sending);
+    due = Date.now() + wait;
+    sending = setTimeout(flush, wait);
+  };
   addEventListener('pagehide', () => { keep(); flush(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
 
   const add = (what, ms) => {
     const now = new Date();
-    const entry = { day: now.toLocaleDateString('sv'), at: now.toLocaleTimeString([], { hour12: false }), what: clean(what), ms };
+    const entry = { id: `${TAB}.${++count}`, day: now.toLocaleDateString('sv'), at: now.toLocaleTimeString([], { hour12: false }), what: clean(what), ms };
     entries.push(entry);
     if (entries.length > 500) entries.shift();
-    if (entry.what.startsWith('ERROR')) keep();
-    else if (!keeping) keeping = setTimeout(keep, 300);
-    later();
+    const failed = entry.what.startsWith('ERROR');
+    if (failed) keep();
+    else if (!keeping) keeping = setTimeout(() => keep(), 300);
+    later(failed);
     if (list && !list.parentElement.hidden) {
       const low = list.scrollTop + list.clientHeight >= list.scrollHeight - 4;
       list.append(Object.assign(document.createElement('div'), { textContent: line(entry), className: ms > 1000 ? 'slow' : '' }));
@@ -136,14 +194,15 @@ const AppLog = (() => {
     new MutationObserver(() => add(`status: ${status.textContent}`)).observe(status, { childList: true });
     saveToFile(panel, status);
     panel.querySelector('#logClose').onclick = () => { panel.hidden = true; };
-    panel.querySelector('#logClear').onclick = () => { entries.length = 0; keep(); fill(); };
+    panel.querySelector('#logClear').onclick = () => { entries.length = 0; localStorage.removeItem(KEY); fill(); };
     panel.querySelector('#logCopy').onclick = () => navigator.clipboard?.writeText(entries.map(line).join('\n'));
     // The page's own date is the nearest thing to a version: it changes with every publish.
     add(`page loaded (${native() ? 'desktop app' : 'web'}, files dated ${document.lastModified})`);
   });
 
-  // "Save log to a file…": the user picks a file once; the browser remembers it (in IndexedDB) and
-  // later visits carry on by themselves where it allows that, or after one click where it asks again.
+  // "Save log to a new file…" / "Add log to an existing file…": the user picks a file once; the browser
+  // remembers it (in IndexedDB), also while saving is off, and later visits carry on by themselves where
+  // it allows that, or after one click where it asks again.
   function saveToFile(panel, status) {
     if (native() || !window.showSaveFilePicker) return;
     const store = (run) => new Promise((done, fail) => {
@@ -157,57 +216,242 @@ const AppLog = (() => {
         change.onabort = () => { db.close(); fail(change.error); };
       };
     });
-    const button = Object.assign(document.createElement('button'), { id: 'logFile' });
+    const make = (id, textContent, title) => Object.assign(document.createElement('button'), { id, textContent, title });
+    const button = make('logFile', '', '');
+    const fresh = make('logFileNew', 'Save log to a new file…', 'The log is added to it from then on. Choosing a file that already exists empties it: use “Add log to an existing file…” for that');
+    const other = make('logFileOpen', 'Add log to an existing file…', 'Adds to the end of the file; nothing in it is removed');
     const resume = Object.assign(document.createElement('button'), { id: 'logResume', hidden: true });
     resume.style.cssText = 'position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 60; padding: 10px 16px; background: #ffb454; color: #111; border: 0; border-radius: 8px; box-shadow: 0 4px 18px #000a;';
-    status.before(button);
+    status.before(button, fresh, other);
     document.body.append(resume);
+    let last = null; // the file saved to before it was turned off
     show = () => {
-      button.textContent = handle ? 'Stop saving log to file' : 'Save log to a file…';
-      button.title = handle ? `The log is ${paused ? 'waiting to be' : 'being'} added to ${handle.name}` : 'Pick a file once and the log is added to it from then on; it stays on this computer';
-      panel.querySelector('b').textContent = handle ? `Log · ${paused ? 'saving paused' : `saving to ${handle.name}`}` : 'Log';
-      resume.hidden = !(handle && paused);
-      if (!resume.hidden) resume.textContent = `Log saving is paused: click to carry on saving to ${handle.name} (choose “Allow on every visit” if asked)`;
+      button.hidden = !(handle || last);
+      button.textContent = handle ? 'Stop saving log to file' : `Save log to ${last?.name} again`;
+      button.title = handle ? `The log is ${paused ? 'waiting to be' : 'being'} added to ${handle.name}` : 'Carries on at the end of the same file';
+      fresh.hidden = other.hidden = !!handle;
+      panel.querySelector('b').textContent = handle ? `Log · ${paused ? 'saving paused' : failing ? `can't write ${handle.name}, trying again` : `saving to ${handle.name}`}` : 'Log';
+      resume.hidden = !(handle && (paused || failing));
+      if (!resume.hidden) {
+        resume.textContent = paused ? `Log saving is paused: click to carry on saving to ${handle.name} (choose “Allow on every visit” if asked)`
+          : `The log can't be written to ${handle.name} (${failing}). Trying again; click to try now`;
+      }
+    };
+    const allowed = async (file) => {
+      try { return await file.requestPermission({ mode: 'readwrite' }) === 'granted'; } catch (e) { return false; }
+    };
+    const start = async (file, different) => {
+      handle = file;
+      last = null;
+      size = 0;
+      paused = await file.queryPermission({ mode: 'readwrite' }) !== 'granted' && !await allowed(file);
+      if (different) keep(true); // what is on the list goes into the new file first
+      await store((s) => { s.put(file, 'handle'); return s.delete('off'); }).catch(() => add('log file: this browser will not remember the file'));
+      show();
+      add(`log file: saving to ${file.name}`);
+      flush();
+    };
+    const types = [{ description: 'Log', accept: { 'text/plain': ['.log', '.txt'] } }];
+    fresh.onclick = async () => {
+      let file;
+      try { file = await window.showSaveFilePicker({ id: 'daw-log', suggestedName: 'web.log', types }); } catch (e) { return; } // closed without choosing
+      await start(file, true);
+    };
+    other.onclick = async () => {
+      let file;
+      try { [file] = await window.showOpenFilePicker({ id: 'daw-log', types }); } catch (e) { return; }
+      await start(file, true);
     };
     resume.onclick = async () => {
-      try {
-        if (await handle.requestPermission({ mode: 'readwrite' }) !== 'granted') return;
-      } catch (e) { return; }
+      if (!await allowed(handle)) return;
       paused = false;
       show();
-      add('log file: saving again');
+      add('log file: trying again');
       flush();
     };
     button.onclick = async () => {
-      if (handle) {
-        add('log file: turned off');
-        await flush();
-        handle = null;
-        paused = false;
-        await store((s) => s.delete('handle')).catch(() => {});
-        return show();
-      }
-      let picked;
-      try {
-        picked = await window.showSaveFilePicker({ id: 'daw-log', suggestedName: 'web.log', types: [{ description: 'Log', accept: { 'text/plain': ['.log', '.txt'] } }] });
-      } catch (e) { return; } // closed without choosing
-      handle = picked;
+      if (!handle) return start(last, false);
+      add('log file: turned off');
+      await flush();
+      last = handle;
+      handle = null;
       paused = false;
-      entries.forEach((e) => { delete e.saved; }); // what is already there goes in first
-      await store((s) => s.put(handle, 'handle')).catch(() => add('log file: this browser will not remember the file'));
+      await store((s) => s.put(true, 'off')).catch(() => {});
       show();
-      add(`log file: saving to ${handle.name}`);
-      flush();
     };
     show();
-    store((s) => s.get('handle')).then(async (kept) => {
+    Promise.all([store((s) => s.get('handle')), store((s) => s.get('off'))]).then(async ([kept, off]) => {
       if (!kept || handle) return;
-      handle = kept;
-      paused = await kept.queryPermission({ mode: 'readwrite' }) !== 'granted';
+      if (off) last = kept;
+      else {
+        handle = kept;
+        paused = await kept.queryPermission({ mode: 'readwrite' }) !== 'granted';
+      }
       show();
       flush();
     }).catch(() => {});
   }
+
+  // How long every edit takes to be heard. Central, not per control: what the user does is timed from
+  // outside, a change is seen when the app says its sound changed (audioChanged, updateLive), and it
+  // is heard when new settings reach the player (its update) or playing starts again with them. The
+  // desktop app: when they are sent to its engine. One line for each gesture.
+  function timeEdits() {
+    const now = () => performance.now();
+    const peek = (read) => { try { return read(); } catch (e) { return undefined; } };
+    const playing = () => peek(() => source);
+    const working = () => peek(() => rendering || patching);
+    const count_ = () => peek(() => renders) || 0;
+    let open = null, closing = 0, painting = false;
+    const waiting = new Set();
+
+    const words = (el) => {
+      if (!el) return '';
+      if (el.tagName === 'SELECT') return '';
+      return (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 30);
+    };
+    const nameOf = (target) => {
+      const el = target?.closest ? target : document.body;
+      if (el.closest('.autoRow')) return 'automation curve';
+      const control = el.closest('button, select, input, textarea, canvas, [role="slider"], .knob, .autoable, label') || el;
+      const own = control.getAttribute('aria-label') || words(control.closest('label')) || words(control.closest('.autoable')) || words(control.tagName === 'BUTTON' ? control : null)
+        || control.title?.slice(0, 30) || control.id || String(control.getAttribute('class') || control.tagName.toLowerCase());
+      for (let box = control.parentElement; box && box !== document.body; box = box.parentElement) {
+        const head = box.querySelector(':scope > header, :scope > h3, :scope > h4, :scope > [class*="ead"] > b, :scope > [class*="ead"] > .name');
+        if (head && !head.contains(control) && words(head)) return `${own} in ${words(head)}`;
+      }
+      const inside = control.parentElement?.closest('[id]')?.id;
+      return inside ? `${own} in ${inside}` : own;
+    };
+
+    const why = () => {
+      const list = peek(() => [...active().flatMap((t) => chainOf(t)), ...(fxNow().master || [])].filter((f) => f.on && !playableLive(f)).map((f) => f.type)) || [];
+      if (playing() && !playing().live && !playing().native) return 'playing a finished mix';
+      return list.length ? `can't play as it goes: ${[...new Set(list)].join(', ')}` : 'had to be worked out first';
+    };
+
+    const report = (g) => {
+      waiting.delete(g);
+      const lag = g.lag > 50 ? `screen lag ${Math.round(g.lag)} ms` : '';
+      if (!g.changeAt) { if (lag) add(`edit ${g.name}: ${lag}`); return; }
+      const parts = [];
+      let took;
+      if (g.heardAt) {
+        took = g.heardAt - Math.min(g.changeAt, g.last);
+        const how = window.__JUCE__ && playing()?.native ? 'sent to the desktop engine' : g.rendered ? `re-rendered, ${why()}` : g.patched ? 'patched around the playback bar' : 'live';
+        parts.push(`heard after (${how})`);
+      } else if (playing()) {
+        took = (g.readyAt || now()) - Math.min(g.changeAt, g.last);
+        parts.push('no new sound reached the player');
+      } else {
+        took = (g.readyAt || now()) - Math.min(g.changeAt, g.last);
+        parts.push(count_() > g.r0 ? 'ready to play after (re-rendered, not playing)' : 'changed (not playing)');
+      }
+      if (g.dragged > 500 && playing() && !g.heardWhile) parts.push(`nothing heard while dragging for ${(g.dragged / 1000).toFixed(1)} s`);
+      if (lag) parts.push(lag);
+      add(`edit ${g.name}: ${parts.join('; ')}`, Math.max(0, took));
+    };
+    const close = async () => {
+      const g = open;
+      if (!g) return;
+      open = null;
+      clearTimeout(closing);
+      waiting.add(g);
+      // Wait for any reworking of the sound to end.
+      for (let i = 0; i < 1200 && g.changeAt && !g.heardAt && working(); i++) await new Promise((done) => { setTimeout(done, 50); });
+      report(g);
+    };
+    const closeIn = (ms) => { clearTimeout(closing); closing = setTimeout(close, ms); };
+
+    const lag = (event) => {
+      if (painting || document.hidden) return;
+      painting = true;
+      const from = event.timeStamp, g = open;
+      requestAnimationFrame(() => setTimeout(() => { painting = false; if (g) g.lag = Math.max(g.lag, now() - from); }, 0));
+    };
+    const begin = (event, down) => {
+      open = { name: clean(nameOf(event.target)), first: now(), last: now(), down, changeAt: 0, heardAt: 0, r0: count_(), lag: 0, dragged: 0 };
+    };
+    const on = (type, run) => window.addEventListener(type, (event) => {
+      if (event.target?.closest?.('#logPanel, #logResume')) return;
+      run(event);
+    }, { capture: true, passive: true });
+
+    on('pointerdown', (e) => { close(); begin(e, true); lag(e); });
+    on('pointermove', (e) => {
+      if (!open?.down || !e.buttons) return;
+      open.last = now();
+      open.dragged = open.last - open.first;
+      lag(e);
+    });
+    for (const type of ['pointerup', 'pointercancel', 'dragend', 'contextmenu']) {
+      on(type, (e) => {
+        if (!open) return;
+        open.down = false;
+        open.last = now();
+        lag(e);
+        closeIn(80); // its click and change events are still to come
+      });
+    }
+    for (const type of ['input', 'change', 'keydown', 'wheel', 'drop', 'paste', 'dblclick']) {
+      on(type, (e) => {
+        if (type === 'change' && !e.isTrusted && !open) return; // set by the app itself
+        if (!open) begin(e, false);
+        if (!open.down) {
+          open.last = now();
+          closeIn(type === 'wheel' || type === 'keydown' ? 400 : 120);
+        }
+        lag(e);
+      });
+    }
+
+    const changed = () => {
+      if (!open) return;
+      open.changeAt = now();
+      open.heardAt = 0;
+      open.rendered = open.patched = false;
+    };
+    const heard = () => {
+      for (const g of [open, ...waiting]) {
+        if (!g?.changeAt || g.heardAt) continue;
+        g.heardAt = now();
+        g.rendered = count_() > g.r0;
+        g.patched = !!peek(() => patching);
+        if (g.down) g.heardWhile = true;
+      }
+    };
+    const hooked = new WeakSet();
+    const hookPlayer = () => {
+      const player = playing();
+      if (!player?.update || hooked.has(player)) return;
+      hooked.add(player);
+      const update = player.update;
+      player.update = function (...args) { const out = update.apply(this, args); heard(); return out; };
+    };
+    const wrap = (name, make) => { if (typeof window[name] === 'function') window[name] = make(window[name]); };
+    wrap('audioChanged', (real) => function (...args) {
+      changed();
+      hookPlayer();
+      const g = open, out = real.apply(this, args);
+      out?.then?.(() => { if (g) g.readyAt = now(); });
+      return out;
+    });
+    wrap('updateLive', (real) => function (...args) {
+      if (!working()) changed();
+      hookPlayer();
+      const out = real.apply(this, args);
+      if (playing()?.native) heard();
+      return out;
+    });
+    wrap('play', (real) => function (...args) {
+      const out = real.apply(this, args);
+      hookPlayer();
+      if (playing()) heard();
+      return out;
+    });
+  }
+  // After everything else has loaded, the desktop app's own stand-ins for play and updateLive included.
+  addEventListener('load', () => setTimeout(timeEdits, 0));
 
   window.AppLogAdd = add;
   return { add, entries, text: () => entries.map(line).join('\n') };
