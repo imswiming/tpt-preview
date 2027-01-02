@@ -73,7 +73,7 @@
         if (textOf(clipsNow(t)) === textOf(clips)) continue;
         const made = new Map(), again = (wave) => made.get(wave) || made.set(wave, window.WaveEdit.bake(wave, state.sr)).get(wave);
         t.clips = clips.map((c) => (c.wave ? { ...c, src: again(c.wave) } : { ...c }));
-        rebuild(t);
+        rebuildPatched(t); // (what is heard stays shown while the rest is worked out)
         recut = true;
       }
       if (recut) { clipUi.picked.clear(); clipUi.range = null; state.gridAuto = false; }

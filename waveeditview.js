@@ -35,6 +35,18 @@ const WaveView = (() => {
   const limits = () => (sel ? [sel[0], sel[1]] : [on.from, on.from + on.len]);
   const current = (wave) => wave.layers[clamp(chosen, 0, wave.layers.length - 1)];
 
+  // Where on the track two takes of a clip can differ: no further than their layers' stretches
+  // reach (an FM layer reads a few ms to either side).
+  function touched(was, now) {
+    let lo = Infinity, hi = -Infinity;
+    for (const c of [was, now]) for (const l of c.wave ? c.wave.layers : []) for (const ch of l.ch) for (const s of ch.spans) {
+      lo = Math.min(lo, s.at);
+      hi = Math.max(hi, s.at + s.data.length);
+    }
+    const pad = Math.ceil(state.sr * 0.02);
+    return hi < lo ? null : [now.at + Math.max(lo - pad, now.from) - now.from, now.at + Math.min(hi + pad, now.from + now.len) - now.from];
+  }
+
   // The clip takes on `wave` (with `src` what it makes, if already worked out).
   function give(wave, src) {
     const clip = find();
@@ -45,7 +57,7 @@ const WaveView = (() => {
     remember();
     track.clips = clipsOf(track).map((c) => (c === clip ? next : c));
     on.clip = next;
-    commit([track]);
+    commitWave(track, touched(clip, next));
     status('Waveform edited.');
     render();
   }

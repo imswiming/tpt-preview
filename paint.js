@@ -206,7 +206,10 @@
   function content(layer, sr, from, to, under) {
     const out = new Float32Array(Math.max(0, to - from)), k = layer.level > 0.01 ? 1 / layer.level : 1;
     if (under) for (let i = 0; i < out.length; i++) out[i] = clamp((under[from + i] || 0) * k, -1, 1);
-    for (const s of spansAt(layer, sr)) for (let i = Math.max(from, s.at), end = Math.min(to, s.at + s.data.length); i < end; i++) out[i - from] = s.data[i - s.at];
+    for (const s of spansAt(layer, sr)) {
+      const a = Math.max(from, s.at), b = Math.min(to, s.at + s.data.length);
+      if (b > a) out.set(s.data.subarray(a - s.at, b - s.at), a - from);
+    }
     return out;
   }
   // Samples put onto samples: in place of them, added or taken away.
@@ -243,9 +246,18 @@
   // An envelope is a list of values spread evenly over the selection.
   const along = (env, t) => { const at = clamp(t, 0, 1) * (env.length - 1), j = at | 0; return env[j] + (env[Math.min(env.length - 1, j + 1)] - env[j]) * (at - j); };
   const reverse = (x) => x.slice().reverse();
-  const gain = (x, by) => x.map((v) => clamp(v * by, -1, 1));
+  // (Plain loops: these run over whole songs, where `map` is several times slower.)
+  const gain = (x, by) => {
+    const out = new Float32Array(x.length);
+    for (let i = 0; i < x.length; i++) { const v = x[i] * by; out[i] = v > 1 ? 1 : v < -1 ? -1 : v; }
+    return out;
+  };
   const volume = (x, env) => x.map((v, i) => clamp(v * along(env, i / Math.max(1, x.length - 1)), -1, 1));
-  const fadeWave = (x, out) => x.map((v, i) => { const t = i / Math.max(1, x.length - 1); return v * (out ? 1 - t : t); });
+  const fadeWave = (x, out) => {
+    const made = new Float32Array(x.length), last = Math.max(1, x.length - 1);
+    for (let i = 0; i < x.length; i++) made[i] = x[i] * (out ? 1 - i / last : i / last);
+    return made;
+  };
   function smoothWave(x, half) {
     const out = new Float32Array(x.length), sum = new Float64Array(x.length + 1);
     for (let i = 0; i < x.length; i++) sum[i + 1] = sum[i] + x[i];

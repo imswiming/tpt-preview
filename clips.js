@@ -58,6 +58,74 @@ const splitAt = (clips, at) => clips.flatMap((c) => (at > c.at && at < c.at + c.
 const clearSpan = (clips, from, to) => splitAt(splitAt(clips, from), to).filter((c) => c.at + c.len <= from || c.at >= to);
 const lay = (clips, added) => added.reduce((all, c) => [...clearSpan(all, c.at, c.at + c.len), c], clips);
 
+// The first and last-but-one samples between `lo` and `hi` that differ between two takes.
+function changedStretch(was, now, lo, hi) {
+  let from = hi, to = lo;
+  now.forEach((ch, c) => {
+    const old = was[c];
+    let a = lo;
+    while (a < from && ch[a] === old[a]) a++;
+    from = Math.min(from, a);
+    let b = hi;
+    while (b > to && ch[b - 1] === old[b - 1]) b--;
+    to = Math.max(to, b);
+  });
+  return [from, to];
+}
+
+// A track's sound made again from its pieces when only what is inside them has changed (drawn on
+// in the waveform editor): what was heard and shown as processed is patched over the changed stretch
+// at once, so nothing waits for the whole song to be worked over again.
+// (`within`: where on the track the change must be, if the caller knows.)
+function rebuildPatched(track, within) {
+  const was = track.audio, processed = track.processed;
+  rebuild(track);
+  const now = track.audio;
+  if (now.length !== was.length || now[0].length !== was[0].length) return false;
+  const end = now[0].length;
+  const [from, to] = changedStretch(was, now, Math.max(0, within ? within[0] : 0), Math.min(end, within ? within[1] : end));
+  if (to <= from) { track.processed = processed; return true; }
+  now.forEach((ch, c) => Peaks.patched(was[c], ch, from, to));
+  if (!processed || processed.length !== now.length) return false;
+  // A track the alignment left where it was is heard as it is: nothing more to copy.
+  const same = !track.offset && !track.invert && processed.every((p, c) => {
+    if (p.length !== now[c].length) return false;
+    // (A shift or a flip shows anywhere: samples here and there are enough to tell.)
+    for (let i = from; i < to; i += 97) if (p[i] !== was[c][i]) return false;
+    for (let i = 0; i < p.length; i += 997) if (p[i] !== was[c][i]) return false;
+    return true;
+  });
+  if (same) { track.processed = now.slice(); return true; }
+  const sign = track.invert ? -1 : 1, a = Math.max(0, from + track.offset), b = Math.min(processed[0].length, to + track.offset);
+  track.processed = processed.map((p, c) => {
+    const out = p.slice(), ch = now[c], old = was[c];
+    for (let i = a; i < b; i++) out[i] += sign * (ch[i - track.offset] - old[i - track.offset]);
+    if (b > a) Peaks.patched(p, out, a, b);
+    return out;
+  });
+  return true;
+}
+
+// After drawing on a clip. The change shows and plays at once; the hits and the alignment, which
+// take seconds on a long song, are looked at again once the edits pause.
+let waveLater = 0;
+function commitWave(track, within) {
+  const patched = rebuildPatched(track, within);
+  state.gridAuto = false;
+  forgetCurves();
+  lanes();
+  draw();
+  clearTimeout(waveLater);
+  if (!patched) changed(true);
+  else {
+    state.stale = true; // (whatever waits for finished results works them out first)
+    updateLive();
+    if (source && !source.live) audioChanged();
+    waveLater = setTimeout(() => changed(true), 2500);
+  }
+  remember();
+}
+
 // ---- history (undo.js keeps it: here each edit is only marked off as a step of its own)
 
 const remember = () => { if (window.Undo) window.Undo.step(); };

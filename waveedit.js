@@ -30,7 +30,14 @@
         const n = s.data.length, end = s.at + n;
         // Eased in and out; a few samples drawn one by one are left exactly as drawn.
         const ease = n < 16 ? 0 : Math.min(Math.round((FEATHER_MS / 1000) * sr), n >> 3);
-        for (let i = Math.max(a, s.at); i < Math.min(b, end); i++) {
+        // A replacing layer at full is its own samples between the eased ends: copied in one go.
+        let from = Math.max(a, s.at), to = Math.min(b, end), skip = to, resume = to;
+        if (l.mode === 'replace' && l.level === 1) {
+          const lo = Math.max(from, s.at + ease), hi = Math.min(to, end - ease);
+          if (hi > lo) { out.set(s.data.subarray(lo - s.at, hi - s.at), lo - a); skip = lo; resume = hi; }
+        }
+        for (let i = from; i < to; i++) {
+          if (i === skip) { i = resume; if (i >= to) break; }
           const k = i - s.at, edge = Math.min(s.at > 0 ? k : Infinity, end < src.length ? n - 1 - k : Infinity);
           const w = l.level * (edge < ease ? (edge + 0.5) / (ease + 0.5) : 1), v = s.data[k], o = i - a;
           if (l.mode === 'add') out[o] += w * v;

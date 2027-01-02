@@ -129,12 +129,60 @@
   // as it was and the layers come back. (The edited sound is made again from them.)
   const drawnOn = (t) => !t.midi && !!t.clips && t.clips.some((c) => c.wave);
   const waves = new Map(); // track id -> which pieces are stored
+  // The recordings behind those pieces are written once each, by name, not again with every stroke.
+  const recordings = new WeakMap(); // a recording's first channel -> the name it is stored under
+  async function putRecording(id, src) {
+    let name = recordings.get(src[0]);
+    if (name) return name;
+    name = `rec/${id}/${Date.now()}.${++writes}`;
+    for (const [c, ch] of src.entries()) {
+      for (let at = 0; at < ch.length; at += PIECE) await put('project', `${name}/${c}/${at}`, ch.slice(at, at + PIECE));
+    }
+    await put('project', name, src.map((ch) => ch.length));
+    recordings.set(src[0], name);
+    return name;
+  }
+  async function getRecording(name) {
+    const src = [];
+    for (const [c, length] of (await get('project', name)).entries()) {
+      const ch = new Float32Array(length);
+      for (let at = 0; at < length; at += PIECE) ch.set(await get('project', `${name}/${c}/${at}`), at);
+      src.push(ch);
+    }
+    recordings.set(src[0], name);
+    return src;
+  }
+  // Stored pieces with the recordings they name put back (each read once, so pieces share it).
+  async function withRecordings(list) {
+    const read = new Map();
+    const of = async (src) => {
+      if (!src || !src.rec) return src;
+      if (!read.has(src.rec)) read.set(src.rec, await getRecording(src.rec));
+      return read.get(src.rec);
+    };
+    const out = [];
+    for (const c of list) out.push(c.wave ? { ...c, wave: { ...c.wave, src: await of(c.wave.src) } } : { ...c, src: await of(c.src) });
+    return out;
+  }
   async function putWaves(t) {
     if (!drawnOn(t)) return;
-    const list = t.clips.map((c) => (c.wave ? { ...c, src: undefined } : c)), sig = signature(list);
+    const sig = signature(t.clips.map((c) => (c.wave ? { ...c, src: undefined } : c)));
     if (waves.get(t.id) === sig) return;
+    const list = [], used = new Set();
+    for (const c of t.clips) {
+      const rec = await putRecording(t.id, c.wave ? c.wave.src : c.src);
+      used.add(rec);
+      list.push(c.wave ? { ...c, src: undefined, wave: { ...c.wave, src: { rec } } } : { ...c, src: { rec } });
+    }
     await put('project', `waves/${t.id}`, list);
     waves.set(t.id, sig);
+    await dropRecordings((name, id) => id !== String(t.id) || used.has(name));
+  }
+  async function dropRecordings(keep) {
+    for (const key of await keys('project')) {
+      const parts = String(key).split('/');
+      if (parts[0] === 'rec' && !keep(parts.slice(0, 3).join('/'), parts[1])) await drop('project', key);
+    }
   }
 
   // What changed, without comparing every sample: recordings count by which one they are.
@@ -158,6 +206,8 @@
       let replaced = !swept;
       for (const t of state.tracks) {
         if (t.midi || written.get(t.id) === serialOf(t.audio)) continue;
+        // (A drawn-on track is made again from its pieces: one copy of its sound is enough.)
+        if (drawnOn(t) && written.has(t.id)) continue;
         const serial = serialOf(t.audio);
         await putAudio(String(t.id), t.audio);
         written.set(t.id, serial);
@@ -167,7 +217,7 @@
       await put('project', LAST, snap);
       const live = new Set(state.tracks.map((t) => String(t.id)));
       for (const id of written.keys()) if (!live.has(String(id))) { written.delete(id); replaced = true; }
-      if (replaced) { await sweep(live); swept = true; }
+      if (replaced) { await sweep(live); await dropRecordings((name, id) => live.has(id)); swept = true; }
       lastSignature = sig;
     } catch (e) {
       console.warn('Could not save the project:', e);
@@ -218,7 +268,10 @@
         const list = saved.clipList || (saved.waved && await get('project', `waves/${saved.id}`).catch(() => null));
         if (list) {
           const made = new Map(), again = (wave) => made.get(wave) || made.set(wave, window.WaveEdit.bake(wave, snap.sr)).get(wave);
-          Object.assign(t, { clips: list.map((c) => (c.wave && !c.src ? { ...c, src: again(c.wave) } : c)), built: audio });
+          const clips = (saved.clipList ? list : await withRecordings(list)).map((c) => (c.wave && !c.src ? { ...c, src: again(c.wave) } : c));
+          Object.assign(t, { clips, built: audio });
+          // The stored sound may be from before the last strokes: the pieces are what count.
+          if (saved.waved) { t.audio = t.built = flatten(clips, audio.length, audio[0].length); await Peaks.prepare(t.audio); }
         }
       }
       tracks.push(t);
