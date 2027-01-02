@@ -115,9 +115,12 @@ function drawClips(g, w, h, track) {
     const x = xOf(at + shift, w), width = xOf(at + shift + clip.len, w) - x;
     if (x > w || x + width < 0) return;
     g.fillStyle = chosen ? `rgba(255, 190, 70, ${alpha})` : `rgba(120, 140, 170, ${alpha * 0.7})`;
-    g.fillRect(x, 0, Math.max(1, width - 1), bar);
-    g.fillRect(x, 0, ratio, h);
-    g.fillRect(x + width - 2 * ratio, 0, ratio, h);
+    const round = Math.min(6 * ratio, Math.max(0, width / 2));
+    g.beginPath();
+    g.roundRect(x, 0, Math.max(1, width - 1), bar, [round, round, 0, 0]);
+    g.fill();
+    g.fillRect(x, bar, ratio, h - bar);
+    g.fillRect(x + width - 2 * ratio, bar, ratio, h - bar);
     if (width > 40 * ratio) {
       g.fillStyle = '#111';
       g.font = `${10 * ratio}px system-ui`;

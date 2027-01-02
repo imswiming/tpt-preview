@@ -5,13 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Transient Phase Tool</title>
 <style>
-  :root { color-scheme: dark; --bg: #14161a; --panel: #1d2026; --line: #30353e; --text: #e6e8eb; --dim: #98a0ab; --accent: #ff9d2e; --wave: #4cc2ff; }
+  :root { color-scheme: dark; --bg: #14161a; --panel: #1d2026; --line: #30353e; --text: #e6e8eb; --dim: #98a0ab; --accent: #ff9d2e; --wave: #4cc2ff; --radius: 8px; --radius-s: 6px; }
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--text); height: calc(100vh / var(--zoom, 1)); display: flex; flex-direction: column; overflow: hidden; }
   header, .bar, .strip { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
   header { background: var(--panel); }
   h1 { font-size: 16px; margin: 0 8px 0 0; }
-  button, select, .filebtn { font: inherit; color: var(--text); background: #2a2f37; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  button, select, .filebtn { font: inherit; color: var(--text); background: #2a2f37; border: 1px solid var(--line); border-radius: var(--radius-s); padding: 4px 10px; cursor: pointer; }
   button.on { background: var(--accent); border-color: var(--accent); color: #08121a; }
   button:disabled { opacity: .4; cursor: default; }
   label { display: inline-flex; gap: 6px; align-items: center; color: var(--dim); }
@@ -41,7 +41,7 @@
   #output { height: 180px; }
   #spectrum { height: 380px; }
   #gram { height: 260px; }
-  .miniEq { display: block; width: 100%; min-width: 360px; height: 150px; background: #15171b; border-radius: 3px; touch-action: none; cursor: pointer; }
+  .miniEq { display: block; width: 100%; min-width: 360px; height: 150px; background: #15171b; border-radius: var(--radius-s); touch-action: none; cursor: pointer; }
   #masterMini { display: grid; gap: 6px; }
   .miniRow { display: flex; gap: 8px; align-items: flex-start; grid-column: 1 / -1; }
   .miniRow > .miniColumn { display: grid; gap: 6px; width: 360px; flex: none; }
@@ -56,7 +56,7 @@
   #compView { width: 320px; height: 190px; flex: none; touch-action: none; cursor: ns-resize; position: static; opacity: 1; pointer-events: auto; }
   #compView[hidden] { display: none; }
   .device.graphDevice { max-width: none; }
-  .fxView { display: block; order: -1; grid-column: 1 / -1; width: 100%; min-width: 230px; height: 104px; flex: none; background: #15171b; border-radius: 3px; }
+  .fxView { display: block; order: -1; grid-column: 1 / -1; width: 100%; min-width: 230px; height: 104px; flex: none; background: #15171b; border-radius: var(--radius-s); }
   .wide .fxView.tones { height: 150px; }
   .toneList { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
   .toneList input { width: 76px; }
@@ -68,7 +68,7 @@
   .bandEdit[hidden], #curvesPanel[hidden] { display: none; }
   #eqTabs button { border-width: 2px; margin-right: 4px; }
   #eq { height: 300px; touch-action: none; border-bottom: 1px solid var(--line); }
-  input[type=number] { width: 72px; font: inherit; color: var(--text); background: #2a2f37; border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
+  input[type=number] { width: 72px; font: inherit; color: var(--text); background: #2a2f37; border: 1px solid var(--line); border-radius: var(--radius-s); padding: 2px 6px; }
   #positions[hidden], .spectralOnly[hidden], .distortOnly[hidden], .transientOnly[hidden], .compressOnly[hidden], .addOnly[hidden], #gramLane[hidden], #bandControls[hidden] { display: none; }
   #scroll { width: 100%; margin: 0; }
   #empty { padding: 40px 12px; text-align: center; color: var(--dim); }
@@ -89,7 +89,7 @@
   header h1 { font-size: 14px; }
   #main { flex: 1; min-height: 0; overflow: auto; }
   #dock { flex: none; height: 262px; display: flex; gap: 3px; padding: 4px; overflow-x: auto; overflow-y: hidden; background: #0e1013; border-top: 2px solid #000; }
-  .device { flex: none; display: flex; flex-direction: column; background: #262a31; border: 1px solid #000; border-radius: 3px; min-width: 250px; max-width: 640px; overflow: hidden; }
+  .device { flex: none; display: flex; flex-direction: column; background: #262a31; border: 1px solid #000; border-radius: var(--radius-s); min-width: 250px; max-width: 640px; overflow: hidden; }
   .device.wide { width: 560px; }
   .device.reverbDevice { width: 660px; max-width: none; min-width: 650px; resize: horizontal; overflow: hidden; }
   .device.reverbDevice > .body { --tint: #7ff6ff; --deep: #4aa9b0; display: flex; flex-wrap: wrap; align-items: flex-start; align-content: flex-start; gap: 4px 12px; padding: 5px 8px; }
@@ -97,7 +97,7 @@
   .device.reverbDevice .fxView { height: 44px; order: 0; }
   .reverbBars { display: flex; gap: 6px; }
   .device .reverbBars > label { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 50px; margin: 0; text-transform: uppercase; font-size: 9px; white-space: nowrap; }
-  .device .reverbBars input[type=range] { -webkit-appearance: none; appearance: none; writing-mode: vertical-lr; direction: rtl; width: 34px; height: 108px; margin: 0; padding: 0; border-radius: 3px; background: linear-gradient(to top, var(--deep) var(--fill, 0%), #15171b var(--fill, 0%)); cursor: ns-resize; position: static; opacity: 1; pointer-events: auto; }
+  .device .reverbBars input[type=range] { -webkit-appearance: none; appearance: none; writing-mode: vertical-lr; direction: rtl; width: 34px; height: 108px; margin: 0; padding: 0; border-radius: var(--radius-s); background: linear-gradient(to top, var(--deep) var(--fill, 0%), #15171b var(--fill, 0%)); cursor: ns-resize; position: static; opacity: 1; pointer-events: auto; }
   .reverbBars input::-webkit-slider-thumb { -webkit-appearance: none; width: 34px; height: 5px; border-radius: 1px; background: var(--tint); }
   .reverbBars input::-moz-range-thumb { width: 34px; height: 5px; border: 0; border-radius: 1px; background: var(--tint); }
   .device .reverbBars output { font-size: 10px; text-align: center; }
@@ -105,7 +105,7 @@
   .reverbTabs { display: flex; gap: 6px; margin-bottom: 3px; }
   .reverbTabs button { flex: 1; border-radius: 12px; text-transform: uppercase; font-size: 11px; padding: 0 6px; }
   .reverbTabs button.on { background: var(--tint); color: #14161a; }
-  .reverbPage { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px 2px; background: #1d2026; border-radius: 8px; padding: 3px; }
+  .reverbPage { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px 2px; background: #1d2026; border-radius: var(--radius); padding: 3px; }
   .reverbPage[hidden] { display: none; }
   .reverbPage .knob .turned { stroke: var(--tint); }
   .device .reverbPage > label { display: flex; flex-direction: column; align-items: center; gap: 0; margin: 0; font-size: 9px; line-height: 1.2; text-align: center; white-space: nowrap; }
@@ -135,10 +135,10 @@
   .device .full { grid-column: 1 / -1; }
   .device.synth { width: 660px; }
   .synthBody { display: flex !important; gap: 12px; }
-  #synthPad { width: 176px; height: 176px; flex: none; touch-action: none; border: 1px solid #000; border-radius: 4px; cursor: crosshair; }
+  #synthPad { width: 176px; height: 176px; flex: none; touch-action: none; border: 1px solid #000; border-radius: var(--radius-s); cursor: crosshair; }
   .synthSide { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; align-content: start; }
   .synthSide > canvas, .synthSide > small, .synthSide > .actions { grid-column: 1 / -1; }
-  #synthSpec { height: 60px; width: 100%; border: 1px solid #000; border-radius: 3px; }
+  #synthSpec { height: 60px; width: 100%; border: 1px solid #000; border-radius: var(--radius-s); }
   .device .synthSide label { grid-template-columns: 62px 1fr; }
   .device .actions { display: flex; gap: 6px; flex-wrap: wrap; grid-column: 1 / -1; }
   .device small { color: var(--dim); font-size: 11px; line-height: 1.3; }
@@ -163,12 +163,12 @@
   .bandSolo { flex: 1; padding: 4px 6px; }
   .bandSolo.on { background: #3a4150; font-weight: 600; }
   #bandMods { flex: 1 1 100%; }
-  .modPreview { width: 100%; height: 38px; display: block; border-radius: 3px; }
-  .modMenu { position: fixed; z-index: 50; background: #22262d; border: 1px solid #3a404a; border-radius: 6px; padding: 4px; display: flex; flex-direction: column; box-shadow: 0 6px 18px #0008; }
-  .modMenu button { text-align: left; background: none; border: 0; color: inherit; padding: 6px 10px; cursor: pointer; border-radius: 4px; }
+  .modPreview { width: 100%; height: 38px; display: block; border-radius: var(--radius-s); }
+  .modMenu { position: fixed; z-index: 50; background: #22262d; border: 1px solid #3a404a; border-radius: var(--radius-s); padding: 4px; display: flex; flex-direction: column; box-shadow: 0 6px 18px #0008; }
+  .modMenu button { text-align: left; background: none; border: 0; color: inherit; padding: 6px 10px; cursor: pointer; border-radius: var(--radius-s); }
   .modMenu button:hover { background: #343a45; }
   .bankEditor { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; padding: 4px 6px; }
-  .bankEditor canvas { display: block; max-width: none; background: #15181d; border-radius: 4px; touch-action: none; cursor: crosshair; }
+  .bankEditor canvas { display: block; max-width: none; background: #15181d; border-radius: var(--radius-s); touch-action: none; cursor: crosshair; }
   .bankGraph { display: flex; flex-direction: column; gap: 4px; }
   .bankNode { display: flex; flex-direction: column; gap: 4px; min-width: 150px; font-size: 11px; }
   .modMenu small { padding: 6px 10px 2px; opacity: .6; border-top: 1px solid #3a404a; }
@@ -178,12 +178,12 @@
   .modRack { flex: none; grid-column: 1 / -1; border-top: 1px solid var(--line); padding-top: 6px; margin-top: 4px; display: flex; flex-direction: column; gap: 6px; min-width: 330px; max-width: 520px; }
   .modHead { align-self: flex-start; }
   .modTabs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-  .modTab { display: flex; align-items: center; gap: 5px; padding: 3px 8px 3px 4px; border: 1px solid var(--line); border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; font-size: 11px; font-weight: 600; cursor: pointer; }
+  .modTab { display: flex; align-items: center; gap: 5px; padding: 3px 8px 3px 4px; border: 1px solid var(--line); border-bottom: 2px solid transparent; border-radius: var(--radius-s) 6px 0 0; font-size: 11px; font-weight: 600; cursor: pointer; }
   .modTab.on { border-bottom-color: var(--mod); background: #262b34; }
-  .modTab b { background: var(--mod); color: #10131a; border-radius: 8px; padding: 0 5px; font-size: 10px; }
+  .modTab b { background: var(--mod); color: #10131a; border-radius: var(--radius); padding: 0 5px; font-size: 10px; }
   .modHandle { color: var(--mod); cursor: grab; touch-action: none; padding: 0 3px; font-size: 15px; }
   .modAdd { font-size: 11px; padding: 2px 6px; }
-  .modGraph { width: 100%; flex: none; height: 120px; border-radius: 6px; touch-action: none; display: block; }
+  .modGraph { width: 100%; flex: none; height: 120px; border-radius: var(--radius-s); touch-action: none; display: block; }
   .modKnobs { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
   .modRack label.modKnob { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 10px; min-width: 58px; }
   .modRack label.modKnob output { font-size: 11px; }
@@ -205,8 +205,8 @@
   .modChip.modded, .modTarget.modded > span.knob { border-color: var(--mod); }
   .modChip.modded { border-style: solid; color: var(--mod); }
   .modTarget.modded > .knob { filter: drop-shadow(0 0 3px var(--mod)); }
-  .modOver { outline: 2px dashed var(--accent); outline-offset: 2px; border-radius: 6px; }
-  .modGhost { position: fixed; z-index: 60; pointer-events: none; background: #22262d; border: 1px solid; border-radius: 6px; padding: 2px 8px; font-size: 12px; }
+  .modOver { outline: 2px dashed var(--accent); outline-offset: 2px; border-radius: var(--radius-s); }
+  .modGhost { position: fixed; z-index: 60; pointer-events: none; background: #22262d; border: 1px solid; border-radius: var(--radius-s); padding: 2px 8px; font-size: 12px; }
   .knob .linkRange { fill: none; stroke: var(--mod, #4cc2ff); stroke-width: 2.4; }
   .knob .linkNow { fill: #fff; }
   .mod { border-top: 1px solid #2f343d; padding: 6px 0; display: grid; gap: 4px; }
@@ -215,7 +215,7 @@
   .pad.picked { outline: 2px solid #ffd23c; outline-offset: -2px; }
   .randomAll { font-weight: 600; }
   .pitchTop { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 3px; }
-  .pitchEnv { width: 100% !important; height: 96px !important; border-radius: 3px; cursor: crosshair; touch-action: none; }
+  .pitchEnv { width: 100% !important; height: 96px !important; border-radius: var(--radius-s); cursor: crosshair; touch-action: none; }
   .subList { display: flex; flex-direction: column; gap: 2px; max-height: 190px; overflow-y: auto; min-width: 150px; }
   .subRow { display: flex; justify-content: space-between; gap: 8px; text-align: left; padding: 3px 7px; }
   .subRow.picked { outline: 2px solid #ffd23c; }
@@ -223,10 +223,10 @@
   .subFx { border-top: 2px solid #ffd23c; }
   .flangeFollow { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .trashTop { grid-column: 1 / -1; display: flex; gap: 10px; align-items: flex-start; }
-  .trashShape { width: 150px !important; height: 130px !important; flex: none; border-radius: 3px; cursor: crosshair; touch-action: none; }
+  .trashShape { width: 150px !important; height: 130px !important; flex: none; border-radius: var(--radius-s); cursor: crosshair; touch-action: none; }
   .trashTools { display: flex; flex-direction: column; gap: 4px; }
   .flangeTop { grid-column: 1 / -1; display: flex; gap: 10px; align-items: flex-start; }
-  .flangePad { width: 150px !important; height: 110px !important; flex: none; border-radius: 3px; cursor: crosshair; touch-action: none; }
+  .flangePad { width: 150px !important; height: 110px !important; flex: none; border-radius: var(--radius-s); cursor: crosshair; touch-action: none; }
   .flangeLabels { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: #98a0ab; }
   .flangeSign { width: 34px; font-size: 16px; line-height: 1; padding: 2px 0; }
   #recAuto.on { background: #c0392b; color: #fff; }
@@ -278,16 +278,16 @@
   .patchScope .view[hidden] { display: none; }
   .patchScope .view canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   .patchScope .viewName { position: absolute; right: 4px; top: 2px; font-size: 10px; color: #8b93a3; cursor: grab; user-select: none; }
-  .patchScope.floating { position: fixed; z-index: 70; resize: both; overflow: hidden; min-width: 300px; min-height: 120px; background: #1d2026; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; box-shadow: 0 8px 24px #000a; }
+  .patchScope.floating { position: fixed; z-index: 70; resize: both; overflow: hidden; min-width: 300px; min-height: 120px; background: #1d2026; border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 8px; box-shadow: 0 8px 24px #000a; }
   .patchScope.floating .view:not([hidden]):only-of-type { flex: 1; }
   #patchScopes:not(:has(.patchScope:not(.floating))) { padding: 0; border: 0; }
   #patchCables path.muted { stroke-dasharray: 3 6; opacity: .35; }
   #patchCables path.fed { stroke-width: 4; stroke-dasharray: 14 3 3 3; }
-  .macroPad { position: relative; height: 140px; margin: 4px 6px; background: #111318; border: 1px solid var(--line); border-radius: 6px; cursor: crosshair; touch-action: none; }
+  .macroPad { position: relative; height: 140px; margin: 4px 6px; background: #111318; border: 1px solid var(--line); border-radius: var(--radius-s); cursor: crosshair; touch-action: none; }
   .macroPad b { position: absolute; width: 18px; height: 18px; margin: -9px; border-radius: 50%; border: 1px solid #8aa0b8; color: #cfd8e3; font: 600 10px/18px system-ui; text-align: center; }
   .macroPad.cube { aspect-ratio: 1; height: auto; min-width: 180px; }
   .macroPad i { position: absolute; width: 12px; height: 12px; margin: -6px; border-radius: 50%; background: #ff9d2e; pointer-events: none; }
-  .knobCell.assigned { outline: 1px dashed #ff9d2e; border-radius: 6px; }
+  .knobCell.assigned { outline: 1px dashed #ff9d2e; border-radius: var(--radius-s); }
   .knobCell.assigned input, .knobCell.assigned .knob { pointer-events: none; }
   #patchMacro { display: flex; flex-direction: column; gap: 4px; max-height: 30vh; overflow: auto; padding: 6px 12px; background: #1d2026; border-bottom: 1px solid var(--line); font-size: 12px; }
   #patchMacro[hidden] { display: none; }
@@ -295,7 +295,7 @@
   .macroRow > b { min-width: 220px; }
   .macroRow .dualRange { width: 220px; }
   #patchCables path.loose { pointer-events: none; stroke-dasharray: 5 4; }
-  .patchModule { position: absolute; width: 184px; background: #2a2e36; border: 1px solid #0b0d10; border-top: 3px solid var(--hue); border-radius: 5px; font-size: 11px; z-index: 1; box-shadow: 0 3px 10px #0007; }
+  .patchModule { position: absolute; width: 184px; background: #2a2e36; border: 1px solid #0b0d10; border-top: 3px solid var(--hue); border-radius: var(--radius-s); font-size: 11px; z-index: 1; box-shadow: 0 3px 10px #0007; }
   .patchModule .name { display: flex; justify-content: space-between; padding: 2px 6px; font-weight: 600; color: var(--hue); cursor: move; user-select: none; touch-action: none; }
   .patchModule .name button { padding: 0 5px; font-size: 10px; }
   .patchModule .name button.bypass { margin-left: auto; }
@@ -309,18 +309,18 @@
   .patchModule .ports div:last-child .port { flex-direction: row-reverse; }
   .patchModule .port i { width: 11px; height: 11px; border-radius: 50%; background: #111; border: 2px solid var(--hue); margin: 0 -4px; }
   .patchModule .port.pick i { background: #fff; }
-  .patchModule .modPicture { display: block; width: calc(100% - 10px); height: 50px; margin: 0 5px; background: #171a20; border-radius: 4px; }
+  .patchModule .modPicture { display: block; width: calc(100% - 10px); height: 50px; margin: 0 5px; background: #171a20; border-radius: var(--radius-s); }
   .patchModule .params .chooser { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: center; gap: 2px; }
   .patchModule .choices { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; }
   .patchModule .choices button { font-size: 10px; padding: 1px 5px; }
   .patchModule.seq, .patchModule.pitchseq, .patchModule.triggers { width: 340px; }
-  .patchModule .stepBars { display: block; width: calc(100% - 12px); margin: 4px 6px 6px; background: #171a20; border-radius: 4px; cursor: crosshair; touch-action: none; }
+  .patchModule .stepBars { display: block; width: calc(100% - 12px); margin: 4px 6px 6px; background: #171a20; border-radius: var(--radius-s); cursor: crosshair; touch-action: none; }
   .noteSliceList { display: flex; flex-wrap: wrap; gap: 3px; max-width: 340px; max-height: 130px; overflow-y: auto; }
   .noteSliceList button { font-size: 11px; padding: 2px 6px; }
   .noteSliceList button.on { background: #ff9d2e; color: #14161a; }
   .patchModule .sampleLoad { display: block; text-align: center; margin: 3px 5px 0; }
   .patchModule .sampleLoad button { font-size: 11px; padding: 2px 8px; }
-  .filterCurve { display: block; width: 100%; max-width: 320px; margin: 3px auto; background: #171a20; border-radius: 4px; cursor: crosshair; touch-action: none; }
+  .filterCurve { display: block; width: 100%; max-width: 320px; margin: 3px auto; background: #171a20; border-radius: var(--radius-s); cursor: crosshair; touch-action: none; }
   .patchModule .filterCurve { width: calc(100% - 10px); height: 76px; }
   .patchModule .knob .modRange { stroke: #4cc2ff; stroke-width: 2.4; fill: none; }
   #patchRange { display: flex; align-items: center; gap: 10px; padding: 5px 12px; background: #1d2026; border-bottom: 1px solid var(--line); font-size: 12px; }
@@ -332,11 +332,11 @@
   #patchRange { flex-wrap: wrap; }
   .rangeRow .inputSpan { display: flex; align-items: center; gap: 5px; }
   .rangeRow .inputEnd { width: 5em; }
-  .shiftRange { position: relative; width: 120px; height: 6px; background: #454c58; border-radius: 3px; cursor: ew-resize; touch-action: none; margin: 0 6px; }
+  .shiftRange { position: relative; width: 120px; height: 6px; background: #454c58; border-radius: var(--radius-s); cursor: ew-resize; touch-action: none; margin: 0 6px; }
   .shiftRange b { position: absolute; left: 50%; top: -4px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; border: 2px solid #4cc2ff; box-sizing: border-box; }
   .rangeRow output { min-width: 14em; }
   .rangeRow button.on { background: #ff9d2e; color: #14161a; }
-  #patchMenu { position: fixed; z-index: 80; max-width: calc(100vw - 8px); background: #232730; border: 1px solid var(--line); border-radius: 8px; padding: 4px; display: flex; flex-direction: column; box-shadow: 0 8px 24px #0008; font-size: 12px; }
+  #patchMenu { position: fixed; z-index: 80; max-width: calc(100vw - 8px); background: #232730; border: 1px solid var(--line); border-radius: var(--radius); padding: 4px; display: flex; flex-direction: column; box-shadow: 0 8px 24px #0008; font-size: 12px; }
   #patchMenu b { padding: 3px 6px; }
   #patchMenu .columns { display: flex; align-items: flex-start; gap: 2px; overflow-x: auto; overflow-y: hidden; }
   #patchMenu .columns > div { display: flex; flex-direction: column; flex: none; width: 175px; }
@@ -349,7 +349,7 @@
   #patchMenu .item .star { padding: 0 5px; opacity: 0; color: #ffd45e; }
   #patchMenu .item:hover .star, #patchMenu .star.on { opacity: 1; }
   @media (hover: none) { #patchMenu .item .star { opacity: .6; } }
-  .patchModule .knobCell.wired { border: 1px dashed var(--hue); border-radius: 6px; position: relative; }
+  .patchModule .knobCell.wired { border: 1px dashed var(--hue); border-radius: var(--radius-s); position: relative; }
   .patchModule .knobCell > .port { position: absolute; left: -2px; top: 2px; }
   .patchModule .knobCell > .port i { margin: 0; }
   .patchModule .params { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 4px; padding: 3px 5px 5px; }
@@ -383,7 +383,7 @@
   .beatCh .name b { color: #6fd3c1; margin-right: 6px; }
   .beatCh.on .name { outline: 2px solid #ffb454; }
   .beatCh .muted { background: #e0556a; color: #fff; }
-  .beatWave { width: 100%; height: 70px; background: #0c1b1e; border-radius: 6px; }
+  .beatWave { width: 100%; height: 70px; background: #0c1b1e; border-radius: var(--radius-s); }
   .beatChains { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 12px 0 4px; }
   .beatChains strong { color: #6fd3c1; margin-right: 6px; }
   .beatLayers { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
@@ -391,7 +391,7 @@
   .beatLayers .layer { display: flex; gap: 1px; }
   .beatLayers .muted { background: #e0556a; color: #fff; }
   .beatKnobs.one { grid-template-columns: 1fr; }
-  .beatPitch { background: #1b353a; border-radius: 6px; padding: 6px 8px; margin: 8px 0; }
+  .beatPitch { background: #1b353a; border-radius: var(--radius-s); padding: 6px 8px; margin: 8px 0; }
   .beatPitch .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0; }
   .beatPitch canvas { display: block; width: 100%; height: 180px; touch-action: none; cursor: crosshair; }
   .beatPitch.compact canvas { height: 130px; }
@@ -400,7 +400,7 @@
   body.beatOpen .modMenu, body.beatOpen .modGhost { z-index: 75; }
   #beatPanel .letters button.own { outline: 1px dashed #ff6f91; }
   .beatKnobs { display: grid; grid-template-columns: 1.2fr 1.2fr 1.2fr 1.2fr .8fr; gap: 8px; margin: 8px 0; }
-  .beatKnobs section { background: #1b353a; border-radius: 6px; padding: 4px 8px 8px; display: flex; flex-wrap: wrap; gap: 6px 10px; align-content: flex-start; }
+  .beatKnobs section { background: #1b353a; border-radius: var(--radius-s); padding: 4px 8px 8px; display: flex; flex-wrap: wrap; gap: 6px 10px; align-content: flex-start; }
   .beatKnobs h4 { width: 100%; margin: 2px 0; color: #6fd3c1; letter-spacing: 1px; text-transform: uppercase; font-size: 11px; }
   .beatKnobs label { display: flex; flex-direction: column; align-items: center; margin: 0; min-width: 62px; }
   .beatKnobs .choice { width: 100%; display: flex; gap: 6px; align-items: center; }
@@ -420,7 +420,7 @@
   #beatPanel .beatRow.f button.on { background: #6fd3c1; }
   .beatRow button.past { opacity: .25; }
   .beatRow button.now { outline: 2px solid #fff; }
-  .beatLine.on { background: #1b353a; border-radius: 6px; padding: 3px 0 1px; }
+  .beatLine.on { background: #1b353a; border-radius: var(--radius-s); padding: 3px 0 1px; }
   /* Shatterbox */
   #shatterPanel { position: fixed; inset: 0; z-index: 60; background: #16181d; overflow: auto; padding: 8px 12px; font-size: 12px; color: #cfd6e2; }
   #shatterPanel[hidden] { display: none; }
@@ -439,7 +439,7 @@
   .shatterLane .shatterName { flex: 1; text-align: left; color: #fff; border: 0; }
   #shatterPanel .shatterSeq canvas { width: 100%; display: block; cursor: pointer; touch-action: none; }
   .shatterTabs { display: flex; flex-wrap: wrap; gap: 2px; margin-top: 8px; }
-  #shatterPanel .shatterTabs button { flex: 1; border-top: 3px solid; border-radius: 4px 4px 0 0; }
+  #shatterPanel .shatterTabs button { flex: 1; border-top: 3px solid; border-radius: var(--radius-s) 4px 0 0; }
   .shatterKnobs { display: flex; gap: 12px; background: #23272f; border-radius: 0 0 8px 8px; padding: 10px; }
   .shatterKnobs > .shatterRow { flex: 1; gap: 14px; align-items: flex-start; }
   #shatterPanel .shatterKnob { flex-direction: column; min-width: 62px; text-align: center; }
@@ -454,14 +454,14 @@
   #cloudPanel button.on, .cloudPopup button.on { background: #1f5d8f; border-color: #4db4ff; color: #fff; }
   .cloudTabs { display: flex; gap: 2px; border-bottom: 1px solid #2b313c; margin: 4px 0; }
   .cloudUpper { min-height: 236px; }
-  .cloudStage { position: relative; height: 196px; background: #090a0d; border-radius: 6px; }
+  .cloudStage { position: relative; height: 196px; background: #090a0d; border-radius: var(--radius-s); }
   .cloudStage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   .cloudOver { cursor: crosshair; touch-action: none; }
   .cloudBar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
-  .cloudName { min-width: 180px; background: #1b1f27; border-radius: 4px; padding: 3px 8px; }
+  .cloudName { min-width: 180px; background: #1b1f27; border-radius: var(--radius-s); padding: 3px 8px; }
   .cloudColumns { display: flex; flex-wrap: wrap; gap: 8px; }
   .cloudColumns > * { flex: 1 1 auto; }
-  .cloudBox { background: #1a1d24; border-radius: 8px; padding: 4px 10px 8px; margin-bottom: 8px; }
+  .cloudBox { background: #1a1d24; border-radius: var(--radius); padding: 4px 10px 8px; margin-bottom: 8px; }
   .cloudBox h4 { margin: 2px 0 4px; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #8b95a5; display: flex; gap: 8px; align-items: center; }
   .cloudBox.off > .cloudRow { opacity: .45; }
   .cloudRow { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
@@ -477,13 +477,13 @@
   .cloudKnob circle { fill: #252a34; }
   .cloudKnob line { stroke: #fff; stroke-width: 2.5; stroke-linecap: round; }
   .cloudKnob output { font-size: 10px; color: #8b95a5; }
-  .cloudPic { background: #090a0d; border-radius: 5px; cursor: ns-resize; touch-action: none; max-width: 100%; }
+  .cloudPic { background: #090a0d; border-radius: var(--radius-s); cursor: ns-resize; touch-action: none; max-width: 100%; }
   .cloudFaders { display: flex; gap: 6px; }
   #cloudPanel .cloudFaders input.knobbed { display: block; position: static; opacity: 1; writing-mode: vertical-lr; direction: rtl; width: 20px; height: 62px; margin: 0; padding: 0; }
   .cloudPopup input[type=range].knobbed { display: inline-block; position: static; opacity: 1; width: auto; }
   #cloudPanel input[type=text] { width: 70px; }
   .cloudRouting { display: flex; gap: 4px; justify-content: center; margin-bottom: 8px; }
-  .cloudPopup { position: fixed; z-index: 70; width: 270px; background: #232c38; border: 1px solid #4db4ff; border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .cloudPopup { position: fixed; z-index: 70; width: 270px; background: #232c38; border: 1px solid #4db4ff; border-radius: var(--radius); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
   .cloudRoute { display: grid; grid-template-columns: 74px 1fr 30px 24px; gap: 4px; align-items: center; }
   .cloudKeys { display: grid; grid-template-columns: repeat(14, 1fr); gap: 2px; }
   .cloudKeys button { padding: 6px 0; font-size: 10px; }
@@ -491,20 +491,20 @@
   #resynthPanel[hidden] { display: none; }
   #resynthPanel .beatHead strong { color: #7fd6ff; }
   #resynthPanel label { display: flex; align-items: center; gap: 4px; margin: 0; }
-  #resynthPanel .sweep { background: #232c38; border-radius: 6px; padding: 6px 10px; }
+  #resynthPanel .sweep { background: #232c38; border-radius: var(--radius-s); padding: 6px 10px; }
   .lane2 { display: grid; grid-template-columns: 130px 56px 90px 1fr 26px; gap: 8px; align-items: center; margin-bottom: 3px; }
   .sweepArea { position: relative; }
-  .sweepArea .gram { width: 100%; height: 170px; border-radius: 4px; background: #000; }
+  .sweepArea .gram { width: 100%; height: 170px; border-radius: var(--radius-s); background: #000; }
   .sweepArea .playhead { position: absolute; left: 0; top: 0; bottom: 3px; width: 2px; background: #ffe600; pointer-events: none; z-index: 1; }
   .sweepArea .playhead[hidden] { display: none; }
-  .lane2 .laneDraw { width: 100%; height: 44px; cursor: crosshair; touch-action: none; border-radius: 4px; }
+  .lane2 .laneDraw { width: 100%; height: 44px; cursor: crosshair; touch-action: none; border-radius: var(--radius-s); }
   .natural { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
   #paintPanel { position: fixed; inset: 0; z-index: 60; background: #14161c; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; font-size: 12px; }
   #paintPanel[hidden] { display: none; }
   #paintPanel label { display: flex; align-items: center; gap: 4px; margin: 0; }
   #paintPanel .paintHead { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0; }
   #paintPanel .paintHead strong { color: #ff9c6b; }
-  #paintPanel .paintBrush { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; background: #232c38; border-radius: 6px; padding: 5px 10px; }
+  #paintPanel .paintBrush { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; background: #232c38; border-radius: var(--radius-s); padding: 5px 10px; }
   .paintBody { flex: 1; display: flex; gap: 8px; min-height: 0; }
   .paintTools { display: flex; flex-direction: column; gap: 3px; width: 112px; overflow: auto; }
   .paintTools button.on { background: #ff9c6b; color: #14161c; }
@@ -512,7 +512,7 @@
   .paintStage { flex: 1; position: relative; min-width: 0; min-height: 120px; overflow: hidden; }
   .paintViews { flex: 1; display: flex; gap: 6px; min-height: 120px; }
   .paintReal[hidden] { display: none; }
-  .paintReal::after { content: attr(data-note); position: absolute; left: 6px; top: 4px; color: #cfe; background: #0008; padding: 1px 6px; border-radius: 4px; pointer-events: none; }
+  .paintReal::after { content: attr(data-note); position: absolute; left: 6px; top: 4px; color: #cfe; background: #0008; padding: 1px 6px; border-radius: var(--radius-s); pointer-events: none; }
   #paintPanel .paintHead button.on { background: #ff9c6b; color: #14161c; }
   .wavePane { display: flex; flex-direction: column; gap: 4px; height: 45%; min-height: 230px; }
   .waveRow { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
@@ -520,7 +520,7 @@
   .waveRow button.on { background: #ff9c6b; color: #14161c; }
   .waveRow input[type=number] { width: 48px; }
   .waveRow small { margin-left: auto; color: #8a94a6; }
-  .selBar { background: #232c38; border-radius: 6px; padding: 4px 8px; }
+  .selBar { background: #232c38; border-radius: var(--radius-s); padding: 4px 8px; }
   .waveStage { position: relative; flex: 1; min-height: 80px; }
   .waveStage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   .waveStage .waveOver { cursor: crosshair; touch-action: none; }
@@ -531,7 +531,7 @@
   .paintStage .paintOver { cursor: crosshair; touch-action: none; }
   .paintSide { width: 230px; overflow: auto; }
   .paintLayers { display: flex; flex-direction: column; gap: 5px; }
-  .paintLayer { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 4px; background: #1d2129; cursor: pointer; }
+  .paintLayer { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: var(--radius-s); background: #1d2129; cursor: pointer; }
   .paintLayer.on { background: #34404f; outline: 1px solid #ff9c6b; }
   .paintLayer small { margin-left: auto; color: #8a94a6; }
   .paintRow { display: flex; gap: 3px; }
@@ -541,7 +541,7 @@
   #dock:not(.devices) > .device { display: none; }
   /* The master equalizer is shown with the Master's chain as well as among the mix devices. */
   #dock:not(.devices):not(.onTrack) > .device.eqDevice { display: flex; }
-  .pick { border: 1px solid #000; border-radius: 3px; background: #15181d; }
+  .pick { border: 1px solid #000; border-radius: var(--radius-s); background: #15181d; }
   .pick summary { cursor: pointer; padding: 3px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pick .list { max-height: 150px; overflow: auto; padding: 2px 6px; border-top: 1px solid #000; }
   #dock.devices > #chain { display: none; }
@@ -561,7 +561,7 @@
   .device .pads .pad.empty { opacity: .45; border-style: dashed; }
   .device .pads .pad.hit { background: var(--accent); color: #000; }
   .sampleWave.stages { height: 90px; cursor: crosshair; }
-  .sampleWave { height: 56px; touch-action: none; cursor: ew-resize; border-radius: 3px; }
+  .sampleWave { height: 56px; touch-action: none; cursor: ew-resize; border-radius: var(--radius-s); }
   #rollPanel[hidden] { display: none; }
   /* Panels: borders resize, titles move. */
   #main.onEdge, #main.onEdge * { cursor: row-resize !important; }
@@ -578,7 +578,7 @@
   .device.map .mapBar output { min-width: 52px; }
   .mapBar button { font-size: 12px; padding: 1px 9px; }
   .mapBar button.on { background: var(--accent); color: #000; }
-  .mapMenu { position: absolute; z-index: 5; display: grid; grid-template-columns: 1fr 1fr; gap: 3px; width: 330px; max-height: 100%; overflow: auto; padding: 5px; background: #31363f; border: 1px solid var(--accent); border-radius: 6px; box-shadow: 0 6px 18px rgba(0, 0, 0, .5); }
+  .mapMenu { position: absolute; z-index: 5; display: grid; grid-template-columns: 1fr 1fr; gap: 3px; width: 330px; max-height: 100%; overflow: auto; padding: 5px; background: #31363f; border: 1px solid var(--accent); border-radius: var(--radius-s); box-shadow: 0 6px 18px rgba(0, 0, 0, .5); }
   .mapMenu button { font-size: 11px; padding: 2px 6px; text-align: left; white-space: nowrap; overflow: hidden; }
   .mapBoard .onCable { cursor: pointer; }
   .mapBoard .onCable circle { fill: #31363f; stroke: var(--cable); stroke-width: 1.5; }
@@ -629,7 +629,7 @@
   #patchMenu button.first { background: #343a45; }
   .macroPad.physics { height: auto; aspect-ratio: 1; min-width: 180px; }
   .macroPad i.ball { display: flex; align-items: center; justify-content: center; margin: 0; transform: translate(-50%, -50%); font: 600 10px system-ui; font-style: normal; color: #14161a; border-radius: 50%; box-sizing: border-box; pointer-events: none; }
-  .jsonBox { position: fixed; z-index: 70; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(640px, 90vw); display: flex; flex-direction: column; gap: 8px; padding: 12px; background: #22262d; border: 1px solid #3a404a; border-radius: 8px; box-shadow: 0 6px 18px #0008; }
+  .jsonBox { position: fixed; z-index: 70; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(640px, 90vw); display: flex; flex-direction: column; gap: 8px; padding: 12px; background: #22262d; border: 1px solid #3a404a; border-radius: var(--radius); box-shadow: 0 6px 18px #0008; }
   .jsonBox textarea { height: 40vh; background: #111318; color: inherit; border: 1px solid #3a404a; font: 11px monospace; }
   .trigRow { display: flex; gap: 2px; margin: 2px 6px; }
   .trigRow button { flex: 1; min-width: 0; height: 12px; padding: 0; border: 0; border-radius: 2px; background: #2f343d; cursor: pointer; }
@@ -642,6 +642,13 @@
   .assignDots i.used { background: var(--hue); }
   .patchModule .name button.eye { margin-left: auto; font-size: 9px; }
   .patchModule .name button.eye.off { opacity: .5; }
+  /* Rounded corners: boxes --radius, small controls --radius-s. */
+  input:not([type=range]):not([type=checkbox]):not([type=radio]), textarea, select { border-radius: var(--radius-s); }
+  .device, .pick, .jsonBox, .patchScope.floating { border-radius: var(--radius); }
+  .device > .title { border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0; }
+  .pick > :first-child { border-radius: var(--radius) var(--radius) 0 0; }
+  .pick > :last-child { border-radius: 0 0 var(--radius) var(--radius); }
+  .lane { border-radius: var(--radius); overflow: clip; }
 </style>
 <script src="coi.js"></script>
 <script src="zoom.js"></script>

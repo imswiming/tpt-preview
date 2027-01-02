@@ -12,11 +12,11 @@ const PadUI = (() => {
   style.textContent = `
     .device.stack { min-width: 520px; max-width: 640px; }
     .device.stack .body { overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
-    .stack canvas { display: block; width: 100%; height: 54px; background: #111317; border-radius: 3px; }
+    .stack canvas { display: block; width: 100%; height: 54px; background: #111317; border-radius: var(--radius-s); }
     .stack canvas.sum { height: 46px; }
     .stack .body > * { flex: none; }
     .stack .waves { display: flex; flex-direction: column; gap: 2px; }
-    .stack .wave { position: relative; cursor: pointer; border: 1px solid transparent; border-radius: 4px; }
+    .stack .wave { position: relative; cursor: pointer; border: 1px solid transparent; border-radius: var(--radius-s); }
     .stack .wave.on { border-color: #ff9d2e; }
     .stack .wave canvas { height: 34px; }
     .stack .wave.total canvas { height: 46px; }

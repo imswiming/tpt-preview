@@ -253,7 +253,7 @@ function macrosRestored(list) {
     .macroCard { background: #1d2025; border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
     .macroHead { display: flex; gap: 6px; }
     .macroHead input { flex: 1; }
-    .macroPad { width: 160px; height: 160px; border-radius: 4px; cursor: crosshair; touch-action: none; }
+    .macroPad { width: 160px; height: 160px; border-radius: var(--radius-s); cursor: crosshair; touch-action: none; }
     .macroToggle { text-align: left; }
     .macroTargets { display: flex; flex-direction: column; gap: 4px; }
     .macroTarget { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }

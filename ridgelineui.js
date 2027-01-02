@@ -6,11 +6,11 @@
 const RidgelineUI = (() => {
   const R = Ridgeline;
   document.head.append(Object.assign(document.createElement('style'), { textContent: `
-    .ridge { display: flex; flex-direction: column; gap: 8px; min-width: 520px; padding: 10px; border-radius: 3px; background: #1d2421; color: #dfe6da; }
+    .ridge { display: flex; flex-direction: column; gap: 8px; min-width: 520px; padding: 10px; border-radius: var(--radius); background: #1d2421; color: #dfe6da; }
     .ridge canvas { width: 100%; height: 90px; background: #141917; border-bottom: 2px solid #8fbf7a; }
     .ridge canvas.wave { height: 220px; border: 0; cursor: ns-resize; }
     .ridge .styles { display: flex; flex-wrap: wrap; gap: 4px; }
-    .ridge .styles button { border: 1px solid #4a5a50; background: none; color: inherit; padding: 2px 10px; border-radius: 0; cursor: pointer; }
+    .ridge .styles button { border: 1px solid #4a5a50; background: none; color: inherit; padding: 2px 10px; border-radius: var(--radius-s); cursor: pointer; }
     .ridge .styles button[aria-pressed="true"] { background: #8fbf7a; color: #141917; }
     .ridge .about { font-style: italic; opacity: .7; }
     .ridge .groups { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
