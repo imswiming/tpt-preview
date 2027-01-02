@@ -142,7 +142,6 @@ const FxGroup = (() => {
     title.oncontextmenu = (e) => { e.preventDefault(); popup(e, groupItems(list, id)); };
     const section = el('section', { className: `device fxGroupHead${g.off ? ' off' : ''}` }, title);
     FxDrag.device(section, title, view, all[0], id);
-    section.meterOf = { view, fx: all[all.length - 1] }; // (the group puts out what its last does)
     title.title = 'A group: drag to move all of it, Ctrl or Alt drag copies it. Double-click folds it.';
     return section;
   }

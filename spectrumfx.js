@@ -10,31 +10,6 @@ const SpectrumFx = (() => {
   const kept = new Map(); // fx.id -> { view, peaks, dry, dryFor, drawn }
   const SIZES = [2048, 4096, 8192, 16384], RANGES = [48, 60, 84, 102, 120], TOP = 6;
   let timer = 0, big = null; // big: the one opened full screen, if any
-  const HOLDS = [1, 3, 10, 0], FALL = 20; // seconds a peak is held (0: for ever), then dB a second
-  // (One saved with its peaks on, from before there was a choice, keeps them as it did.)
-  const holdOf = (p) => p.hold ?? (p.hold = p.peak ? 0 : 3);
-
-  // The held peaks brought up to `now` (in seconds) with the levels just heard: each stays `hold`
-  // seconds, then falls, by the clock and not by how often this is asked. Says if any is still to fall.
-  function holdPeaks(mine, levels, hold, now) {
-    if (!mine.peaks || mine.peaks.length !== levels.length) {
-      mine.peaks = Float64Array.from(levels);
-      mine.since = new Float64Array(levels.length).fill(now);
-      mine.asked = now;
-    }
-    let falling = false;
-    for (let x = 0; x < levels.length; x++) {
-      const v = levels[x];
-      if (v >= mine.peaks[x]) { mine.peaks[x] = v; mine.since[x] = now; continue; }
-      if (!hold) continue;
-      const over = now - mine.since[x] - hold;
-      if (over > 0) mine.peaks[x] = Math.max(v, mine.peaks[x] - FALL * Math.min(over, now - mine.asked));
-      falling = falling || mine.peaks[x] > v + 0.01;
-    }
-    mine.asked = now;
-    return falling;
-  }
-
   const of = (fx) => kept.get(fx.id) || (kept.set(fx.id, { view: { fx }, peaks: null }), kept.get(fx.id));
 
   // A chain under one drum, slice or pad is worked into the track's audio, so what goes into it is
@@ -50,10 +25,7 @@ const SpectrumFx = (() => {
   }
 
   // The sound at the device: { sound: [channels], at, live }, or null if not known yet.
-  const finished = () => (made.heard ? { sound: made.heard, at: position(), live: false } : null);
   function signal(track, fx, mine, size) {
-    // The one that shows the Master's output listens to the finished mix: what you hear.
-    if (fx === output) return finished();
     const taps = !track.owner && typeof source !== 'undefined' && source && source.live && source.levels && source.levels.taps;
     if (taps && fx.on) {
       const name = Object.keys(taps).find((sid) => sid.startsWith(`${fx.id}.spectrum`));
@@ -167,8 +139,7 @@ const SpectrumFx = (() => {
     if (fx.type === 'spectrogram') return drawGram(canvas, width, height);
     const heard = signal(track, fx, mine, p.size);
     const sign = [heard && heard.sound[0], heard && Math.round(heard.at), p.range, p.size, p.peak, canvas.pointer && canvas.pointer.join(), width, height, fx.on];
-    if (!mine.falling && canvas.drawn && sign.every((v, i) => v === canvas.drawn[i])) return;
-    mine.falling = false;
+    if (canvas.drawn && sign.every((v, i) => v === canvas.drawn[i])) return;
     canvas.drawn = sign;
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
@@ -202,7 +173,8 @@ const SpectrumFx = (() => {
     g.strokeStyle = fx.on ? '#4cc2ff' : '#6b7380';
     g.stroke();
     if (p.peak) {
-      mine.falling = holdPeaks(mine, levels, holdOf(p), performance.now() / 1000);
+      if (!mine.peaks || mine.peaks.length !== w) mine.peaks = Float64Array.from(levels);
+      levels.forEach((v, x) => { mine.peaks[x] = Math.max(mine.peaks[x], v); });
       trace(mine.peaks);
       g.strokeStyle = 'rgba(255, 255, 255, .55)';
       g.stroke();
@@ -247,7 +219,7 @@ const SpectrumFx = (() => {
       const el = pinned[i];
       el.style.right = `${right}px`;
       el.style.marginLeft = i ? '0' : 'auto';
-      right += el.offsetWidth + 8;
+      right += el.offsetWidth + 3;
     }
   }
 
@@ -277,75 +249,16 @@ const SpectrumFx = (() => {
       const el = make('select');
       for (const v of values) el.add(new Option(text(v), v));
       el.value = p[key];
-      el.onchange = () => { p[key] = Number(el.value); canvas.drawn = null; };
+      el.onchange = () => { p[key] = Number(el.value); };
       return make('label', {}, label, el);
     };
     const hold = make('input', { type: 'checkbox', checked: !!(gram ? p.freeze : p.peak) });
-    if (!gram) holdOf(p); // (before the box is touched)
     hold.onchange = () => { p[gram ? 'freeze' : 'peak'] = hold.checked; canvas.drawn = null; };
     wake();
     return [canvas, readout, make('div', { className: 'spectrumRow' },
       pick('Range', RANGES, 'range', (v) => `${v} dB`), pick('Block', SIZES, 'size', (v) => `${v}`),
       make('label', { className: 'check' }, hold, gram ? ' Freeze' : ' Peak hold'),
-      ...(gram ? [] : [pick('for', HOLDS, 'hold', (v) => (v ? `${v} s` : 'Forever'))]),
       make('button', { textContent: 'Full screen', className: 'spectrumOpen', title: 'Open it full screen (or double-click the picture)', onclick: () => open(track, fx) }))];
-  }
-
-  // The spectrum of what comes out at the very end, kept at the right of whichever chain is shown.
-  // It is no device of the Master's and changes nothing in the sound; only how it is set is kept.
-  const KEPT = 'daw-master-spectrum';
-  let output = null;
-  function master() {
-    const box = document.getElementById('chain'), button = document.getElementById('masterSpec');
-    if (!box || !button) return;
-    let saved = {};
-    try { saved = JSON.parse(localStorage.getItem(KEPT)) || {}; } catch (e) { /* as new */ }
-    output = { id: 'masterOut', type: 'spectrum', on: true, params: { range: 84, size: 4096, peak: false, hold: 3, ...saved.params } };
-    let shownNow = !!saved.shown, card = null;
-    const keep = () => localStorage.setItem(KEPT, JSON.stringify({ shown: shownNow, params: output.params }));
-    const build = () => {
-      const close = make('button', { textContent: '✕', title: 'Hide', onclick: () => toggle(false) });
-      const section = make('section', { className: 'device fx spectrumDevice pinned masterSpectrum' },
-        make('div', { className: 'title' }, make('b', { textContent: 'Master output' }), make('span', { className: 'order' }, close)),
-        make('div', { className: 'body' }, ...controls(state.masterTrack, output)));
-      grip(section, output);
-      section.addEventListener('change', keep);
-      section.addEventListener('pointerup', keep);
-      return section;
-    };
-    const place = () => {
-      button.className = shownNow ? 'on' : '';
-      if (!shownNow) { card?.remove(); card = null; return; }
-      if (card?.isConnected && card === box.lastElementChild) return;
-      card = card || build();
-      box.append(card);
-      layout();
-      wake();
-    };
-    const toggle = (on) => { shownNow = on; keep(); place(); };
-    button.onclick = () => toggle(!shownNow);
-    new MutationObserver(place).observe(box, { childList: true });
-    addEventListener('pagehide', keep);
-    place();
-  }
-  addEventListener('load', master);
-
-  // An edge to pull the card wider by: the left one where it is pinned at the right.
-  function grip(section, fx) {
-    const handle = make('div', { className: 'spectrumGrip', title: 'Drag to make this wider or narrower' });
-    if (fx.params.wide) section.style.setProperty('--wide', `${fx.params.wide}px`);
-    handle.onpointerdown = (down) => {
-      down.preventDefault();
-      const from = section.offsetWidth, sign = section.classList.contains('pinned') ? -1 : 1;
-      const zoom = section.getBoundingClientRect().width / from || 1;
-      handle.setPointerCapture(down.pointerId);
-      handle.onpointermove = (e) => {
-        fx.params.wide = Math.round(Math.max(260, Math.min(1600, from + (sign * (e.clientX - down.clientX)) / zoom)));
-        section.style.setProperty('--wide', `${fx.params.wide}px`);
-      };
-      handle.onpointerup = () => { handle.onpointermove = handle.onpointerup = null; };
-    };
-    section.append(handle);
   }
 
   function open(track, fx) {
@@ -379,5 +292,5 @@ const SpectrumFx = (() => {
     });
   }
 
-  return { controls, grip, pinButton, layout, wake };
+  return { controls, pinButton, layout, wake };
 })();

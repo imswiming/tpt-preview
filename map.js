@@ -964,7 +964,7 @@ window.addEventListener('keydown', (e) => {
 }, true);
 
 function showMapButton() {
-  $('mapToggle').disabled = !state.tracks.length; // (it shows the whole mix)
+  $('mapToggle').hidden = !state.tracks.length;
   $('mapToggle').className = mapOpen ? 'on' : '';
 }
 

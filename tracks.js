@@ -632,8 +632,6 @@ function effectDevice(track, fx, index) {
   const section = make('section', { className: `device fx${fx.type === 'duck' || fx.type === 'vst' || fx.type === 'flanger' || fx.type === 'bandsplit' || fx.type === 'trash' || fx.type === 'transient' || fx.type === 'multiband' || fx.type === 'compressor' || fx.type === 'fshift' ? ' wide' : fx.type === 'reverb' ? ' reverbDevice' : fx.type === 'graph' ? ' graphDevice' : def.looks ? ` spectrumDevice${fx.pin ? ' pinned' : ''}` : ''}${fx.on ? '' : ' off'}` }, title, body);
   if (rack) { section.append(rack); section.classList.add('hasMods'); }
   FxDrag.device(section, title, track, fx);
-  if (!def.looks) section.meterOf = { view: track, fx };
-  if (def.looks) SpectrumFx.grip(section, fx);
   return section;
 }
 
@@ -1074,7 +1072,7 @@ function showChain() {
     if (fx.type === 'graph') openGraph(fx);
   });
   box.replaceChildren(
-    ...(track.midi ? [MidiTools.device(track), Object.assign(FxGroup.foldable(instrumentDevice(track), track, 'instFolded'), { meterOf: { view: track } }), ...(track.instrument === 'Sampler' && track.sample && padded(track.sample) && !track.instFolded ? [PadUI.device(track)] : [])] : (track !== state.masterTrack && track.audio && track.audio[0].length > 1 ? [notesDevice(track), DrumUI.fitDevice(track)] : [])),
+    ...(track.midi ? [MidiTools.device(track), FxGroup.foldable(instrumentDevice(track), track, 'instFolded'), ...(track.instrument === 'Sampler' && track.sample && padded(track.sample) && !track.instFolded ? [PadUI.device(track)] : [])] : (track !== state.masterTrack && track.audio && track.audio[0].length > 1 ? [notesDevice(track), DrumUI.fitDevice(track)] : [])),
     // (A folded instrument takes everything of its own in with it: its sounds and their effects too.)
     ...(subsFor(track) && !(track.midi && track.instFolded) ? subsDevices(track) : []),
     ...FxGroup.arrange(track, track.fx.map((fx, i) => effectDevice(track, fx, i))),
@@ -1347,7 +1345,7 @@ function renderSubs(track, bpm, offset, length) {
         since = performance.now();
       }
       const audio = g.fx.length ? await subEffects(step.value, g.fx, g.onsets) : step.value;
-      cache.parts.set(g.key, { sig: g.sig, audio, dry: step.value }); // (dry: for the level meters)
+      cache.parts.set(g.key, { sig: g.sig, audio });
     }
     return track.job === job;
   };
