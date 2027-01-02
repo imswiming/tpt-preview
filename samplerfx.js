@@ -372,7 +372,7 @@
     }).filter((v) => v && v.from < v.to);
   }
 
-  const api = { copy, stateOf, addShot, switchShot, removeShot, shotId, shotOf, curvesOf, anyLimited, stereo, chance, between, model, FILTER, LFO, WARP, span, ordered, moveStart, moveEnd, addAt, remove, snapshot, restore, before,
+  const api = { LOOP_BASE: 96, copy, stateOf, addShot, switchShot, removeShot, shotId, shotOf, curvesOf, anyLimited, stereo, chance, between, model, FILTER, LFO, WARP, span, ordered, moveStart, moveEnd, addAt, remove, snapshot, restore, before,
     warping, warpRatio, warped, warpedPart, guessBars, wave, lfoHz, filtering, wobbling, dressed, bend, dress, limited, limit };
   api.source = String(samplerFxModule); // for the audio thread
   if (typeof module !== 'undefined') module.exports = api;

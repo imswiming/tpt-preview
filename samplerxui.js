@@ -4,7 +4,7 @@
 // ordinary notes (with `cut`, the part they play), so the piano roll and the grid are one thing.
 // The engine's side is in samplerfx.js and midi.js.
 const SamplerXUI = (() => {
-  const LANE = 96, LANES = 4; // the grid's rows in the piano roll
+  const LANE = 96; // the looper slices' rows in the piano roll start here
   const COLOURS = ['#ff9d2e', '#b57bff', '#ff5d8f', '#f2d13d', '#4fd08a', '#ff6b4a', '#9aa7ff', '#2fc9b0'];
   const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   const noteName = (p) => `${NAMES[((p % 12) + 12) % 12]}${Math.floor(p / 12) - 1}`;
@@ -17,6 +17,12 @@ const SamplerXUI = (() => {
   .sxBar { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; grid-column: 2; min-width: 0; }
   .sxGrid { grid-column: 2; display: grid; gap: 1px; user-select: none; }
   .sxGrid button { height: 15px; min-width: 0; padding: 0; border-radius: 2px; font-size: 9px; line-height: 1; border: 1px solid var(--line, #39404d); background: #20242b; }
+  .sxGrid { max-height: 64px; overflow-y: auto; grid-auto-rows: 15px; }
+  .sxGrid button.label { text-align: left; padding: 0 3px; overflow: hidden; white-space: nowrap; }
+  .sxLooper .sxLoops { width: 100%; flex: none; display: block; touch-action: none; border-radius: var(--radius-s); }
+  .sxLooper .spLine { display: flex; gap: 10px; }
+  .sxLooper.full .sxGrid { max-height: none; flex: 1; align-content: start; grid-auto-rows: 24px; }
+  .sxLooper.full .sxLoops { height: 45vh !important; }
   .sxGrid button.beat { background: #2b3038; }
   .sxGrid button.has { background: var(--shot); color: #000; }
   .sxGrid button.sel { outline: 2px solid var(--text, #fff); outline-offset: -2px; }
@@ -24,7 +30,6 @@ const SamplerXUI = (() => {
   .sxTable { grid-column: 2; max-height: 120px; overflow: auto; font-size: 11px; border-collapse: collapse; }
   .sxTable td, .sxTable th { padding: 1px 6px; text-align: left; }
   .sxTable input { width: 52px; font-size: 11px; }
-  .sp .spWave.short canvas { height: 66px; }
   .sxCurves { grid-column: 2; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
   .sxCurves .beatPitch { display: flex; flex-direction: column; gap: 2px; margin: 0; }
   .sxCurves .beatPitch canvas { height: 78px; width: 100%; }
@@ -48,7 +53,10 @@ const SamplerXUI = (() => {
   // Every note says which snapshot it plays; one just made takes the snapshot in use.
   function tag(track) {
     const s = sampler(track);
-    if (!s || !s.shots) return;
+    if (!s) return;
+    // (A note drawn on a looper slice's row is a step like the grid's own.)
+    if (s.loops) for (const n of track.notes) if (!n.cut && s.loops.some((l) => n.pitch === LANE + l.id)) n.cut = {};
+    if (!s.shots) return;
     for (const n of track.notes) if (n.shot === undefined || !s.shots.some((x) => x.id === n.shot)) n.shot = s.shot;
   }
   function add(track) {
@@ -115,43 +123,221 @@ const SamplerXUI = (() => {
     }, false, 'The selected notes play the snapshot in use'), make('label', {}, tick, ' Dim others'));
   }
 
-  // ------------------------------------------------------------ the looping grid
+  // ------------------------------------------------------------ the looper
 
+  // A looper slice is any range of the recording, whatever the others cover: sample.loops =
+  // [{ id, name, at, end, loop, loopStart, loopEnd, fade }]. Each has a row of the grid and of the
+  // piano roll (LANE + id).
+  const HUES = ['#ff9d2e', '#b57bff', '#ff5d8f', '#f2d13d', '#4fd08a', '#ff6b4a', '#9aa7ff', '#2fc9b0'];
+  const hue = (l) => HUES[l.id % HUES.length];
+  const loopsOf = (s) => s.loops || (s.loops = []);
+  const loopAt = (s, pitch) => (s.loops || []).find((l) => LANE + l.id === pitch) || null;
   const looperOf = (s) => s.looper || (s.looper = { steps: 16, step: 0.25, swing: 0, block: 0 });
-  let picked = null; // { track, lane, step }
+  let picked = null; // { track, id, step }: the slice chosen, and the step if one is
+  let wide = false;
   const blockBeats = (L) => L.steps * L.step;
   const startOf = (L, i) => L.block * blockBeats(L) + i * L.step + (i % 2 ? L.swing * L.step * 0.5 : 0);
   // The note in a cell, if any: notes are the truth, the grid only shows them.
-  function noteAt(track, L, lane, i) {
+  function noteAt(track, L, id, i) {
     const from = startOf(L, i) - L.step * 0.4, to = startOf(L, i) + L.step * 0.4;
-    return track.notes.find((n) => n.cut && n.pitch === LANE + lane && n.start >= from && n.start < to);
+    return track.notes.find((n) => n.pitch === LANE + id && n.start >= from && n.start < to);
   }
-  const newCut = (L, i) => ({ at: (i % L.steps) / L.steps, len: 1 / L.steps, loop: 0, dir: 0, semis: 0, db: 0, pan: 0, fade: 5, decay: 0, prob: 1, rep: 1, seed: i + 1 });
-  function cellNote(track, L, lane, i) {
-    const n = { pitch: LANE + lane, start: startOf(L, i), length: L.step, cut: newCut(L, i) };
+  function cellNote(track, L, id, i) {
+    const n = { pitch: LANE + id, start: startOf(L, i), length: L.step, cut: { seed: i + 1 } };
     const s = track.sample;
     if (s.shots) n.shot = s.shot;
     return n;
   }
+  const slice_ = (track) => {
+    const list = track.sample.loops || [];
+    return (picked && picked.track === track.id && list.find((l) => l.id === picked.id)) || list[0] || null;
+  };
   const chosen = (track) => {
-    if (!picked || picked.track !== track.id || !track.sample.looper) return null;
-    return noteAt(track, looperOf(track.sample), picked.lane, picked.step) || null;
+    if (!picked || picked.track !== track.id || picked.step === undefined || !track.sample.looper) return null;
+    return noteAt(track, looperOf(track.sample), picked.id, picked.step) || null;
   };
   const changedNotes = (track) => { notesChanged(track); window.Undo?.step(); showChain(); showRoll(); };
+  const hear = (track, l) => audition(track, LANE + l.id, { pitch: LANE + l.id, cut: { prob: 1 } });
 
-  function clickCell(track, lane, i, erase) {
-    const L = looperOf(track.sample), n = noteAt(track, L, lane, i);
-    const mine = picked && picked.track === track.id && picked.lane === lane && picked.step === i;
-    picked = { track: track.id, lane, step: i };
+  function addLoop(track, at, end) {
+    const list = loopsOf(track.sample);
+    let id = 0;
+    while (list.some((l) => l.id === id)) id++;
+    if (id > 31) { status('32 looper slices is the most.'); return null; }
+    const made = { id, name: `Loop ${id + 1}`, at, end, loop: 1, loopStart: 0, loopEnd: 1, fade: 5 };
+    list.push(made);
+    picked = { track: track.id, id };
+    return made;
+  }
+  function removeLoop(track, l) {
+    const s = track.sample;
+    s.loops = s.loops.filter((x) => x !== l);
+    track.notes = track.notes.filter((n) => n.pitch !== LANE + l.id);
+    picked = null;
+    changedNotes(track);
+  }
+  // Steps made by the first looper (a part named on each note) become slices of their own.
+  function adopt(track) {
+    const s = track.sample;
+    if (s.loops) return;
+    const made = new Map();
+    for (const n of track.notes) {
+      if (!n.cut || n.cut.at === undefined) continue;
+      const key = `${n.cut.at} ${n.cut.len} ${n.cut.loop ? 1 : 0}`;
+      if (!made.has(key)) {
+        const l = addLoop(track, n.cut.at, Math.min(1, n.cut.at + (n.cut.len || 0.1)));
+        if (!l) break;
+        l.loop = n.cut.loop ? 1 : 0;
+        made.set(key, l);
+      }
+      n.pitch = LANE + made.get(key).id;
+      delete n.cut.at;
+      delete n.cut.len;
+      delete n.cut.loop;
+    }
+    loopsOf(s);
+    if (made.size) notesChanged(track);
+  }
+
+  // The recording with a lane above it for each slice. Dragging on the recording makes a slice; a
+  // bar or an edge of the chosen one is dragged to move or resize it.
+  function picture(track) {
+    const s = track.sample, list = s.loops, LANEH = 11, WAVE = 52;
+    const height = list.length * LANEH + WAVE;
+    const canvas = make('canvas', { className: 'sxLoops', tabIndex: 0, title: 'Drag on the recording for a new slice (they may overlap). Drag a bar to move it, its ends to resize it. Double-click a bar to name it. Delete or right-click removes it.' });
+    canvas.style.height = `${height}px`;
+    const paint = () => {
+      const w = canvas.clientWidth, h = canvas.clientHeight, d = window.devicePixelRatio || 1;
+      if (!w) return;
+      canvas.width = Math.round(w * d);
+      canvas.height = Math.round(h * d);
+      const g = canvas.getContext('2d');
+      g.scale(d, d);
+      const top = list.length * LANEH, now = slice_(track), mid = top + (h - top) / 2;
+      g.fillStyle = '#12151b';
+      g.fillRect(0, 0, w, h);
+      if (now) {
+        g.fillStyle = `${hue(now)}40`;
+        g.fillRect(now.at * w, top, (now.end - now.at) * w, h - top);
+      }
+      let peak = 0.05;
+      for (let i = 0; i < s.data.length; i += 11) peak = Math.max(peak, Math.abs(s.data[i]));
+      g.fillStyle = Theme.name === 'light' ? 'rgba(120, 230, 160, .9)' : '#4cc2ff';
+      for (let x = 0; x < w; x++) {
+        let tall = 0;
+        for (let i = Math.floor((x * s.data.length) / w), end = Math.floor(((x + 1) * s.data.length) / w); i <= end && i < s.data.length; i++) tall = Math.max(tall, Math.abs(s.data[i]));
+        const half = (tall / peak) * ((h - top) / 2 - 1);
+        g.fillRect(x, mid - half, 1, Math.max(1, half * 2));
+      }
+      g.font = '9px system-ui';
+      list.forEach((l, i) => {
+        const x = l.at * w, len = Math.max(3, (l.end - l.at) * w);
+        g.fillStyle = hue(l);
+        g.globalAlpha = l === now ? 1 : 0.6;
+        g.fillRect(x, i * LANEH + 1, len, LANEH - 2);
+        g.globalAlpha = 1;
+        g.fillStyle = '#000';
+        g.fillText(`${l.loop ? '⟳ ' : '→ '}${l.name}`, x + 3, i * LANEH + LANEH - 2.5);
+        if (l === now) {
+          g.strokeStyle = '#fff';
+          g.strokeRect(x + 0.5, i * LANEH + 1.5, len - 1, LANEH - 3);
+          g.fillStyle = hue(l);
+          g.fillRect(x, top, 1.5, h - top);
+          g.fillRect(l.end * w - 1.5, top, 1.5, h - top);
+          // Where it goes round.
+          if (l.loop) {
+            g.fillStyle = '#fff';
+            for (const f of [l.loopStart, l.loopEnd]) g.fillRect((l.at + (l.end - l.at) * f) * w - 0.5, h - 8, 1, 8);
+          }
+        }
+      });
+    };
+    const place = (e) => {
+      const r = canvas.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = ((e.clientY - r.top) * canvas.clientHeight) / r.height;
+      return { x: Math.max(0, Math.min(1, x)), y, near: 6 / r.width, lane: Math.floor(y / LANEH) };
+    };
+    canvas.onpointerdown = (down) => {
+      if (down.button) return;
+      down.preventDefault();
+      canvas.focus({ preventScroll: true });
+      const p = place(down), now = slice_(track);
+      let l = list[p.lane] || null, part = null;
+      const edgeOf = (x) => x && (Math.abs(p.x - x.at) < p.near ? 'at' : Math.abs(p.x - x.end) < p.near ? 'end' : null);
+      if (l) part = edgeOf(l) || (p.x > l.at && p.x < l.end ? 'move' : null);
+      else if (p.lane >= list.length) { l = now; part = edgeOf(l); if (!part) l = null; }
+      if (p.lane < list.length && !part) return;
+      const from = p.x, was = l ? { at: l.at, end: l.end } : null;
+      let moved = false, made = false;
+      if (l) picked = { track: track.id, id: l.id };
+      const move = (e) => {
+        const q = place(e);
+        if (!moved && Math.abs(e.clientX - down.clientX) < 3) return;
+        moved = true;
+        if (!l) {
+          l = addLoop(track, Math.min(from, q.x), Math.max(from, q.x, from + 0.002));
+          if (!l) return;
+          made = true;
+          part = 'new';
+        }
+        if (part === 'new') { l.at = Math.min(from, q.x); l.end = Math.max(from, q.x, l.at + 0.002); }
+        else if (part === 'at') l.at = Math.min(q.x, l.end - 0.002);
+        else if (part === 'end') l.end = Math.max(q.x, l.at + 0.002);
+        else {
+          const len = was.end - was.at;
+          l.at = Math.max(0, Math.min(1 - len, was.at + q.x - from));
+          l.end = l.at + len;
+        }
+        paint();
+        instrumentMoved(track, LANE + l.id);
+      };
+      canvas.setPointerCapture(down.pointerId);
+      canvas.onpointermove = move;
+      canvas.onpointerup = canvas.onpointercancel = () => {
+        canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
+        if (made || moved) { changedNotes(track); if (l) hear(track, l); }
+        else if (l) { hear(track, l); if (!now || now !== l) showChain(); }
+      };
+    };
+    canvas.ondblclick = (e) => {
+      const l = list[place(e).lane];
+      if (l) rename(track, l);
+    };
+    canvas.oncontextmenu = (e) => {
+      e.preventDefault();
+      const p = place(e), l = list[p.lane] || (p.lane >= list.length && slice_(track));
+      if (l) removeLoop(track, l);
+    };
+    canvas.onkeydown = (e) => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      e.preventDefault();
+      e.stopPropagation();
+      const l = slice_(track);
+      if (l) removeLoop(track, l);
+    };
+    requestAnimationFrame(paint);
+    new ResizeObserver(paint).observe(canvas);
+    return { canvas, paint };
+  }
+  function rename(track, l) {
+    const name = window.prompt('Name of this looper slice', l.name);
+    if (name === null) return;
+    l.name = name.trim().slice(0, 20) || l.name;
+    changedNotes(track);
+  }
+
+  function clickCell(track, l, i, erase) {
+    const L = looperOf(track.sample), n = noteAt(track, L, l.id, i);
+    const mine = picked && picked.track === track.id && picked.id === l.id && picked.step === i;
+    picked = { track: track.id, id: l.id, step: i };
     if (n && (erase || mine)) track.notes.splice(track.notes.indexOf(n), 1);
-    else if (!n && !erase) { track.notes.push(cellNote(track, L, lane, i)); audition(track, LANE + lane, track.notes.at(-1)); }
+    else if (!n && !erase) { track.notes.push(cellNote(track, L, l.id, i)); hear(track, l); }
     changedNotes(track);
   }
 
   // Changing the shape of the grid takes the notes of the bar on show with it.
   function reshape(track, change) {
     const L = looperOf(track.sample), cells = [];
-    for (let lane = 0; lane < LANES; lane++) for (let i = 0; i < L.steps; i++) { const n = noteAt(track, L, lane, i); if (n) cells.push([n, i]); }
+    for (const l of loopsOf(track.sample)) for (let i = 0; i < L.steps; i++) { const n = noteAt(track, L, l.id, i); if (n) cells.push([n, i]); }
     const was = L.step;
     change(L);
     for (const [n, i] of cells) {
@@ -171,111 +357,96 @@ const SamplerXUI = (() => {
     changedNotes(track);
   }
 
+  // The chosen slice's own settings, then the chosen step's.
+  function loopKnobs(track, l, paint) {
+    const knob = (label, key, min, max, step, home, show) => kit().knob(track, label, { get: () => l[key] ?? home, set: (v) => { l[key] = v; paint(); }, min, max, step, home, show });
+    const ms = (v) => `${Math.round(v * ((track.sample.data.length * 1000) / track.sample.sr))}ms`, pc = (v) => `${Math.round(v * 100)}%`;
+    const name = kit().button(l.name, () => rename(track, l), false, 'Rename');
+    name.style.borderLeft = `6px solid ${hue(l)}`;
+    return make('div', { className: 'spGroup' }, name,
+      kit().button(l.loop ? '⟳ Loop' : '→ One shot', () => { l.loop = l.loop ? 0 : 1; changedNotes(track); hear(track, l); }, !!l.loop, 'One shot plays the range through; Loop goes round for as long as the step or note'),
+      knob('Start', 'at', 0, 0.999, 0.001, 0, ms), knob('End', 'end', 0.002, 1, 0.001, 1, ms),
+      ...(l.loop ? [knob('Loop in', 'loopStart', 0, 0.98, 0.01, 0, pc), knob('Loop out', 'loopEnd', 0.02, 1, 0.01, 1, pc), knob('Xfade', 'fade', 0, 500, 1, 5, (v) => `${v}ms`)] : []),
+      kit().button('▶', () => hear(track, l), false, 'Play'),
+      kit().button('×', () => removeLoop(track, l), false, 'Delete this slice and its steps'));
+  }
   function cellKnobs(track, n) {
-    const L = looperOf(track.sample), k = n.cut;
+    const L = looperOf(track.sample), k = n.cut || (n.cut = {});
     const knob = (label, get, set, min, max, step, home, show) => kit().knob(track, label, { get, set, min, max, step, home, show });
     const of = (label, key, min, max, step, home, show) => knob(label, () => k[key] ?? home, (v) => { k[key] = v; }, min, max, step, home, show);
-    const pc = (v) => `${Math.round(v * 100)}%`;
-    return [
-      of('Start', 'at', 0, 0.999, 0.001, 0, (v) => `${(v * 100).toFixed(1)}%`),
-      of('Part', 'len', 0.002, 1, 0.001, 1 / L.steps, (v) => `${(v * 100).toFixed(1)}%`),
+    return make('div', { className: 'spGroup' }, make('b', { textContent: 'Step' }),
       knob('Steps', () => Math.round((n.length / L.step) * 4) / 4, (v) => { n.length = v * L.step; }, 0.25, L.steps, 0.25, 1, (v) => String(v)),
       of('Pitch', 'semis', -24, 24, 1, 0, (v) => `${v > 0 ? '+' : ''}${v}`),
       of('Level', 'db', -36, 12, 0.5, 0, (v) => `${v}dB`),
       of('Pan', 'pan', -1, 1, 0.05, 0, (v) => (v ? `${v < 0 ? 'L' : 'R'}${Math.round(Math.abs(v) * 100)}` : 'C')),
-      of('Fade', 'fade', 0, 200, 1, 5, (v) => `${v}ms`),
       of('Decay', 'decay', 0, 2, 0.01, 0, (v) => (v ? `${Math.round(v * 1000)}ms` : 'off')),
-      of('Chance', 'prob', 0, 1, 0.05, 1, pc),
+      of('Chance', 'prob', 0, 1, 0.05, 1, (v) => `${Math.round(v * 100)}%`),
       of('Repeat', 'rep', 1, 8, 1, 1, (v) => `×${v}`),
-      kit().button(k.loop ? 'Loop' : 'One shot', () => { k.loop = k.loop ? 0 : 1; changedNotes(track); }, !!k.loop, 'Go round the part for as long as the step lasts, or play it once'),
       kit().pick('', k.dir || 0, [[0, '→'], [1, '←'], [2, '↔']], (v) => { k.dir = Number(v); changedNotes(track); }, 'Direction'),
-      kit().button('🔒', () => { k.lock = !k.lock; changedNotes(track); }, !!k.lock, 'Randomising leaves a locked step alone'),
-    ];
+      kit().button('🔒', () => { k.lock = !k.lock; changedNotes(track); }, !!k.lock, 'Randomising leaves a locked step alone'));
   }
 
-  function looper(track, wave) {
-    const s = track.sample, L = looperOf(s), n = chosen(track);
-    wave.classList.add('short');
-    const number = (label, value, options, apply) => kit().pick(label, value, options, (v) => reshape(track, (x) => apply(x, Number(v))));
+  function looper(track) {
+    const s = track.sample;
+    adopt(track);
+    const L = looperOf(s), n = chosen(track), now = slice_(track);
+    const number = (value, options, apply, title) => kit().pick('', value, options, (v) => reshape(track, (x) => apply(x, Number(v))), title);
     const bar = make('div', { className: 'sxBar' },
-      number('', L.steps, [8, 12, 16, 24, 32].map((v) => [v, `${v} steps`]), (x, v) => { x.steps = v; }),
-      number('', L.step, [[0.125, '1/32'], [0.25, '1/16'], [1 / 3, '1/8T'], [0.5, '1/8'], [1, '1/4']], (x, v) => { x.step = v; }),
-      number('', L.swing, [0, 0.2, 0.33, 0.5, 0.66].map((v) => [v, `swing ${Math.round(v * 100)}%`]), (x, v) => { x.swing = v; }),
+      kit().button('+ Slice', () => { const l = addLoop(track, 0, 0.25); if (l) changedNotes(track); }, false, 'Or drag on the recording'),
+      number(L.steps, [8, 12, 16, 24, 32].map((v) => [v, `${v} steps`]), (x, v) => { x.steps = v; }),
+      number(L.step, [[0.125, '1/32'], [0.25, '1/16'], [1 / 3, '1/8T'], [0.5, '1/8'], [1, '1/4']], (x, v) => { x.step = v; }),
+      number(L.swing, [0, 0.2, 0.33, 0.5, 0.66].map((v) => [v, `swing ${Math.round(v * 100)}%`]), (x, v) => { x.swing = v; }),
       kit().button('‹', () => { L.block = Math.max(0, L.block - 1); showChain(); }, false, 'The pattern before'),
       make('span', { textContent: `Pattern ${L.block + 1}` }),
       kit().button('›', () => { L.block++; showChain(); }, false, 'The pattern after (each is the next stretch of the song)'),
       kit().button('Copy on', () => copyOn(track), false, 'Copy this pattern over the next one and show it'),
-      ...randomiser(track, 'grid'));
+      ...randomiser(track, 'grid'),
+      kit().button(wide ? 'Smaller' : 'Full screen', () => { wide = !wide; showChain(); }, wide));
+    const view = picture(track);
     const grid = make('div', { className: 'sxGrid' });
-    grid.style.gridTemplateColumns = `repeat(${L.steps}, 1fr)`;
-    for (let lane = 0; lane < LANES; lane++) {
+    grid.style.gridTemplateColumns = `90px repeat(${L.steps}, 1fr)`;
+    for (const l of s.loops) {
+      const label = make('button', { textContent: l.name, className: 'label', onclick: () => { picked = { track: track.id, id: l.id }; hear(track, l); showChain(); } });
+      label.style.borderLeft = `5px solid ${hue(l)}`;
+      grid.append(label);
       for (let i = 0; i < L.steps; i++) {
-        const note = noteAt(track, L, lane, i);
-        const cell = make('button', { className: `${Math.floor((i * L.step) + 1e-6) % 2 ? 'beat' : ''}${note ? ' has' : ''}`, title: `Row ${lane + 1}, step ${i + 1}: click to add or choose, click again or right-click to clear` });
+        const note = noteAt(track, L, l.id, i);
+        const cell = make('button', { className: `${Math.floor((i * L.step) + 1e-6) % 2 ? 'beat' : ''}${note ? ' has' : ''}`, title: `${l.name}, step ${i + 1}: click to add or choose, click again or right-click to clear` });
         if (note) {
-          cell.style.setProperty('--shot', s.shots ? colourOf(s, F().shotId(s, note)) : COLOURS[0]);
-          cell.textContent = `${note.cut.loop ? '⟳' : ''}${['', '←', '↔'][note.cut.dir || 0]}`;
+          cell.style.setProperty('--shot', s.shots ? colourOf(s, F().shotId(s, note)) : hue(l));
+          cell.textContent = ['', '←', '↔'][note.cut?.dir || 0];
         }
-        if (picked && picked.track === track.id && picked.lane === lane && picked.step === i) cell.classList.add('sel');
+        if (n && note === n) cell.classList.add('sel');
         cell.dataset.step = i;
-        cell.onclick = () => clickCell(track, lane, i, false);
-        cell.oncontextmenu = (e) => { e.preventDefault(); clickCell(track, lane, i, true); };
+        cell.onclick = () => clickCell(track, l, i, false);
+        cell.oncontextmenu = (e) => { e.preventDefault(); clickCell(track, l, i, true); };
         grid.append(cell);
       }
     }
     follow(track, grid);
-    return [wave, bar, grid, make('div', { className: 'spLine' }, ...(n ? cellKnobs(track, n) : [make('span', { textContent: 'Click a step. With one chosen, drag on the waveform to pick the part it plays.' })]))];
+    const below = now ? [loopKnobs(track, now, view.paint), ...(n ? [cellKnobs(track, n)] : [])]
+      : [make('span', { textContent: 'Drag on the recording to make a slice: any range, over others if you like.' })];
+    return make('div', { className: `sxCurves sxLooper${wide ? ' full' : ''}` }, bar, view.canvas, grid, make('div', { className: 'spLine' }, ...below));
   }
 
   // The step being played is lit.
   function follow(track, grid) {
     let last = -1;
     const tick = () => {
-      if (!grid.isConnected && last !== -1) return;
+      if (!grid.isConnected) return;
       const L = looperOf(track.sample);
       let step = -2;
-      if (grid.isConnected && source) {
+      if (source) {
         const into = sampleToBeats(position()) - L.block * blockBeats(L);
         if (into >= 0 && into < blockBeats(L)) step = Math.floor(into / L.step);
       }
       if (step !== last) {
         last = step;
-        for (const c of grid.children) c.classList.toggle('now', Number(c.dataset.step) === step);
+        for (const c of grid.children) c.classList.toggle('now', c.dataset.step !== undefined && Number(c.dataset.step) === step);
       }
       requestAnimationFrame(tick);
     };
-    requestAnimationFrame(() => { if (grid.isConnected) { last = -3; tick(); } });
-  }
-
-  // On the waveform: the chosen step's part is shown, and dragging picks another.
-  function overlay(track, g, w, h) {
-    const n = SimplerUI.kit.tab() === 'loop' && chosen(track);
-    if (!n) return;
-    g.fillStyle = 'rgba(255, 157, 46, .35)';
-    g.fillRect(n.cut.at * w, 0, Math.max(2, Math.min(1 - n.cut.at, n.cut.len) * w), h);
-  }
-  function drag(track, canvas, down, repaint) {
-    const n = SimplerUI.kit.tab() === 'loop' && chosen(track);
-    if (!n) return false;
-    const at = (e) => { const r = canvas.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); };
-    const from = at(down);
-    let moved = false;
-    canvas.setPointerCapture(down.pointerId);
-    canvas.onpointermove = (e) => {
-      const to = at(e);
-      moved = true;
-      n.cut.at = Math.min(0.999, Math.min(from, to));
-      n.cut.len = Math.max(0.002, Math.abs(to - from));
-      repaint();
-      instrumentMoved(track, n.pitch);
-    };
-    canvas.onpointerup = canvas.onpointercancel = () => {
-      canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
-      if (!moved) n.cut.at = Math.min(0.999, from);
-      audition(track, n.pitch, n);
-      changedNotes(track);
-    };
-    return true;
+    requestAnimationFrame(tick);
   }
 
   // ------------------------------------------------------------ randomise and morph
@@ -302,39 +473,39 @@ const SamplerXUI = (() => {
     const maybe = () => r() < a;
     if (dice.pitch && maybe()) out.semis = pitched(r, dice.scale, a);
     if (dice.play) {
-      const loop = maybe() && r() < 0.5 ? 1 : 0;
-      out.loop = loop;
       if (gridStep !== undefined) out.dir = maybe() ? Math.floor(r() * 3) : 0;
-      else { out.reverse = maybe() && r() < 0.4 ? 1 : 0; out.pingpong = !out.reverse && maybe() && r() < 0.3 ? 1 : 0; }
+      else {
+        out.loop = maybe() && r() < 0.5 ? 1 : 0; out.reverse = maybe() && r() < 0.4 ? 1 : 0; out.pingpong = !out.reverse && maybe() && r() < 0.3 ? 1 : 0; }
     }
     if (dice.shape && maybe()) {
       out.decay = Math.round((0.05 + r() * 0.6) * 100) / 100;
-      if (gridStep !== undefined) out.fade = Math.round(r() * 30);
-      else { out.sustain = 0; out.attack = Math.round(r() * r() * 60) / 1000; }
+      if (gridStep === undefined) { out.sustain = 0; out.attack = Math.round(r() * r() * 60) / 1000; }
     }
     if (dice.mix && maybe()) {
       out.pan = Math.round((r() * 2 - 1) * a * 20) / 20;
       if (gridStep !== undefined) out.db = Math.round((r() - 0.7) * 12 * a * 2) / 2;
       else out.volDb = Math.round((r() - 0.7) * 12 * a * 2) / 2;
     }
-    if (dice.start && maybe() && gridStep !== undefined) out.at = Math.floor(r() * gridStep) / gridStep;
     return out;
   }
   const cellsOf = (track, L) => {
     const cells = {};
-    for (let lane = 0; lane < LANES; lane++) for (let i = 0; i < L.steps; i++) { const n = noteAt(track, L, lane, i); if (n) cells[`${lane}:${i}`] = n; }
+    for (const { id } of loopsOf(track.sample)) for (let i = 0; i < L.steps; i++) { const n = noteAt(track, L, id, i); if (n) cells[`${id}:${i}`] = n; }
     return cells;
   };
   function throwGrid(track, r) {
     const L = looperOf(track.sample), was = cellsOf(track, L), now = {};
-    for (const [key, n] of Object.entries(was)) now[key] = n.cut.lock ? n : { ...n, cut: throwOne(r, n.cut, L.steps) };
-    // New steps too, on the first row, thicker on the beats.
-    if (dice.steps || !Object.keys(was).length) {
+    for (const [key, n] of Object.entries(was)) now[key] = n.cut?.lock ? n : { ...n, cut: throwOne(r, n.cut || {}, L.steps) };
+    // New steps too, each on any slice's row, thicker on the beats.
+    const list = loopsOf(track.sample);
+    if (list.length && (dice.steps || !Object.keys(was).length)) {
+      for (const key of Object.keys(now)) if (!now[key].cut?.lock) delete now[key];
       for (let i = 0; i < L.steps; i++) {
-        const key = `0:${i}`, old = was[key];
-        if (old && old.cut.lock) continue;
-        if (r() < (i % 4 === 0 ? 0.9 : 0.15 + dice.amount * 0.5)) { const n = old ? now[key] : cellNote(track, L, 0, i); now[key] = old ? n : { ...n, cut: throwOne(r, n.cut, L.steps) }; }
-        else delete now[key];
+        if (r() >= (i % 4 === 0 ? 0.9 : 0.15 + dice.amount * 0.5)) continue;
+        const { id } = list[Math.floor(r() * list.length)], key = `${id}:${i}`;
+        if (now[key]) continue;
+        const n = cellNote(track, L, id, i);
+        now[key] = { ...n, cut: throwOne(r, n.cut, L.steps) };
       }
     }
     return { was, now };
@@ -391,7 +562,7 @@ const SamplerXUI = (() => {
       const amount = make('input', { type: 'range', min: 0.05, max: 1, step: 0.05, value: dice.amount, title: 'How much' });
       amount.dataset.plain = '';
       amount.onchange = () => { dice.amount = Number(amount.value); };
-      return [...(what === 'grid' ? [tick('steps', 'Which steps'), tick('start', 'Start')] : []), tick('pitch', 'Pitch'), tick('play', 'Loop / direction'), tick('shape', 'Attack / decay'), tick('mix', 'Level / pan'),
+      return [...(what === 'grid' ? [tick('steps', 'Which steps')] : []), tick('pitch', 'Pitch'), tick('play', what === 'grid' ? 'Direction' : 'Loop / direction'), tick('shape', 'Attack / decay'), tick('mix', 'Level / pan'),
         make('label', { className: 'inline' }, make('span', { textContent: 'Amount' }), amount),
         kit().pick('', dice.scale, Object.keys(SCALES).map((v) => [v, v]), (v) => { dice.scale = v; }, 'Pitches are kept to this scale'),
         ...(what === 'slice' ? [kit().button((s.per || [])[s.sel || 0]?.lock ? 'Slice locked' : 'Lock slice', () => { (s.per || (s.per = []))[s.sel || 0] = { ...s.per[s.sel || 0], lock: !s.per[s.sel || 0]?.lock }; again(track); }, !!(s.per || [])[s.sel || 0]?.lock, 'Randomising leaves the chosen slice alone')] : [])];
@@ -485,7 +656,7 @@ const SamplerXUI = (() => {
   const spectralGroup = (track) => make('div', { className: 'spGroup' }, ...spectralKnobs(track));
 
   // The roll's rows: the grid's, when it is in use; and keys given to slices by hand.
-  const laned = (track) => { const s = sampler(track); return !!s && (!!s.looper || track.notes.some((n) => n.cut)); };
+  const laned = (track) => !!sampler(track)?.loops?.length;
   function rows(track, list) {
     const s = sampler(track);
     if (!s) return list;
@@ -495,12 +666,15 @@ const SamplerXUI = (() => {
       for (const e of s.map) for (let p = e.low; p <= e.high; p++) keys.add(p);
       out = [...keys].sort((a, b) => b - a);
     }
-    return laned(track) ? [...Array.from({ length: LANES }, (_, i) => LANE + LANES - 1 - i), ...out.filter((p) => p < LANE || p >= LANE + LANES)] : out;
+    if (!laned(track)) return out;
+    const own = s.loops.map((l) => LANE + l.id).sort((a, b) => b - a);
+    return [...own, ...out.filter((p) => !own.includes(p))];
   }
   function name(track, pitch) {
     const s = sampler(track);
     if (!s) return null;
-    if (laned(track) && pitch >= LANE && pitch < LANE + LANES) return `Loop ${pitch - LANE + 1}`;
+    const loop = loopAt(s, pitch);
+    if (loop) return loop.name;
     const e = s.map && s.map.find((x) => pitch >= x.low && pitch <= x.high);
     return e ? `Slice ${e.n + 1} ${noteName(pitch)}` : null;
   }
@@ -584,5 +758,5 @@ const SamplerXUI = (() => {
     return make('div', { className: `sxCurves${full ? ' full' : ''}` }, picks, editor);
   }
 
-  return { curves, curveOpen, LANE, LANES, tag, shots, tint, roll, looper, overlay, drag, sliceTools, spectralGroup, heardKey, rows, name };
+  return { curves, curveOpen, LANE, tag, shots, tint, roll, looper, sliceTools, spectralGroup, heardKey, rows, name };
 })();

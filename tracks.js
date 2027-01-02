@@ -1529,7 +1529,7 @@ const ROW = 14;
 const rollTrack = () => (state.selected && state.selected.midi ? state.selected : null);
 // Top row first: the drums by name, or four octaves of keys.
 // Rows with names (drums, slices) rather than keys.
-const named = (track) => track.instrument === 'Drum kit' || track.instrument === 'Eight drum' || (sliced(track) && !BlueNotes.has(track));
+const named = (track) => track.instrument === 'Drum kit' || track.instrument === 'Eight drum' || (sliced(track) && !BlueNotes.has(track)) || (track.instrument === 'Sampler' && !!track.sample?.loops?.length);
 // (The Notes view can fold away the rows with no notes.)
 const rollPitches = (track) => { const list = SamplerXUI.rows(track, allPitches(track)); return typeof NotesView === 'undefined' ? list : NotesView.rows(track, list); };
 const editable = (n) => typeof NotesView === 'undefined' || NotesView.inClip(n);
@@ -1552,7 +1552,7 @@ const rowName = (track, p) => {
   const own = SamplerXUI.name(track, p);
   if (own) return own;
   if (track.instrument === 'Eight drum') return `${p - BeatSynth.BASE + 1} ${soundOf(track).channels[p - BeatSynth.BASE]?.name || ''}`;
-  if (!sliced(track)) return Midi.DRUMS.find((d) => d.pitch === p).name;
+  if (!sliced(track)) return Midi.DRUMS.find((d) => d.pitch === p)?.name ?? noteName2(p);
   const i = p - Midi.SLICE_BASE;
   return padded(track.sample) ? `${i + 1} ${(track.sample.pads[i]?.name || '').slice(0, 9)}` : `Slice ${i + 1}`;
 };
@@ -1781,7 +1781,7 @@ function audition(track, pitch, note) {
     return;
   }
   // (A step of a sampler's grid is heard as itself, whatever its chance.)
-  if (note && note.cut) {
+  if (note && note.cut) { // (a looper slice or step)
     const off = Instruments.press(track, { ...note, start: 0, length: 1.2, cut: { ...note.cut, prob: 1 } }, state.sr * 2);
     if (off) setTimeout(() => off(0.02), 700);
     return;

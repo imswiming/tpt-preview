@@ -701,13 +701,16 @@
   // the note lasts. { at, len (0 to 1), loop, dir (1 backwards, 2 there and back), semis, db, pan,
   // fade (ms), decay (s), prob, seed, rep (times within the note) }
   function cutVoice(c, at, held, n, sample, gl) {
-    const k = n.cut, Fx = Sfx();
+    const Fx = Sfx(), slice = (sample.loops || []).find((l) => Fx.LOOP_BASE + l.id === n.pitch);
+    // A looper slice's range and way of playing are the slice's; the rest is the step's own.
+    const k = slice ? { ...n.cut, at: slice.at, len: slice.end - slice.at, loop: slice.loop, fade: slice.fade, ls: slice.loopStart, le: slice.loopEnd } : n.cut;
+    if (k.at === undefined) return null;
     if (k.prob !== undefined && k.prob < 1 && Fx.chance(n.start, k.seed || 0) >= k.prob) return null;
     const from = Math.max(0, Math.min(0.999, k.at || 0)), to = Math.max(from + 16 / Math.max(32, sample.data.length), Math.min(1, from + (k.len || 0.1)));
-    const per = { semis: k.semis || 0, fine: k.fine || 0, reverse: k.dir === 1 ? 1 : 0, pingpong: k.dir === 2 ? 1 : 0, loop: k.loop ? 1 : 0, loopStart: 0, loopEnd: 1,
+    const per = { semis: k.semis || 0, fine: k.fine || 0, reverse: k.dir === 1 ? 1 : 0, pingpong: k.dir === 2 ? 1 : 0, loop: k.loop ? 1 : 0, loopStart: k.ls ?? 0, loopEnd: k.le ?? 1,
       xfadeMs: k.fade ?? 5, volDb: k.db || 0, pan: k.pan || 0, tight: 1, release: 0.01, decay: k.decay || 0, sustain: k.decay ? 0 : 1 };
-    const as = { ...sample, slicing: 'off', slices: [from, to], ends: null, warp: null, map: null, spec: null, pieces: null, play: null, per: [per], mode: 'held' };
-    const key = `cut ${from} ${to} ${k.dir || 0} ${k.loop ? 1 : 0} ${k.semis || 0}`;
+    const as = { ...sample, slicing: 'off', slices: [from, to], ends: null, warp: null, map: null, spec: null, pieces: null, play: null, per: [per], mode: k.loop ? 'held' : 'once' };
+    const key = `cut ${from} ${to} ${k.dir || 0} ${k.loop ? 1 : 0} ${k.semis || 0} ${per.loopStart} ${per.loopEnd} ${per.xfadeMs}`;
     if (!c.made.has(key)) c.made.set(key, new Map());
     const own = { ...c, sample: as, made: c.made.get(key) };
     const one = (start, long) => {
@@ -986,7 +989,7 @@
         c = { ...c, sample: own, made: c.made.get(key) };
       }
       const set = settings(own, [['attack', 0.002], ['release', 0.05]]);
-      const voice = n.cut ? cutVoice(c, at, held, n, set, bend(null)) : samplerVoice(c, at, held, n.pitch, set, bend(glideOf(c.notes, n)));
+      const voice = n.cut || (set.loops || []).some((l) => Sfx().LOOP_BASE + l.id === n.pitch) ? cutVoice(c, at, held, n.cut ? n : { ...n, cut: {} }, set, bend(null)) : samplerVoice(c, at, held, n.pitch, set, bend(glideOf(c.notes, n)));
       return voice && Object.assign(voice, { own });
     }
     if (instrument === 'Slice sequencer') return sample ? sequenceVoice(c, at, held, n.pitch, sample) : null;

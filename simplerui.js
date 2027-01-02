@@ -251,10 +251,6 @@ const SimplerUI = (() => {
   }
 
   function draw(canvas, track) {
-    drawWave(canvas, track);
-    if (canvas.width && track.sample) SamplerXUI.overlay(track, canvas.getContext('2d'), canvas.width, canvas.height);
-  }
-  function drawWave(canvas, track) {
     const s = track.sample;
     if (!canvas.clientWidth) return;
     const { g, w, h } = fit(canvas), d = window.devicePixelRatio || 1, n = s.data.length, top = 13 * d, mid = (h + top) / 2, half = (h - top) / 2;
@@ -379,7 +375,6 @@ const SimplerUI = (() => {
       if (down.button) return;
       down.preventDefault();
       canvas.focus({ preventScroll: true });
-      if (SamplerXUI.drag(track, canvas, down, repaint)) return;
       const { x, y, near } = place(down);
       const flag = Math.abs(x - s.start) < near * 2 ? 'start' : Math.abs(x - s.end) < near * 2 ? 'end' : null;
       let grab = slicing && y > 0.16 ? edgeAt(x, y, near, down.altKey) : null;
@@ -596,7 +591,7 @@ const SimplerUI = (() => {
   }
 
   function loopPanel(track) {
-    return make('div', { className: 'sp' }, make('div', { className: 'spModes' }), ...SamplerXUI.looper(track, wave(track)));
+    return make('div', { className: 'sp' }, make('div', { className: 'spModes' }), SamplerXUI.looper(track));
   }
 
   // `rest()` makes the list of every setting, the second tab.
