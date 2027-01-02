@@ -1043,7 +1043,9 @@
     // The hits of one track, from its own sound.
     const hits = ({ track, sr, options }) => DSP.detectOnsets(DSP.mono(track), sr, options);
 
-    return { render, exportMix, bus, align, positions, preview, reduction, chain, warp, hits };
+    const bands = ({ track, sr, regions }) => DSP.applyBandEdits(track, sr, regions);
+
+    return { render, exportMix, bus, align, positions, preview, reduction, chain, warp, hits, bands };
   }
 
   // Copying a long recording to or from the worker in one go holds the page up for tens of

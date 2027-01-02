@@ -4296,28 +4296,54 @@
 
   // Split into frequency ranges that add back up to exactly the original,
   // without shifting any of them in time.
-  function splitBands(x, sr) {
-    const size = nextPow2(x.length * 2), half = size / 2;
+  function spectrumOf(a, b) {
+    const size = nextPow2(a.length * 2);
     const re = new Float64Array(size), im = new Float64Array(size);
-    for (let i = 0; i < x.length; i++) re[i] = x[i];
+    re.set(a);
+    if (b) im.set(b);
     fft(re, im);
+    return { size, re, im, length: a.length };
+  }
+  // What range `n` keeps of each frequency, 0 to size / 2.
+  function rangeWeights(n, size, sr) {
     // 1 below split `i`, 0 above, crossing over its width.
     const below = (f, i) => {
       if (i >= SPLITS.length) return 1;
       const p = Math.log2(Math.max(f, 1) / SPLITS[i]) / SPLIT_WIDTHS[i] + 0.5;
       return p <= 0 ? 1 : p >= 1 ? 0 : 0.5 + 0.5 * Math.cos(Math.PI * p);
     };
-    return Array.from({ length: SPLITS.length + 1 }, (_, n) => {
+    return Float64Array.from({ length: size / 2 + 1 }, (_, k) => {
+      const f = (k * sr) / size;
+      return below(f, n) - (n ? below(f, n - 1) : 0);
+    });
+  }
+  // One range of two recordings at once (`a` in the real part, `b` in the imaginary): the filter
+  // is real, so they come out the same way they went in, for the price of one.
+  function rangeSound({ size, re, im, length }, n, sr) {
+    const w = rangeWeights(n, size, sr), br = new Float64Array(size), bi = new Float64Array(size);
+    for (let k = 0; k < size; k++) {
+      const g = w[k <= size / 2 ? k : size - k];
+      br[k] = re[k] * g; bi[k] = im[k] * g;
+    }
+    fft(br, bi, true);
+    return [Float32Array.from(br.subarray(0, length)), Float32Array.from(bi.subarray(0, length))];
+  }
+  function splitBands(x, sr) {
+    const spec = spectrumOf(x), { size, re, im } = spec, half = size / 2;
+    const out = new Array(SPLITS.length + 1);
+    // Two ranges of the one recording at a time: one comes back in each part.
+    for (let n = 0; n <= SPLITS.length; n += 2) {
+      const u = rangeWeights(n, size, sr), v = n < SPLITS.length ? rangeWeights(n + 1, size, sr) : null;
       const br = new Float64Array(size), bi = new Float64Array(size);
-      for (let k = 0; k <= half; k++) {
-        const f = (k * sr) / size;
-        const w = below(f, n) - (n ? below(f, n - 1) : 0);
-        br[k] = re[k] * w; bi[k] = im[k] * w;
-        if (k > 0 && k < half) { br[size - k] = br[k]; bi[size - k] = -bi[k]; }
+      for (let k = 0; k < size; k++) {
+        const m = k <= half ? k : size - k, g = u[m], h = v ? v[m] : 0;
+        br[k] = re[k] * g - im[k] * h; bi[k] = im[k] * g + re[k] * h;
       }
       fft(br, bi, true);
-      return Float32Array.from({ length: x.length }, (_, i) => br[i]);
-    });
+      out[n] = Float32Array.from(br.subarray(0, x.length));
+      if (v) out[n + 1] = Float32Array.from(bi.subarray(0, x.length));
+    }
+    return out;
   }
 
   // Longer or shorter without changing pitch: overlapping grains, each nudged to
@@ -4444,22 +4470,25 @@
     const cycle = Math.max(0.002, 1 / (SPLITS[n - 1] || 30));
     const near = Math.max(1, Math.round(cycle * sr));
     const wide = near + Math.round(0.3 * amount * amount * sr);
-    const total = new Float64Array(x.length + 1);
-    for (let i = 0; i < x.length; i++) total[i + 1] = total[i] + x[i] * x[i];
+    // (Plain loops: this runs on every range of a window while its slider is dragged.)
+    const len = x.length;
+    const running = (v) => { const r = new Float64Array(len + 1); for (let i = 0; i < len; i++) r[i + 1] = r[i] + v[i]; return r; };
     // Mean energy over `width` samples centred on each sample, from a running total.
     const around = (sum, width) => {
-      const half = width >> 1, last = sum.length - 1;
-      return Float64Array.from({ length: x.length }, (_, i) => {
-        const a = Math.max(0, i - half), b = Math.min(last, i + half + 1);
-        return (sum[b] - sum[a]) / (b - a);
-      });
+      const half = width >> 1, out = new Float64Array(len);
+      for (let i = 0; i < len; i++) {
+        const a = i > half ? i - half : 0, b = i + half + 1 < len ? i + half + 1 : len;
+        out[i] = (sum[b] - sum[a]) / (b - a);
+      }
+      return out;
     };
-    const running = (v) => { const r = new Float64Array(v.length + 1); for (let i = 0; i < v.length; i++) r[i + 1] = r[i] + v[i]; return r; };
+    const total = new Float64Array(len + 1);
+    for (let i = 0; i < len; i++) total[i + 1] = total[i] + x[i] * x[i];
     const here = around(total, near);
     // Two passes of the wide average make a smooth, triangular spread.
     const spread = around(running(around(total, wide >> 1 || 1)), wide >> 1 || 1);
-    const out = new Float32Array(x.length);
-    for (let i = 0; i < x.length; i++) {
+    const out = new Float32Array(len);
+    for (let i = 0; i < len; i++) {
       const gain = here[i] < 1e-10 ? 1 : Math.min(8, Math.sqrt(spread[i] / here[i]));
       out[i] = x[i] * gain;
     }
@@ -4509,16 +4538,56 @@
     });
   }
 
-  // `regions` are { start, end, bands: [edit per range] }. Only the difference made by
-  // edited ranges is added, so everything else stays exactly as it was.
-  // The split of each window is kept for as long as the audio under it stays the same.
-  const splits = new WeakMap();
-  function splitOf(ch, start, end, sr) {
-    let mine = splits.get(ch);
-    if (!mine) splits.set(ch, mine = new Map());
-    const key = `${start}-${end}`;
-    if (!mine.has(key)) mine.set(key, splitBands(windowOf(ch, start, end, sr), sr));
-    return mine.get(key);
+  // Whether a window of band curves changes anything at all.
+  const bandEdited = (r) => !!r && (r.smooth > 0 || (r.bands || []).some(touched));
+  // How far a window's edited sound reaches from its start (moved later or made longer).
+  const bandReach = ({ start, end, bands }, sr) =>
+    Math.ceil(Math.max(...bands.map((b) => (end - start) * b.stretch + (Math.max(0, b.shiftMs) / 1000) * sr)));
+
+  // What has been worked out, kept by the sound under the window itself: anything else in the
+  // song can change, and the window is not split or edited again. `LIMIT` is in samples.
+  const LIMIT = 16e6;
+  const kept = () => {
+    const map = new Map();
+    let total = 0;
+    return (key, make, size) => {
+      let entry = map.get(key);
+      if (entry) map.delete(key);
+      else { entry = make(); total += size; entry.size = size; }
+      map.set(key, entry);
+      for (const [old, e] of map) {
+        if (total <= LIMIT || old === key) break;
+        map.delete(old);
+        total -= e.size;
+      }
+      return entry;
+    };
+  };
+  const splits = kept(), deltas = kept();
+  // A name for some audio, from its samples.
+  function soundKey(channels) {
+    let a = 0x811c9dc5, b = 0x01000193;
+    for (const ch of channels) {
+      const bits = new Int32Array(ch.buffer, ch.byteOffset, ch.length);
+      for (let i = 0; i < bits.length; i++) {
+        a = Math.imul(a ^ bits[i], 0x01000193);
+        b = Math.imul(b + bits[i], 0x85ebca6b) ^ (b >>> 13);
+      }
+    }
+    return `${channels.length}x${channels[0].length}:${a >>> 0}:${b >>> 0}`;
+  }
+
+  // The ranges `wanted` of a window, both channels: only those an edit touches are worked out.
+  function splitOf(key, windows, sr, wanted) {
+    const parts = [];
+    let spec = null;
+    for (const n of wanted) {
+      parts[n] = splits(`${key}:${n}`, () => {
+        spec = spec || spectrumOf(windows[0], windows[1]);
+        return { channels: rangeSound(spec, n, sr).slice(0, windows.length) };
+      }, windows.length * windows[0].length).channels;
+    }
+    return parts;
   }
 
   // One range's edited audio is kept per edit, so dragging one range re-renders only that range.
@@ -4534,22 +4603,30 @@
     return mine.get(key);
   }
 
+  // `regions` are { start, end, bands: [edit per range] }. Only the difference made by
+  // edited ranges is added, so everything else stays exactly as it was.
   function applyBandEdits(track, sr, regions) {
     const out = track.map((ch) => Float32Array.from(ch));
-    for (const { start, end, bands, smooth = 0 } of regions) {
-      if (!bands.some(touched) && !smooth) continue;
-      // Room after the window for sound that was moved later or made longer.
-      const reach = Math.max(...bands.map((b) => (end - start) * b.stretch + (Math.max(0, b.shiftMs) / 1000) * sr));
-      const length = Math.min(track[0].length - start, Math.ceil(reach));
-      track.forEach((source, c) => {
-        const ch = out[c];
-        const split = splitOf(source, start, end, sr);
-        split.forEach((x, n) => {
-          if (!touched(bands[n]) && !smooth) return;
-          const changed = renderBand(x, bands[n], sr, n, length, smooth);
-          for (let t = 0; t < length; t++) ch[start + t] += changed[t] - (x[t] || 0);
-        });
-      });
+    for (const region of regions) {
+      const { start, end, bands, smooth = 0 } = region;
+      if (!bandEdited(region) || start >= track[0].length) continue;
+      const length = Math.min(track[0].length - start, bandReach(region, sr));
+      const windows = track.map((ch) => windowOf(ch, start, end, sr));
+      const key = soundKey(windows);
+      const { channels: delta } = deltas(`${key}:${length}:${JSON.stringify([bands, smooth])}`, () => {
+        const wanted = [];
+        bands.forEach((b, n) => { if (touched(b) || smooth) wanted.push(n); });
+        const parts = splitOf(key, windows, sr, wanted);
+        const channels = track.map(() => new Float32Array(length));
+        for (const n of wanted) {
+          parts[n].forEach((x, c) => {
+            const changed = renderBand(x, bands[n], sr, n, length, smooth);
+            for (let t = 0; t < length; t++) channels[c][t] += changed[t] - (x[t] || 0);
+          });
+        }
+        return { channels };
+      }, track.length * length);
+      out.forEach((ch, c) => { for (let t = 0; t < length; t++) ch[start + t] += delta[c][t]; });
     }
     return out;
   }
@@ -4726,7 +4803,7 @@
     return v.buffer;
   }
 
-  const api = { autoLive, onAt, onEnvelope, curves, bankSections, bankLevels, seqAt, seqHits, windowed, partValue, modSignal, noteSteps, pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, transientDrive, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, REVERB_MODES, REVERB_PRESETS, REVERB_START, reverbUpgrade, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, withCurves, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, fastLink, fadeGain, lfoFade, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, moved, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, entryAt, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, shiftTones, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
+  const api = { autoLive, onAt, onEnvelope, curves, bankSections, bankLevels, seqAt, seqHits, windowed, partValue, modSignal, noteSteps, pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, transientDrive, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, REVERB_MODES, REVERB_PRESETS, REVERB_START, reverbUpgrade, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, withCurves, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, fastLink, fadeGain, lfoFade, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, moved, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, entryAt, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, bandEdited, bandReach, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, shiftTones, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
   api.source = String(dspModule); // for the background worker
   if (typeof module !== 'undefined') module.exports = api;
   else root.DSP = api;

@@ -297,9 +297,9 @@ async function patchAhead() {
       const started = performance.now();
       patchAgain = false;
       const tracks = active(), fx = fxNow(), sr = state.sr, began = renders;
-      // Only for what a short piece can be worked out from: the tracks' chains, the transient lab
-      // and the equalizer.
-      const slow = [['Beat grid & align', fx.quantize], ['De-flange', fx.deflange], ['Band shift', fx.shift], ['drawn band edits', fx.regions.length],
+      // Only for what a short piece can be worked out from: the tracks' chains, the transient lab,
+      // band curves (each has a window of its own) and the equalizer.
+      const slow = [['Beat grid & align', fx.quantize], ['De-flange', fx.deflange], ['Band shift', fx.shift],
         ['Harmonics', fx.harm], ['Spectral limiter', fx.spectral], ['Limiter', fx.limit], ['Widener', fx.widen]].filter(([, on]) => on).map(([name]) => name);
       if (slow.length) AppLog.add(`the whole song has to be reworked before this is heard, because of: ${slow.join(', ')}`);
       if (!made.heard || state.hear !== 'processed' || Number($('wet').value) < 1 || $('monoCheck').checked
@@ -310,7 +310,13 @@ async function patchAhead() {
       const from = Math.max(0, Math.round(shown ? state.view.start : at - (source ? sr / 2 : 2 * sr)));
       const to = Math.min(total, Math.round(shown ? state.view.start + state.view.length : at + 8 * sr));
       if (to <= from) return;
-      const start = Math.max(0, from - sr / 2), end = Math.min(total, to + sr / 2);
+      let start = Math.max(0, from - sr / 2), end = Math.min(total, to + sr / 2);
+      // A band window heard in this stretch is worked from the whole of it, and as far as it reaches.
+      const regions = fx.regions.filter((r) => r.start < to && r.start + DSP.bandReach(r, sr) > from);
+      for (const r of regions) {
+        start = Math.max(0, Math.min(start, r.start - sr / 2));
+        end = Math.min(total, Math.max(end, r.end, r.start + DSP.bandReach(r, sr)));
+      }
       const onsets = songHits().map((o) => o - start);
       const solo = tracks.some((t) => t.solo);
       const mix = [new Float32Array(end - start), new Float32Array(end - start)];
@@ -325,9 +331,14 @@ async function patchAhead() {
       // (The lab needs to know the hits inside this piece only.)
       const hits = onsets.filter((o) => o >= 0 && o < end - start);
       const early = fx.lab ? DSP.remakeHits(mix, sr, hits, fx.lab) : mix;
-      const master = fx.eq ? await previewEngine('chain', {
-        track: early, sr, onsets, fx: [{ type: 'graph', on: true, params: { bands: fx.eq.bands, linear: fx.eq.linear } }],
+      const banded = regions.length ? await previewEngine('bands', {
+        track: early, sr, regions: regions.map((r) => ({ ...r, start: r.start - start, end: r.end - start })),
       }) : early;
+      // (With band windows, the master's own chain too, as the whole mix has it.)
+      const chained = fx.regions.length && fx.master ? await previewEngine('chain', { track: banded, sr, onsets, fx: Triggers.shift(fx.master, start) }) : banded;
+      const master = fx.eq ? await previewEngine('chain', {
+        track: chained, sr, onsets, fx: [{ type: 'graph', on: true, params: { bands: fx.eq.bands, linear: fx.eq.linear } }],
+      }) : chained;
       // A full result that arrived meanwhile is newer than this.
       if (renders !== began || !made.heard || made.heard[0].length !== total) continue;
       // A long recording is copied a piece at a time, so as not to hold the page up.
@@ -349,7 +360,7 @@ async function patchAhead() {
       // And into what the player is playing from, so it is heard now.
       const head = source && source.live ? (livePlan(true) || {}).head : null;
       const name = (head === 'processed' || head === 'equalised') && made[head] && made[head][0].length === total ? head : null;
-      const played = name && await put(made[name], name === 'processed' ? early : master);
+      const played = name && await put(made[name], name === 'processed' ? banded : master);
       if (renders !== began || !made.heard || made.heard[0].length !== total) continue;
       made.heard = heard;
       if (source && source.live) {
@@ -403,6 +414,7 @@ function tempoToPatches() {
 function audioChanged() {
   if (typeof OnOff !== 'undefined') OnOff.check(); // a switch thrown by hand takes over from its blocks
   if (typeof stampCurves === 'function') stampCurves();
+  if (typeof bandsSync === 'function') bandsSync(); // flat band curves are dropped
   if (typeof reenableShown === 'function') reenableShown();
   if (typeof adoptMasterEq === 'function') adoptMasterEq();
   tempoToPatches();
@@ -564,7 +576,7 @@ function fxNow() {
       lab: $('lab').checked ? labSettings() : null,
       // Switched on with every setting at nothing, it would only hold everything else up.
       shift: $('shifter').checked && Object.values(shifts()).some((v) => v) ? shifts() : null,
-      regions: state.regions,
+      regions: state.regions.filter(DSP.bandEdited),
       // The master's effect chain; none when it is empty or all switched off.
       master: (() => { const on = chainOf(state.masterTrack).filter((f) => f.on); return on.length ? on : null; })(),
       eq: null, // (the Master's equalizers are effects in its chain)

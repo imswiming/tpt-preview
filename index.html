@@ -1179,6 +1179,7 @@ addEventListener('error', (e) => {
     <label>Smooth all <input id="curveSmooth" type="range" min="0" max="1" step="0.01" value="0"><output>0%</output></label>
     <button id="curveReset" class="bandEdit" hidden>Reset range</button>
     <button id="curveResetAll">Reset all</button>
+    <button id="curveRemoveAll" hidden title="Take away the band curve edits of every window (Undo brings them back)">Remove all band edits</button>
     <button id="curveClose">Close</button>
   </div>
   <div class="lane">
@@ -1357,7 +1358,7 @@ addEventListener('error', (e) => {
   <section class="device">
     <div class="title">Band curves</div>
     <div class="body">
-      <div class="actions"><button id="curvesOpen">Band curves for what's on screen</button></div>
+      <div class="actions"><button id="curvesOpen">Band curves for what's on screen</button><button id="bandsRemoveAll" hidden title="Take away the band curve edits of every window (Undo brings them back)">Remove all band edits</button></div>
       <small>Or drag across the Master waveform to choose a window (up to 10 s). Shift, stretch, redraw and smooth the volume of every frequency range.</small>
     </div>
   </section>

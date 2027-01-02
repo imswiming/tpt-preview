@@ -41,7 +41,7 @@ async function chooseWindow(start, end) {
   end = Math.min(length(), Math.round(end), start + MAX_WINDOW_S * state.sr);
   if (end - start < 0.02 * state.sr) return;
   const same = state.regions.find((r) => r.start === start && r.end === end);
-  curves.region = same || { start, end, smooth: 0, bands: Array.from({ length: bandCount }, DSP.emptyBand) };
+  curves.region = same || flatRegion(start, end);
   curves.source = null;
   curves.selected = -1;
   $('curvesPanel').hidden = false;
@@ -171,20 +171,28 @@ const showSmooth = () => {
   $('curveSmooth').value = smooth;
   $('curveSmooth').parentElement.querySelector('output').textContent = `${Math.round(smooth * 100)}%`;
 };
-// All the ranges are measured again, so no more than once a frame.
+// All the ranges are measured again for the picture: a few at a time, so as not to hold the page up.
+let measuring = 0;
 function smoothNow() {
-  for (let n = 0; n < bandCount; n++) measureBand(n);
-  drawCurves();
+  const mine = ++measuring;
+  let n = 0;
+  const some = () => {
+    if (mine !== measuring || !curves.region || !curves.parts) return; // moved on: start again
+    for (const began = performance.now(); n < bandCount && performance.now() - began < 25;) measureBand(n++);
+    drawCurves();
+    if (n < bandCount) setTimeout(some, 0);
+  };
+  some();
 }
 function smoothChanged(done) {
   if (!curves.region || !curves.parts) return;
   curves.region.smooth = Number($('curveSmooth').value);
   showSmooth();
-  if (!state.regions.includes(curves.region)) state.regions.push(curves.region);
+  keepRegion();
   if (done) {
     Frame.done(smoothNow);
-    for (let n = 0; n < bandCount; n++) measureBand(n);
     curveChanged(true, -1);
+    smoothNow();
   } else Frame.ask(smoothNow);
 }
 $('curveSmooth').oninput = () => {
@@ -192,6 +200,47 @@ $('curveSmooth').oninput = () => {
   live(audioChanged);
 };
 $('curveSmooth').onchange = () => smoothChanged(true);
+
+// A window is an edit only while it changes something: curves put back flat cost nothing.
+function keepRegion() {
+  const at = state.regions.indexOf(curves.region);
+  if (!DSP.bandEdited(curves.region)) { if (at >= 0) state.regions.splice(at, 1); } else if (at < 0) state.regions.push(curves.region);
+  showBandCount();
+}
+const flatRegion = (start, end) => ({ start, end, smooth: 0, bands: Array.from({ length: bandCount }, DSP.emptyBand) });
+function showBandCount() {
+  const n = state.regions.filter(DSP.bandEdited).length;
+  for (const id of ['curveRemoveAll', 'bandsRemoveAll']) {
+    $(id).hidden = !n;
+    $(id).textContent = `Remove all band edits (${n})`;
+  }
+}
+// Called on every change: flat windows (older sessions kept them) are dropped, and the editor is
+// kept pointing at what is there after an undo.
+function bandsSync() {
+  if (!state.regions.every(DSP.bandEdited)) state.regions = state.regions.filter(DSP.bandEdited);
+  showBandCount();
+  const was = curves.region;
+  if (!was) return;
+  const now = state.regions.find((r) => r.start === was.start && r.end === was.end)
+    || (DSP.bandEdited(was) ? flatRegion(was.start, was.end) : was);
+  if (now === was) return;
+  curves.region = now;
+  showCurveControls();
+  showSmooth();
+  smoothNow();
+  drawCurves();
+}
+function removeAllBands() {
+  if (!state.regions.length) return;
+  state.regions = [];
+  bandsSync();
+  audioChanged();
+  draw();
+  status('Band edits removed. Undo brings them back.');
+}
+$('curveRemoveAll').onclick = removeAllBands;
+$('bandsRemoveAll').onclick = removeAllBands;
 
 // Redraw one range while it is dragged; rebuild the audio when `done`.
 const curvesDirty = new Set();
@@ -202,7 +251,7 @@ function measureDirty() {
   drawCurves();
 }
 function curveChanged(done, n = curves.selected) {
-  if (!state.regions.includes(curves.region)) state.regions.push(curves.region);
+  keepRegion();
   if (n >= 0) curvesDirty.add(n);
   showCurveControls();
   if (done) {
@@ -323,8 +372,8 @@ $('curveResetAll').onclick = () => {
   curves.region.bands = curves.region.bands.map(DSP.emptyBand);
   curves.region.smooth = 0;
   showSmooth();
-  for (let n = 0; n < bandCount; n++) measureBand(n);
   curveChanged(true, -1);
+  smoothNow();
 };
 $('curveClose').onclick = () => {
   $('curvesPanel').hidden = true;
