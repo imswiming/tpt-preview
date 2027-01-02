@@ -71,7 +71,7 @@ const MidiTools = (() => {
   function device(track) {
     const t = tools(track), m = t.motion;
     const title = make('div', { className: 'title', textContent: 'MIDI tools → instrument' });
-    if (!melodic(track)) return make('section', { className: 'device' }, title, make('div', { className: 'body' }, make('small', { textContent: 'Chords and motions need notes with pitches: pick a melodic instrument.' })));
+    if (!melodic(track)) return null; // (nothing to offer a drum kit: no card)
     let settle = null;
     const move = (more) => { Object.assign(m, more); clearTimeout(settle); settle = setTimeout(() => changed(track), 150); };
     const body = [

@@ -1080,7 +1080,7 @@ function showChain() {
     if (fx.type === 'graph') openGraph(fx);
   });
   box.replaceChildren(
-    ...(track.midi ? [MidiTools.device(track), Object.assign(FxGroup.foldable(instrumentDevice(track), track, 'instFolded'), { meterOf: { view: track } }), ...(track.instrument === 'Sampler' && track.sample && padded(track.sample) && !track.instFolded ? [PadUI.device(track)] : [])] : (track !== state.masterTrack && track.audio && track.audio[0].length > 1 ? [notesDevice(track), DrumUI.fitDevice(track)] : [])),
+    ...(track.midi ? [...[MidiTools.device(track)].filter(Boolean), Object.assign(FxGroup.foldable(instrumentDevice(track), track, 'instFolded'), { meterOf: { view: track } }), ...(track.instrument === 'Sampler' && track.sample && padded(track.sample) && !track.instFolded ? [PadUI.device(track)] : [])] : (track !== state.masterTrack && track.audio && track.audio[0].length > 1 ? [notesDevice(track), DrumUI.fitDevice(track)] : [])),
     // (A folded instrument takes everything of its own in with it: its sounds and their effects too.)
     ...(subsFor(track) && !(track.midi && track.instFolded) ? subsDevices(track) : []),
     ...FxGroup.arrange(track, track.fx.map((fx, i) => effectDevice(track, fx, i))),
@@ -1622,6 +1622,10 @@ const rollX = (sample, w) => ((sample - rollView().start) / rollView().length) *
 
 const rollPicked = new Set(); // the notes selected in the grid
 let rollBox = null; // the selection rectangle being dragged, as fractions of the grid
+// The box last drawn round notes, its ends on the grid: Ctrl+D repeats the notes by its length.
+// (It stands only while the same notes are selected.)
+let rollSel = null; // { track, from, to (beats), top, bottom (rows), notes }
+const selBox = (track) => (rollSel && rollSel.track === track && rollSel.notes.length === rollPicked.size && rollSel.notes.every((n) => rollPicked.has(n)) ? rollSel : null);
 
 function drawRoll() {
   const track = rollTrack();
@@ -1678,6 +1682,13 @@ function drawRoll() {
   }
   if (BlueNotes.has(track)) BlueNotes.draw(g, track, pitches, rh, w, ratio);
   updateRollTools(track);
+  const kept = !rollBox && selBox(track);
+  if (kept) {
+    const x = (b) => ((beatsToSample(b) - rollView().start) / rollView().length) * w;
+    g.strokeStyle = '#4cc2ff';
+    g.lineWidth = ratio;
+    g.strokeRect(x(kept.from), kept.top * rh, x(kept.to) - x(kept.from), (kept.bottom - kept.top + 1) * rh);
+  }
   if (rollBox) {
     const { x0, y0, x1, y1 } = rollBox, box = [Math.min(x0, x1) * w, Math.min(y0, y1) * h, Math.abs(x1 - x0) * w, Math.abs(y1 - y0) * h];
     g.fillStyle = 'rgba(76, 194, 255, .18)';
@@ -1975,6 +1986,7 @@ function selectNotes(down, p) {
     dragged = true;
     const [x1, y1] = at(e);
     rollBox = { x0, y0, x1, y1 };
+    rollSel = null;
     const beatsAt = (x) => sampleToBeats(rollView().start + x * rollView().length);
     const from = beatsAt(Math.min(x0, x1)), to = beatsAt(Math.max(x0, x1));
     const top = Math.floor(Math.min(y0, y1) * pitches.length), bottom = Math.floor(Math.max(y0, y1) * pitches.length);
@@ -1983,6 +1995,8 @@ function selectNotes(down, p) {
       const row = pitches.indexOf(n.pitch);
       if (base.has(n) || (editable(n) && row >= top && row <= bottom && n.start < to && n.start + n.length > from)) rollPicked.add(n);
     }
+    const step = rollStep() || 0, grid = (v, round) => (step ? round(v / step + (round === Math.floor ? 1e-6 : -1e-6)) * step : v);
+    if (rollPicked.size) rollSel = { track, from: grid(from, Math.floor), to: grid(to, Math.ceil), top: Math.max(0, top), bottom: Math.min(pitches.length - 1, bottom), notes: [...rollPicked] };
     drawRoll();
   };
   canvas.onpointerup = canvas.onpointercancel = (e) => {
@@ -2126,6 +2140,44 @@ document.addEventListener('keydown', (event) => {
   if (key === 'v') pasteNotes(track); else copyNotes(track, key === 'x');
   event.preventDefault();
 });
+// Ctrl+D: the selected notes again, straight after: by the length of the box round them (its empty
+// room too), or of the grid steps they cover. The copies are selected, so pressing again goes on.
+function duplicateNotes(track) {
+  const list = [...rollPicked];
+  if (!list.length) return false;
+  const step = rollStep() || 0, box = selBox(track);
+  const first = Math.min(...list.map((n) => n.start)), last = Math.max(...list.map((n) => n.start + n.length));
+  const from = box ? box.from : step ? Math.floor(first / step + 1e-6) * step : first;
+  const to = box ? box.to : step ? Math.ceil(last / step - 1e-6) * step : last;
+  const span = to - from, copies = list.map((n) => ({ ...n, start: n.start + span }));
+  if (!(span > 0)) return false;
+  // The clip grows to hold them.
+  const clip = (track.midiClips || []).find((c) => first >= c.start - 1e-6 && first < MidiClips.end(c));
+  if (clip && to + span > MidiClips.end(clip) + 1e-6) {
+    const end = Math.max(...copies.map((n) => n.start + n.length));
+    if (end > MidiClips.end(clip) + 1e-6) {
+      MidiClips.clear(track, MidiClips.end(clip), end, clip);
+      MidiClips.setEnd(track, clip, end);
+    }
+  }
+  track.notes.push(...copies);
+  rollPicked.clear();
+  copies.forEach((n) => rollPicked.add(n));
+  rollSel = box ? { ...box, from: to, to: to + span, notes: copies } : null;
+  notesChanged(track);
+  if (window.Undo) window.Undo.step();
+  return true;
+}
+document.addEventListener('keydown', (event) => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.code !== 'KeyD' || typingIn(event.target)) return;
+  const track = rollTrack();
+  // (A stretch or a clip selected on the lanes has Ctrl+D first, unless the grid has the keys.)
+  if (!track || !$('rollCanvas').clientWidth || !rollPicked.size) return;
+  if (event.target !== $('rollCanvas') && (clipUi.range || clipUi.picked.size || MidiClips.picked())) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  duplicateNotes(track);
+}, true);
 $('rollCanvas').addEventListener('keydown', (event) => {
   const track = rollTrack(), key = event.key.toLowerCase();
   if (!track) return;

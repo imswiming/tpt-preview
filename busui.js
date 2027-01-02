@@ -301,6 +301,23 @@ const BusUI = (() => {
     }
   }, true);
 
+  // Delete takes away the tracks selected (their headers were pressed last), unless clips, notes
+  // or a stretch of time are selected: those go first.
+  addEventListener('keydown', (e) => {
+    if ((e.key !== 'Delete' && e.key !== 'Backspace') || area !== 'tracks' || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) && e.target.type !== 'range') return;
+    if (clipUi.range || clipUi.picked.size || (typeof MidiClips !== 'undefined' && MidiClips.picked())) return;
+    const list = (picked.size ? [...picked] : [state.selected]).filter((t) => state.tracks.includes(t));
+    if (!list.length) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    for (const t of list) remove(state.tracks.indexOf(t));
+    picked.clear();
+    show();
+    if (window.Undo) window.Undo.step();
+    status(list.length === 1 ? `${list[0].name} deleted.` : `${list.length} tracks deleted.`);
+  }, true);
+
   addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && picked.size) { picked.clear(); show(); return; }
     if (!(e.ctrlKey || e.metaKey) || e.code !== 'KeyG' || area !== 'tracks') return;
