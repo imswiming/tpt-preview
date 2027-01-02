@@ -929,6 +929,8 @@
     return { key, channel };
   }
 
+  const heldKey = (key, seconds) => `${key}|h${Math.round(seconds * 1000)}`;
+
   // One hit of the drum machine. A channel in the choke group is cut off by the next one of the group.
   // Reading a hit at another speed: a windowed sinc, its cut-off brought down when reading faster so
   // that nothing folds back.
@@ -953,11 +955,16 @@
     const speed = sample && sample.root !== undefined ? 2 ** ((note.pitch + (note.fine || 0) / 100 - sample.root) / 12) : 1;
     if (!sample || ch < 0 || ch >= Beat().MOST || (sample.mute && sample.mute[ch])) return null;
     const made = beatHit(sample, note, c.links, c.sr, timingOf(note, at, Math.round(note.length * (60 / c.bpm) * c.sr)));
-    const hit = (sample.hits && sample.hits[made.key]) || (made.channel && B.cached(made.channel, Number(key.split(':')[1]), c.sr, sample.seed || ch + 1, c.bpm));
+    // A hit stretched by hand is held for the note's length and no longer; others ring as they will.
+    const held = note.hold ? Math.max(1, Math.round(note.length * (60 / c.bpm) * c.sr)) : 0;
+    const seconds = held ? (held / c.sr) * speed : 0, longKey = held ? heldKey(made.key, seconds) : made.key;
+    const hit = (sample.hits && sample.hits[longKey])
+      || (made.channel && B.cached(made.channel, Number(key.split(':')[1]), c.sr, sample.seed || ch + 1, c.bpm, seconds))
+      || (sample.hits && sample.hits[made.key]);
     if (!hit) return null;
     const choke = sample.chokes || sample.channels.map((x) => x.choke);
     const whole = speed === 1 ? hit.l.length : Math.ceil(hit.l.length / speed), cut = Math.min(1, 1 / speed);
-    let end = at + whole;
+    let end = at + (held ? Math.min(whole, held) : whole);
     if (choke[ch]) {
       for (const o of c.notes) {
         const other = o.pitch - B.BASE;
@@ -1201,7 +1208,7 @@
     return { rows, notes: notes.map((n) => [n.start, n.length, named ? used.indexOf(n.pitch) : top - n.pitch + over, n.velocity === undefined ? 1 : n.velocity]) };
   }
 
-  const api = { foldRows, beatHit, targets, samplerKnob, linksOf, timingOf, drumHit, drumSemis, drumHitKey, player, playable, slicePiece, hasPan, glideOf, DRUMS, SLICE_BASE, instruments, slicesFor, render, channels, work, SLICE_DEFAULTS, sliceSettings };
+  const api = { foldRows, beatHit, heldKey, targets, samplerKnob, linksOf, timingOf, drumHit, drumSemis, drumHitKey, player, playable, slicePiece, hasPan, glideOf, DRUMS, SLICE_BASE, instruments, slicesFor, render, channels, work, SLICE_DEFAULTS, sliceSettings };
   api.source = String(midiModule); // for the audio thread
   if (typeof module !== 'undefined') module.exports = api;
   else root.Midi = api;

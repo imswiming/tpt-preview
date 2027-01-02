@@ -61,6 +61,11 @@ const Instruments = (() => {
         const plain = BeatSynth.hitKey(kit.root !== undefined ? { ...n, pitch: BeatSynth.BASE } : n), velocity = Number(plain.split(':')[1]);
         if (made.key !== plain) named = true;
         if (!hits[made.key]) hits[made.key] = BeatSynth.cached(made.channel, velocity, rate, kit.seed || ch + 1, bpm);
+        if (n.hold) {
+          const speed = kit.root !== undefined ? 2 ** ((n.pitch + (n.fine || 0) / 100 - kit.root) / 12) : 1;
+          const seconds = (Math.max(1, Math.round(n.length * beat)) / rate) * speed;
+          hits[Midi.heldKey(made.key, seconds)] = BeatSynth.cached(made.channel, velocity, rate, kit.seed || ch + 1, bpm, seconds);
+        }
       }
       return Live.pack({ instrument, bpm, sample: { hits, mute: kit.mute, master: kit.master, chokes: kit.channels.map((c) => c.choke), ...(kit.root !== undefined ? { root: kit.root, seed: kit.seed } : {}), ...(named ? { channels: kit.channels, seq: kit.seq } : {}) } }, idOf, buffers);
     }

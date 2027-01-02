@@ -2043,6 +2043,8 @@ $('rollCanvas').onpointerdown = (down) => {
     if (resize) {
       const by = snapped(held.start + held.length + moved) - (held.start + held.length);
       for (const g of group) g.note.length = Math.max(step || 0.05, g.length + by);
+      // (A drum hit stretched by hand is held for that long; the others ring as they will.)
+      if (track.instrument === 'Eight drum' || track.instrument === 'Drum sound') for (const g of group) g.note.hold = true;
     } else {
       const by = Math.max(-earliest, snapped(held.start + moved) - held.start);
       const shift = Math.max(up, Math.min(down2, pitches.indexOf(now.pitch) - held.row));

@@ -99,7 +99,7 @@
   .device { flex: none; display: flex; flex-direction: column; background: #262a31; border: 1px solid #000; border-radius: var(--radius-s); min-width: 250px; max-width: 640px; overflow: hidden; }
   .device.wide { width: 560px; }
   /* The drum machine's card (beatui.js): the looper's bar and grid, with drum rows. */
-  #dock .device.drumDock > .body { display: flex; flex-direction: column; gap: 4px; width: 815px; max-width: none; overflow: hidden; }
+  #dock .device.drumDock > .body { display: flex; flex-direction: column; gap: 4px; width: 885px; max-width: none; overflow: hidden; }
   #dock .device.drumDock.hasMods > .body { grid-column: 1; }
   .drumDock .sxBar { flex: none; gap: 4px; font-size: 11px; white-space: nowrap; }
   .drumDock .sxBar button, .drumDock .sxBar select { font-size: 11px; padding: 1px 5px; min-width: 0; }
@@ -113,6 +113,14 @@
   .drumDock .sxGrid button.has { --shot: var(--accent); }
   .drumDock .sxGrid button.has:not(.acc) { opacity: .82; }
   .drumDock .sxGrid button.muted { color: var(--accent); }
+  .drumDock .sxGrid button.held { background: var(--accent); opacity: .5; margin-left: -1px; border-left-color: transparent; }
+  .drumDock .sxGrid button.drag { background: var(--accent); opacity: .7; }
+  .drumDock .sxGrid button.off { background: linear-gradient(to right, transparent var(--off), var(--accent) var(--off)); }
+  .drumDock .sxGrid button.long.has, .beatRow button.long.has { border-right-color: transparent; }
+  .drumDock .sxGrid button, .beatRow.t button { touch-action: none; }
+  #beatPanel .beatRow button.held { background: #ffb454; opacity: .55; margin-left: -3px; border-radius: 0 10px 10px 0; }
+  #beatPanel .beatRow button.drag { background: #ffd08a; }
+  #beatPanel .beatRow button.off { background: linear-gradient(to right, #254247 var(--off), #ffb454 var(--off)); }
   .drumKnobs { flex: none; display: flex; justify-content: space-between; gap: 4px; }
   #dock .drumKnobs label { display: flex; flex-direction: column; align-items: center; gap: 0; font-size: 10px; min-width: 52px; }
   #dock .drumKnobs label output { font-size: 10px; text-align: center; }
