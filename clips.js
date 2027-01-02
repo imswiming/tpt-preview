@@ -161,7 +161,8 @@ function clipMenu(canvas, track, event) {
   closeModMenu();
   const item = (textContent, run) => make('button', { textContent, onclick: () => { closeModMenu(); run(); } });
   modMenuBox = make('div', { className: 'modMenu' }, ...(selected
-    ? [item('Delete selection', removePicked), item('Convert to instrument (sampler)', () => convertRange('instrument')),
+    ? [...(track.midi ? [item('Create MIDI clip', () => { const [a, b] = rangeBeats(clipUi.range); clipUi.range = null; MidiClips.create(track, a, b - a); })] : []),
+      item('Delete selection', removePicked), item('Convert to instrument (sampler)', () => convertRange('instrument')),
       item('Convert to slices (pads)', () => convertRange('slices'))]
     : [item('Convert to drum sampler', () => toDrumSampler(track, clip))]));
   Object.assign(modMenuBox.style, { left: `${Math.min(event.clientX, innerWidth - 220)}px`, top: `${event.clientY}px` });
@@ -334,6 +335,7 @@ function dropRange(range, drag, copy) {
     const added = notesIn(from, a, b).map((n) => ({ ...n, start: Math.max(0, n.start + by) }));
     if (!added.length) return draw();
     if (!copy) from.notes = withoutNotes(from.notes, a, b);
+    MidiClips.span(from, a, b, to, by, copy);
     to.notes = addNotes(to.notes, added);
     return commitNotes(to === from || copy ? [to] : [from, to]);
   }
@@ -452,7 +454,9 @@ function removePicked() {
   if (range && range.track.midi) {
     const [a, b] = rangeBeats(range), t = range.track, kept = withoutNotes(t.notes, a, b);
     clipUi.range = null;
-    if (kept.length === t.notes.length && kept.every((n, i) => n === t.notes[i])) draw();
+    const clips = (t.midiClips || []).length;
+    MidiClips.span(t, a, b);
+    if (clips === (t.midiClips || []).length && kept.length === t.notes.length && kept.every((n, i) => n === t.notes[i])) draw();
     else { t.notes = kept; commitNotes([t]); }
     return true;
   }

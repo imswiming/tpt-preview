@@ -1375,6 +1375,7 @@ function instrumentMoved(track, taste) {
 }
 
 function notesChanged(track) {
+  if (typeof MidiClips !== 'undefined') MidiClips.ensure(track);
   if (track.instrument === 'Note slices' && track.sample) NoteSlices.dress(track, grid().bpm);
   Instruments.moved(track); // (keys being held take a change of sound too)
   renderMidi(track);
@@ -1452,6 +1453,7 @@ const rollTrack = () => (state.selected && state.selected.midi ? state.selected 
 const named = (track) => track.instrument === 'Drum kit' || track.instrument === 'Eight drum' || (sliced(track) && !BlueNotes.has(track));
 // (The Notes view can fold away the rows with no notes.)
 const rollPitches = (track) => (typeof NotesView === 'undefined' ? allPitches(track) : NotesView.rows(track, allPitches(track)));
+const editable = (n) => typeof NotesView === 'undefined' || NotesView.inClip(n);
 function allPitches(track) {
   if (track.instrument === 'Note slices') return Array.from({ length: 72 }, (_, i) => 96 - i);
   // With blue notes the rows are keys, far enough to hold them and the slices.
@@ -1549,10 +1551,10 @@ function drawRoll() {
   g.font = `${10 * ratio}px system-ui`;
   for (const note of track.notes) {
     const row = pitches.indexOf(note.pitch);
-    if (row < 0) continue;
+    if (row < 0 || (!editable(note) && !note.rep)) continue;
     const x = rollX(beatsToSample(note.start), w), wide = (note.length * beatSamples() * w) / rollView().length;
     g.fillStyle = rollPicked.has(note) ? '#ffe0ad' : '#ff9d2e';
-    g.globalAlpha = 0.4 + 0.6 * (note.velocity ?? 1); // a softer note is fainter
+    g.globalAlpha = (0.4 + 0.6 * (note.velocity ?? 1)) * (editable(note) ? 1 : 0.4); // a softer note is fainter, a repeat more so
     g.save();
     glow(g, '#ff9d2e');
     if (!rollPicked.has(note) && typeof Theme !== 'undefined' && Theme.name === 'light') {
@@ -1838,7 +1840,7 @@ function rollPoint(event) {
   const pitch = pitches[row];
   let hit = -1;
   track.notes.forEach((n, i) => {
-    if (n.pitch === pitch && beats >= n.start && beats < n.start + Math.max(n.length, 4 / perBeat)) hit = i;
+    if (editable(n) && n.pitch === pitch && beats >= n.start && beats < n.start + Math.max(n.length, 4 / perBeat)) hit = i;
   });
   const edge = hit >= 0 && (track.notes[hit].start + track.notes[hit].length - beats) * perBeat < 7;
   const down = Math.max(0, ((event.clientY - box.top) / box.height) * pitches.length - row); // how far down the row
@@ -1874,7 +1876,7 @@ function selectNotes(down, p) {
     rollPicked.clear();
     for (const n of track.notes) {
       const row = pitches.indexOf(n.pitch);
-      if (base.has(n) || (row >= top && row <= bottom && n.start < to && n.start + n.length > from)) rollPicked.add(n);
+      if (base.has(n) || (editable(n) && row >= top && row <= bottom && n.start < to && n.start + n.length > from)) rollPicked.add(n);
     }
     drawRoll();
   };
@@ -2019,7 +2021,7 @@ $('rollCanvas').addEventListener('keydown', (event) => {
   if ((key === 'delete' || key === 'backspace') && BlueNotes.picked.size) BlueNotes.remove(track, BlueNotes.picked);
   else if (key === 'delete' || key === 'backspace') removeNotes(track, rollPicked);
   else if (key === 'escape') { rollPicked.clear(); drawRoll(); }
-  else if (key === 'a' && (event.ctrlKey || event.metaKey)) { for (const n of track.notes) rollPicked.add(n); drawRoll(); }
+  else if (key === 'a' && (event.ctrlKey || event.metaKey)) { for (const n of track.notes) if (editable(n)) rollPicked.add(n); drawRoll(); }
   else return;
   event.preventDefault();
 });
@@ -2027,7 +2029,7 @@ $('rollCanvas').oncontextmenu = (event) => event.preventDefault();
 $('rollGrid').onchange = drawRoll;
 $('rollClear').onclick = () => {
   const track = rollTrack();
-  if (track) { track.notes = []; notesChanged(track); }
+  if (track) { track.notes = track.notes.filter((n) => !editable(n)); notesChanged(track); }
 };
 
 // -------------------------------------------------------------------- controls

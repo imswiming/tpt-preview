@@ -1267,11 +1267,11 @@ function paintLanes() {
       marks(g, w, h, []);
       return;
     }
-    // An instrument track shows its notes, not the sound made from them.
-    if (track.midi && track.notes.length) {
-      drawFolded(g, w, h, track);
+    // A MIDI lane shows its clips and their notes.
+    if (track.midi && typeof MidiClips !== 'undefined') {
+      MidiClips.paint(g, w, h, track);
       drawClips(g, w, h, track);
-      marks(g, w, h, hitsOf(track));
+      marks(g, w, h, hitsOf(track), merged(state.ignored, track.ignored));
       return;
     }
     g.fillStyle = '#30353e';
@@ -1418,6 +1418,7 @@ function lanes() {
         if (event.shiftKey || Triggers.near(hitsOf(track), at, slack)) return pickMarks(canvas, track, event);
       }
       if (event.shiftKey && multi && !track.midi) return nudge(canvas, track, event);
+      if (track.midi && !track.fold && MidiClips.down(canvas, track, event)) return;
       if (event.button === 2) return clipMenu(canvas, track, event);
       if (event.button === 0) return clipDown(canvas, track, event);
       state.cursor = Math.max(0, snapAt(canvas, event));

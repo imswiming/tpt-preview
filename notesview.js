@@ -5,6 +5,7 @@
 
 const NotesView = (() => {
   const el = (id) => document.getElementById(id);
+  let only = null; // { track, id }: the clip being edited (else all the track's notes)
   let mode = 'devices'; // what the dock shows for the selected MIDI track
   let shown; // the track it was last chosen for
   let fold = false, scale = false;
@@ -81,6 +82,7 @@ const NotesView = (() => {
   // Choosing a track shows its devices; the notes are asked for.
   function selected() {
     if (state.selected !== shown) {
+      only = null;
       shown = state.selected;
       mode = 'devices';
       held = null;
@@ -88,13 +90,32 @@ const NotesView = (() => {
     apply();
   }
 
-  function show(which) {
+  const clipNow = () => (only && only.track === rollTrack() && typeof MidiClips !== 'undefined' ? MidiClips.find(only.track, only.id) : null);
+  // Whether a note is one the editor works on: in the clip (the first time round, if it loops).
+  function inClip(n) {
+    const c = clipNow();
+    if (n.rep) return false;
+    return !c || (n.start >= c.start - 0.002 && n.start < c.start + (c.loop || c.length) - 0.002);
+  }
+  const editing = (track) => (mode === 'notes' && only && only.track === track ? only.id : null);
+  function open(track, id) {
+    rollPicked.clear();
+    mode = 'devices';
+    show('notes', id);
+  }
+
+  function show(which, id) {
+    if (which === 'notes') only = id ? { track: rollTrack(), id } : mode === 'notes' ? only : null;
     if (which === mode && which === 'devices') return;
     mode = which;
     apply();
     if (which !== 'notes') return draw();
     const track = rollTrack();
-    if (track) frame(track);
+    if (track) {
+      frame(track);
+      const c = clipNow();
+      if (c) { time.start = beatsToSample(c.start); time.length = beatsToSample(c.start + c.length + 1) - time.start; }
+    }
     showRoll();
     requestAnimationFrame(centre);
   }
@@ -223,7 +244,7 @@ const NotesView = (() => {
     const { g, w, h, ratio } = fit(el('velCanvas'));
     if (!w) return;
     lines(g, w, h);
-    for (const n of track.notes) {
+    for (const n of track.notes.filter(inClip)) {
       const x = Math.round(tx(beatsToSample(n.start), w)), y = h - 3 * ratio - (n.velocity ?? 1) * (h - 8 * ratio);
       g.fillStyle = rollPicked.has(n) ? '#ffe0ad' : '#ff9d2e';
       g.fillRect(x, y, 2 * ratio, h - y);
@@ -238,7 +259,7 @@ const NotesView = (() => {
   // The notes a command works on: those selected, else all.
   function scope(track) {
     const picked = track.notes.filter((n) => rollPicked.has(n));
-    const list = picked.length ? picked : track.notes;
+    const list = picked.length ? picked : track.notes.filter(inClip);
     const lo = list.length ? Math.min(...list.map((n) => n.start)) : 0;
     const hi = list.length ? Math.max(...list.map((n) => n.start + n.length)) : 0;
     return { list, picked: picked.length, lo, hi };
@@ -277,11 +298,24 @@ const NotesView = (() => {
       if (document.activeElement !== el('nvScaleKey')) el('nvScaleKey').value = t.key;
       if (document.activeElement !== el('nvScaleMode')) el('nvScaleMode').value = t.mode;
     }
+    shade(track);
     drawKeys(track);
     drawRuler();
     drawVelocity(track);
     fields(track);
     bar();
+  }
+
+  // The time outside the clip being edited, dimmed on the grid.
+  function shade() {
+    const c = clipNow();
+    el('nvScope').title = c ? c.name : '';
+    if (!c) return;
+    const canvas = el('rollCanvas'), g = canvas.getContext('2d'), w = canvas.width;
+    const a = tx(beatsToSample(c.start), w), b = tx(beatsToSample(c.start + (c.loop || c.length)), w);
+    g.fillStyle = 'rgba(0,0,0,.42)';
+    if (a > 0) g.fillRect(0, 0, a, canvas.height);
+    if (b < w) g.fillRect(Math.max(0, b), 0, w - b, canvas.height);
   }
 
   // ------------------------------------------------------------------- commands
@@ -516,12 +550,20 @@ const NotesView = (() => {
   el('mapToggle').addEventListener('click', () => show('devices'));
   // Double-click on a MIDI lane opens its notes.
   el('lanes').addEventListener('dblclick', (e) => {
-    if (e.target.matches('canvas[data-index]') && rollTrack()) show('notes');
+    const track = rollTrack();
+    if (!e.target.matches('canvas[data-index]') || !track || state.tracks[e.target.dataset.index] !== track) return;
+    if (track.fold) show('notes'); else MidiClips.open(e.target, track, e);
   });
   // A press on a track, or on empty room around the tracks, goes back to the devices. (The ruler,
   // the scroll bar and the buttons along the top are used while editing, and leave it open.)
   document.addEventListener('pointerdown', (e) => {
     if (mode !== 'notes' || e.button !== 0 || !(e.target instanceof Element)) return;
+    // (The clip being edited is not "away".)
+    const lane = e.target.closest('#lanes canvas[data-index]'), c = clipNow();
+    if (lane && c && state.tracks[lane.dataset.index] === only.track) {
+      const at = sampleToBeats(sampleAt(lane, e));
+      if (at >= c.start && at < c.start + c.length) return;
+    }
     const away = e.target.closest('#lanes, #outputLane, #spectrumLane, #gramLane, #empty, p.help') || ['main', 'editor'].includes(e.target.id);
     if (away && e.detail < 2) show('devices');
   }, true);
@@ -590,5 +632,5 @@ const NotesView = (() => {
   new ResizeObserver(() => { if (!el('notesView').hidden) Frame.ask(drawRoll); }).observe(el('notesView'));
 
   selected();
-  return { selected, show, rows, drawn, view };
+  return { selected, show, open, editing, inClip, rows, drawn, view };
 })();
