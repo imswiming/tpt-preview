@@ -101,7 +101,7 @@
       for (const t of state.tracks) {
         if (!t.midi) continue;
         const now = JSON.stringify(plain(t), (k, v) => (ArrayBuffer.isView(v) ? `~${serialOf(v)}` : v));
-        if (was.get(t) !== now) renderMidi(t);
+        if (was.get(t) !== now || retimed) renderMidi(t); // a tempo put back moves every note
       }
       if (typeof macroDraw === 'function') macroDraw();
       lanes();

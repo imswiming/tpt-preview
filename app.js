@@ -1405,7 +1405,10 @@ function lanes() {
     info.textContent = moved + after + hitCount + (track.info || (multi && index === state.reference ? 'Reference' : ''));
     head.append(name, row, gain, info);
     head.oncontextmenu = (event) => {
-      if (!event.target.closest('.knob') && event.target !== gain) return;
+      if (!event.target.closest('.knob') && event.target !== gain) {
+        if (!event.defaultPrevented) TrackMenu.open(event, track);
+        return;
+      }
       event.preventDefault();
       closeModMenu();
       modMenuBox = make('div', { className: 'modMenu' }, make('button', { textContent: 'Create automation', onclick: () => { closeModMenu(); automateVolume(track); } }));
