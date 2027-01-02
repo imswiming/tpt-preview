@@ -114,9 +114,10 @@
       format: FORMAT, rev, help: HELP,
       bpm, beatOffset, loopBeats, sr, mode: snap.mode || 'single', reference: snap.reference || 0, hear: snap.hear || 'processed',
       tracks,
-      master: encode({ fx: snap.masterFx || [], modulators: snap.masterMods || [], modLinks: snap.masterLinks || [], eq: { bands: snap.masterEq?.bands || [], linear: !!snap.masterEq?.linear } }, store),
+      master: encode({ fx: snap.masterFx || [], modulators: snap.masterMods || [], modLinks: snap.masterLinks || [], eq: { bands: snap.masterEq?.bands || [], linear: !!snap.masterEq?.linear, ...(snap.masterEq?.off ? { off: true } : {}) } }, store),
       macros: encode(snap.macros || [], store),
       regions: encode(snap.regions || [], store),
+      ignored: encode(snap.ignored || [], store),
       controls,
     };
   }
@@ -144,8 +145,8 @@
       version: 1, sr, mode: doc.mode === 'multi' ? 'multi' : 'single', reference: Number(doc.reference) || 0, hear: doc.hear || 'processed', loop,
       controls: { ...(doc.controls || {}), bpm: String(bpm), beatOffset: String(beatOffset) },
       tracks, masterFx: master.fx || [], masterMods: master.modulators || [], masterLinks: master.modLinks || [],
-      masterEq: { bands: master.eq?.bands || [], linear: !!master.eq?.linear },
-      macros: decode(doc.macros || [], store), regions: decode(doc.regions || [], store),
+      masterEq: { bands: master.eq?.bands || [], linear: !!master.eq?.linear, off: !!master.eq?.off },
+      macros: decode(doc.macros || [], store), regions: decode(doc.regions || [], store), ignored: decode(doc.ignored || [], store),
     };
   }
 
@@ -345,9 +346,11 @@
   }
 
   // Makes the open session into `snap` (a decoded, tidied one), without a reload.
-  async function put(snap) {
+  async function put(snap, replace) {
     const before = pageDoc(), had = state.tracks.length;
-    const old = new Map(state.tracks.map((t) => [t.id, t]));
+    // (A session brought in whole may have another kind of track under a number: that one just goes.)
+    const kinds = new Map(snap.tracks.map((t) => [t.id, !!t.midi]));
+    const old = new Map(state.tracks.filter((t) => !replace || kinds.get(t.id) === !!t.midi).map((t) => [t.id, t]));
     for (const saved of snap.tracks) {
       const t = old.get(saved.id);
       if (t && !!t.midi !== !!saved.midi) throw new Error(`Track ${saved.id}: an audio track can't become an instrument track or the other way. Add a new track instead.`);
@@ -366,6 +369,7 @@
     if ($('bpmTop')) $('bpmTop').value = snap.controls.bpm;
     $('beatOffset').value = snap.controls.beatOffset;
     const retimed = grid().bpm !== oldBpm || grid().offset !== oldOffset;
+    tempoIs(); // what comes in is already placed at its own tempo: nothing of it is to be moved
 
     state.sr = snap.sr;
     state.gridAuto = false;
@@ -435,6 +439,8 @@
     state.masterTrack.modLinks = snap.masterLinks;
     if (!same(masterEq.bands, snap.masterEq.bands)) { masterEq.bands = snap.masterEq.bands; masterEq.selected = -1; }
     masterEq.linear = snap.masterEq.linear;
+    if (snap.masterEq.off) masterEq.off = true; else delete masterEq.off;
+    if (!same(state.ignored || [], snap.ignored)) state.ignored = snap.ignored;
     if (typeof macrosRestored === 'function' && !same(state.macros, snap.macros)) macrosRestored(snap.macros);
     if (!same(state.regions, snap.regions)) state.regions = snap.regions;
     state.loop = snap.loop;
@@ -463,15 +469,15 @@
   }
 
   // Checks and applies a document. If it can't be applied, the session is left as it was.
-  async function apply(doc) {
+  async function apply(doc, replace) {
     const snap = fromDoc(doc, store);
     const warnings = tidy(snap, env());
     const before = pageDoc();
     try {
-      await put(snap);
+      await put(snap, replace);
     } catch (e) {
       console.error(e);
-      try { const back = fromDoc(before, store); tidy(back, env()); await put(back); } catch (again) { console.error(again); }
+      try { const back = fromDoc(before, store); tidy(back, env()); await put(back, true); } catch (again) { console.error(again); }
       throw e;
     }
     return warnings;
@@ -486,26 +492,35 @@
   };
   const fromBase64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
+  const MOST_COPIED = 32 * 1048576;
   async function exportJson() {
     const doc = pageDoc();
     const blobs = [...references(doc)].map((id) => ` ${JSON.stringify(id)}: "${toBase64(bytesOf(store.get(id)))}"`);
     // The recordings go last, one a line, so the rest of the file reads as it does without them.
-    const body = format(doc).replace(/\n\}$/, `,\n"$blobs": {\n${blobs.join(',\n')}\n}\n}\n`);
+    const readable = format(doc);
+    const body = readable.replace(/\n\}$/, `,\n"$blobs": {\n${blobs.join(',\n')}\n}\n}\n`);
+    // Copied at once: a browser only allows it just after the click. Very large sessions are copied
+    // without their recordings, which the file has.
+    const whole = body.length <= MOST_COPIED, copy = whole ? body : readable;
+    const copied = navigator.clipboard ? navigator.clipboard.writeText(copy).then(() => true, () => false) : Promise.resolve(false);
     const stamp = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ').replace(':', '.');
     const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([body], { type: 'application/json' })), download: `session ${stamp}.json` });
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-    status(`Session exported as JSON (${(body.length / 1048576).toFixed(1)} MB).`);
+    const size = (text) => `${(text.length / 1048576).toFixed(1)} MB`;
+    status(!(await copied) ? `The browser would not copy it: the arrangement is in the saved file (${size(body)}).`
+      : whole ? `Whole arrangement copied (${size(body)}) and saved as a file.`
+        : `Copied without its audio (too big with it: ${size(body)}). The saved file has everything: use that to restore.`);
   }
 
-  async function importJson(file) {
+  async function importText(source) {
     try {
-      const doc = JSON.parse((await file.text()).replace(/^\uFEFF/, ''));
+      const doc = JSON.parse((await source()).replace(/^\uFEFF/, '').trim());
       for (const [id, data] of Object.entries(doc.$blobs || {})) store.add(id, fromBase64(data));
       delete doc.$blobs;
       if (state.tracks.length && !confirm('Import replaces the session you have open. Carry on? (Ctrl+Z brings it back.)')) return;
       await link.fetchAudio(doc);
-      const warnings = await apply(doc);
+      const warnings = await apply(doc, true);
       status(warnings.length ? `Imported, with ${warnings.length} settings out of range (see the console).` : 'Session imported.');
       if (warnings.length) console.warn(warnings.join('\n'));
     } catch (e) {
@@ -513,6 +528,8 @@
       status(`Could not import: ${e.message}`);
     }
   }
+  const importJson = (file) => importText(() => file.text());
+  const pasteJson = () => importText(() => navigator.clipboard.readText());
 
   // ------------------------------------------------------------------ the bridge
 
@@ -680,6 +697,8 @@
   }
 
   const exportButton = document.getElementById('exportJson'), importButton = document.getElementById('importJson'), picker = document.getElementById('jsonFile');
+  const pasteButton = document.getElementById('pasteJson');
+  if (pasteButton) pasteButton.onclick = () => pasteJson();
   if (exportButton) exportButton.onclick = () => exportJson().catch((e) => status(`Could not export: ${e.message}`));
   if (importButton && picker) {
     importButton.onclick = () => picker.click();

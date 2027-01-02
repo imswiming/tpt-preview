@@ -1015,7 +1015,8 @@
   <button id="saveScene" title="Save the whole scene (tracks, notes, effects, settings and samples) to a file on this computer">Save to file</button>
   <button id="importScene" title="Load a scene saved with Save to file, in place of this one">Import</button>
   <input id="sceneFile" type="file" accept=".tptscene" hidden>
-  <button id="exportJson" title="Save the session as readable JSON, to be edited (by Claude, say) and imported again. See bridge/CLAUDE_SESSIONS.md">Export JSON</button>
+  <button id="exportJson" title="Copy the whole arrangement to the clipboard as readable JSON, and save it as a file, to be edited (by Claude, say) and brought back. See bridge/CLAUDE_SESSIONS.md">Export JSON</button>
+  <button id="pasteJson" title="Apply a session copied with Export JSON">Paste JSON</button>
   <button id="importJson" title="Apply a session saved with Export JSON, without reloading the page">Import JSON</button>
   <input id="jsonFile" type="file" accept=".json,application/json" hidden>
   <button id="exportMix">Export mix</button>
