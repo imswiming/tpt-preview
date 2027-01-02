@@ -502,6 +502,30 @@
 
   // Every pattern with a row for each of `many` sounds.
   const widen = (p, many) => (p.rows.length >= many ? p : { ...p, rows: [...p.rows, ...Array.from({ length: many - p.rows.length }, blankRow)] });
+  // The rows of a pattern from what its grid shows (`cells`, one list a sound): nothing past its
+  // length, and nothing of a step whose note has since been taken out.
+  const rowsShown = (cells) => cells.map((row) => {
+    const out = blankRow(), held = {};
+    row.forEach((c, i) => {
+      if (!c.hit) return;
+      out.t |= 1 << i;
+      if (c.accent) out.a |= 1 << i;
+      if (c.fill) out.f |= 1 << i;
+      if (c.long > 1) held[i] = c.long;
+    });
+    if (Object.keys(held).length) out.l = held;
+    return out;
+  });
+  // The drum notes of one time round a pattern, counted from its start.
+  const inWindow = (notes, many, w) => notes.filter((n) => n.pitch >= BASE && n.pitch < BASE + many && n.start >= w.at - 1e-3 && n.start < w.at + w.size - 1e-3);
+  const takeShown = (notes, many, w) => inWindow(notes, many, w).map(({ rep, ...n }) => ({ ...n, start: n.start - w.at }));
+  // `notes` with each time round in `windows` holding `shown` and no other drum note.
+  function putShown(notes, many, windows, shown, pat, allowed = () => true) {
+    const gone = new Set(windows.flatMap((w) => inWindow(notes, many, w)));
+    const added = windows.flatMap((w) => shown.filter((n) => n.start < w.size - 1e-3).map((n) => ({ ...n, start: w.at + n.start, pat })).filter((n) => allowed(n.start)));
+    return [...notes.filter((n) => !gone.has(n)), ...added];
+  }
+
   // The kit without sound `ch`, and the notes with it gone: those above move down one.
   function without(kit, notes, ch) {
     const keep = (list) => list.filter((_, i) => i !== ch);
@@ -524,7 +548,7 @@
     return { root, seed: ch + 1, channels: [alone(kit.channels[ch])], mute: [false], master: kit.master || 0, seq: { ...kit.seq, patterns, at: Math.max(0, plain), chain: [0] } };
   }
 
-  const api = { single, addSounds: add, ownSound, LFO_SHAPES, ENV_TARGETS, brush, clean, startEnv, pitchAt, lfoRun, seconds, synced, MOST, widen, without, BASE, WAVES, MODS, FILTERS, ENVS, PLAIN, SAMPLE, SOUNDS, KITS, PATTERNS, RATES, sound, hit, cached, hitKey, seconds, blank, pattern, fresh, notes, morph, vary, alter };
+  const api = { single, addSounds: add, ownSound, LFO_SHAPES, ENV_TARGETS, brush, clean, startEnv, pitchAt, lfoRun, seconds, synced, MOST, widen, rowsShown, takeShown, putShown, without, BASE, WAVES, MODS, FILTERS, ENVS, PLAIN, SAMPLE, SOUNDS, KITS, PATTERNS, RATES, sound, hit, cached, hitKey, seconds, blank, pattern, fresh, notes, morph, vary, alter };
   api.source = String(beatSynthModule);
   if (typeof module !== 'undefined') module.exports = api;
   else root.BeatSynth = api;

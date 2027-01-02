@@ -803,16 +803,29 @@ const BeatUI = (() => {
     show();
   } });
 
-  // This pattern's steps, accents, fills and length, put over another letter's.
-  const copied = (p) => ({ ...p, rows: p.rows.map((r) => ({ ...r })) });
+  // The pattern shown, put over another letter's: exactly what its grid shows. The steps come from the
+  // cells, and the notes of the time round in view (drawn or moved ones too) replace the other's.
+  function copyPattern(to, change) {
+    const view = gridView(), seq = view.seq, rows = B.rowsShown(view.cells);
+    if (sampled()) { steps((s) => change(s, rows)); return; }
+    const shown = view.w ? B.takeShown(track.notes, count(), view.w) : null;
+    // (The other's notes go first, from where it lies before its length changes.)
+    track.notes = B.putShown(track.notes, count(), windows(seq, to), [], to);
+    steps((s) => change(s, rows));
+    const now = seqNow();
+    // (Repeats of a looped clip are made again from its first time round.)
+    const repeated = (at) => (track.midiClips || []).some((c) => c.loop && at >= c.start + c.loop - NEAR && at < c.start + c.length - NEAR);
+    track.notes = B.putShown(track.notes, count(), windows(now, to), shown || B.notes({ ...now, chain: [to], loops: 1 }), to, (at) => allowed(at) && !repeated(at));
+    notesEdited();
+  }
   function copyPicker(seq) {
     const others = [...'abcdefghijkl'].map((name, i) => new Option(`${name}${seq.patterns[i].rows.some((r) => r.t) ? ' (has steps)' : ''}`, String(i))).filter((_, i) => i !== seq.at);
     // (A pattern with sounds of its own can take them along; else the other keeps whatever it has.)
     const mine = !sampled() && seq.patterns[seq.at].own;
     const options = mine ? others.flatMap((o) => [o, new Option(`${o.text[0]}, with these sounds`, `${o.value}+`)]) : others;
-    return picker('Copies this pattern over another, ready to be edited there', 'Copy pattern to…', options, (to) => steps((s) => {
+    return picker('Copies this pattern over another, ready to be edited there', 'Copy pattern to…', options, (to) => copyPattern(parseInt(to, 10), (s, rows) => {
       const n = parseInt(to, 10), from = s.patterns[s.at], { own, sounds: theirs } = s.patterns[n];
-      s.patterns[n] = { ...copied(from), own, sounds: theirs };
+      s.patterns[n] = { ...from, rows, own, sounds: theirs };
       if (to.endsWith('+')) Object.assign(s.patterns[n], { own: true, sounds: { ...from.sounds } });
     }));
   }
@@ -1023,11 +1036,13 @@ const BeatUI = (() => {
       make('span', { textContent: `Pattern ${LETTERS[seq.at]}${seq.chain.includes(seq.at) ? '' : ' (not in chain)'}` }),
       button('›', 'The pattern after', () => turn(1)),
       ...(view.all.length > 1 ? [roundPicker(view)] : []),
-      button('Copy on', 'Copy this pattern over the next one and show it', () => steps((s) => {
-        const next = (s.at + 1) % 12;
-        s.patterns[next] = { ...s.patterns[next], len: s.patterns[s.at].len, rows: s.patterns[s.at].rows.map((r) => ({ ...r })) };
-        s.at = next;
-      })),
+      button('Copy on', 'Copy this pattern over the next one and show it', () => {
+        const next = (seq.at + 1) % 12;
+        copyPattern(next, (s, rows) => {
+          s.patterns[next] = { ...s.patterns[next], len: s.patterns[s.at].len, rows };
+          s.at = next;
+        });
+      }),
       button('🎲 Randomise', 'Change a few steps of this pattern', () => steps((s) => { s.patterns[s.at] = B.alter(s.patterns[s.at]); })),
       add,
       button('Open the drum machine', 'The full screen: every setting, layers, accents and fills', () => open(t)));
