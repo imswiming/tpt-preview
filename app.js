@@ -1413,7 +1413,7 @@ function lanes() {
     const hitCount = track.hits && track.hits.length ? `${track.hits.length} hits. ` : '';
     info.textContent = moved + after + hitCount + (track.info || (multi && index === state.reference ? 'Reference' : ''));
     info.title = info.textContent; // (cut off when long)
-    head.append(name, row, gain, ...(typeof autoToggle === 'function' ? [autoToggle(track)] : []), info);
+    head.append(name, row, gain, info);
     head.oncontextmenu = (event) => {
       if (!event.target.closest('.knob') && event.target !== gain) {
         if (!event.defaultPrevented) TrackMenu.open(event, track);
@@ -1458,7 +1458,7 @@ function lanes() {
   }));
   // The master has a lane of its own once it has curves.
   if (typeof autoPanel === 'function' && curvesOf(state.masterTrack).length) {
-    const head = make('div', { className: 'head' }, make('div', { className: 'name', textContent: 'Master' }), autoToggle(state.masterTrack));
+    const head = make('div', { className: 'head' }, make('div', { className: 'name', textContent: 'Master' }));
     $('lanes').append(make('div', { className: 'lane audioLane' }, head, make('div'), autoPanel(state.masterTrack)));
   }
   showSelected();

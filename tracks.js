@@ -92,19 +92,14 @@ function instrumentDevice(track) {
 // Gives an instrument's device its modulators: the settings with a control there can have one dropped
 // on it, the others have a chip in the panel.
 function withModulators(track, device) {
-  const all = ModRack.ofInstrument(track), chips = [], targets = [];
-  // The sampler has far more settings than a list can hold: those with a knob on show, the pitch and
-  // volume, and whatever is already assigned.
-  const linked = new Set((track.modLinks || []).filter((l) => l.where === 'inst').map((l) => l.key));
-  for (const spec of all) {
+  const targets = ModRack.ofInstrument(track), chips = [];
+  for (const spec of targets) {
     const row = device.querySelector(`[data-mod="${spec.key}"]`);
     if (row) {
       ModRack.target(row, { ...spec, holder: track, device: 'instrument' });
       autoInstrument(row, track, spec);
     }
-    else if (track.instrument !== 'Sampler' || ['pitch', 'level'].includes(spec.key) || linked.has(spec.key)) chips.push({ ...spec });
-    else continue;
-    targets.push(spec);
+    else chips.push({ ...spec });
   }
   device.append(ModRack.panel(track, 'instrument', targets, chips));
   device.classList.add('hasMods');
@@ -2042,6 +2037,8 @@ $('rollCanvas').onpointerdown = (down) => {
     if (resize) {
       const by = snapped(held.start + held.length + moved) - (held.start + held.length);
       for (const g of group) g.note.length = Math.max(step || 0.05, g.length + by);
+      // (A drum hit stretched by hand is held for that long; the others ring as they will.)
+      if (track.instrument === 'Eight drum' || track.instrument === 'Drum sound') for (const g of group) g.note.hold = true;
     } else {
       const by = Math.max(-earliest, snapped(held.start + moved) - held.start);
       const shift = Math.max(up, Math.min(down2, pitches.indexOf(now.pitch) - held.row));

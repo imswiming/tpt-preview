@@ -31,7 +31,6 @@ const SamplerXUI = (() => {
   .sxGrid .sxHead button.muted { background: var(--accent); color: #000; }
   .sxLooper .sxLoops { width: 100%; height: 74px; flex: none; display: block; touch-action: none; border-radius: var(--radius-s); }
   .sxLooper .spLine { display: flex; gap: 10px; }
-  .modMenu, .modGhost { z-index: 75; }
   .sxLooper.full { overflow-y: auto; }
   .sxLooper.full .sxGrid { flex: 1 1 0; min-height: calc(var(--rows) * 13px); max-height: none; grid-template-rows: repeat(var(--rows), minmax(12px, 1fr)); }
   .sxLooper.full .sxLoops { height: 28vh; }
@@ -565,7 +564,7 @@ const SamplerXUI = (() => {
   // The chosen row's settings.
   const TWEAKS = ['semis', 'db', 'pan', 'decay', 'prob', 'rep', 'dir'];
   function rowKnobs(track, l, paint) {
-    const knob = (label, key, min, max, step, home, show) => kit().knob(track, label, { mod: `loop:${l.id}:${key}`, get: () => l[key] ?? home, set: (v) => { l[key] = v; paint(); }, min, max, step, home, show });
+    const knob = (label, key, min, max, step, home, show) => kit().knob(track, label, { get: () => l[key] ?? home, set: (v) => { l[key] = v; paint(); }, min, max, step, home, show });
     const ms = (v) => `${Math.round(v * ((track.sample.data.length * 1000) / track.sample.sr))}ms`, pc = (v) => `${Math.round(v * 100)}%`;
     const name = kit().button(l.name, () => rename(track, l), false, 'Rename');
     name.style.borderLeft = `6px solid ${hue(l)}`;
@@ -801,7 +800,7 @@ const SamplerXUI = (() => {
   function spectralKnobs(track) {
     const s = track.sample, n = s.sel || 0;
     const set = () => ((s.spec.per || (s.spec.per = []))[n] || (s.spec.per[n] = {}));
-    const of = (label, key, min, max, step, home, show) => kit().knob(track, label, { get: () => (s.spec.per || [])[n]?.[key] ?? home, set: (v) => { set()[key] = v; }, mod: `spec:${n}:${key}`, min, max, step, home, show });
+    const of = (label, key, min, max, step, home, show) => kit().knob(track, label, { get: () => (s.spec.per || [])[n]?.[key] ?? home, set: (v) => { set()[key] = v; }, min, max, step, home, show });
     const loop = !!(s.spec.per || [])[n]?.loop;
     return [make('b', { textContent: `Slice ${n + 1}` }),
       of('Pitch', 'semis', -36, 36, 0.1, 0, (v) => v.toFixed(1)),

@@ -50,8 +50,6 @@ const ModRack = (() => {
     const sound = soundOf(track) || {};
     if (key === 'pitch') return 0;
     if (key === 'level') return 1;
-    const knob = track.instrument === 'Sampler' && Midi.samplerKnob(key);
-    if (knob) return knob.get(sound) ?? knob.home;
     if (key.startsWith('drum:')) {
       const [, ch, i, k] = key.split(':'), channel = sound.channels?.[ch], part = Number(i) ? channel?.layers?.[i - 1] : channel;
       return part?.[k] ?? BeatSynth.PLAIN[k] ?? 0;
@@ -389,7 +387,7 @@ const ModRack = (() => {
     const item = (text, run, colour) => { const b = make('button', { textContent: text, onclick: () => { closeMenu(); run(); } }); if (colour) b.style.color = colour; return b; };
     const items = list(holder).map((m) => item(`Modulate with ${nameOf(holder, m)}`, () => assign(holder, m, spec), TYPES[m.type].colour));
     for (const [type, info] of Object.entries(TYPES)) {
-      if (list(holder).filter((m) => m.type === type).length < MOST) items.push(item(`New ${info.title.toLowerCase()} on this`, () => { const m = add(holder, type); if (m) { ui(holder).shown.add(`${spec.device}:${m.id}`); assign(holder, m, spec); } }));
+      if (list(holder).filter((m) => m.type === type).length < MOST) items.push(item(`New ${info.title.toLowerCase()} on this`, () => { const m = add(holder, type); ui(holder).open.add(spec.device); if (m) assign(holder, m, spec); }));
     }
     for (const link of links(holder).filter((l) => l.where === spec.where && l.key === key && (spec.where === 'inst' || l.fx === spec.fx.id))) {
       const m = list(holder).find((x) => x.id === link.mod);
