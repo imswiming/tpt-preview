@@ -273,7 +273,7 @@ const Browser = (() => {
 
   function rowFor(item) {
     const row = el('div', { className: 'libRow', draggable: true, title: item.effect ? 'Double-click or drag to add the effect' : 'Double-click or drag to load' },
-      el('span', { className: 'libName', textContent: item.name }), el('small', { textContent: where.group ? '' : item.group }));
+      el('span', { className: 'libName', textContent: item.name }));
     row.libItem = item;
     row.onclick = () => choose(item, row);
     row.ondblclick = () => use(item);
@@ -318,6 +318,8 @@ const Browser = (() => {
     for (const more of hooks.keys) if (more(e, picked, typing)) { e.preventDefault(); e.stopPropagation(); return; }
     if (e.key === 'Escape') { e.stopPropagation(); stopPreview(); if (typing) e.target.blur(); else if (!ui.pinned) show(false); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    // (What is typed is for the box, not for the song's keys.)
+    if (typing && !['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) { e.stopPropagation(); return; }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       e.stopPropagation();
