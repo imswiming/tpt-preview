@@ -402,6 +402,7 @@ function tempoToPatches() {
 
 function audioChanged() {
   if (typeof OnOff !== 'undefined') OnOff.check(); // a switch thrown by hand takes over from its blocks
+  if (typeof stampCurves === 'function') stampCurves();
   if (typeof adoptMasterEq === 'function') adoptMasterEq();
   tempoToPatches();
   Triggers.sync();
@@ -1626,7 +1627,7 @@ function lanes() {
 // its waveform and any lanes of their own are all in it.
 function masterAutomation() {
   const lane = $('outputLane'), master = state.masterTrack;
-  lane.querySelectorAll('.autoToggle, .autoHead, .autoOverWrap, .autoPanel').forEach((el) => el.remove());
+  lane.querySelectorAll('.autoToggle, .autoHead, .autoOverWrap, .autoBar, .autoPanel').forEach((el) => el.remove());
   lane.classList.remove('automating');
   if (typeof autoPanel !== 'function' || !(curvesOf(master).length || OnOff.count(master))) return;
   lane.querySelector('.head').append(autoToggle(master));

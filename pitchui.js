@@ -34,7 +34,7 @@ const PitchUI = (() => {
   function editor({ get: read, set: write, done, bpm, length, key, target = PITCH, reset, ...opts }) {
     const C = DSP.curves;
     // (Nothing that is no number is ever shown or saved: see DSP.curves.clean.)
-    const get = () => C.clean(read()), set = (points) => write(C.clean(points));
+    const get = () => C.clean(read()), set = (points) => write(opts.free && !points.length ? [] : C.clean(points));
     const state_ = kept.get(key) || { tool: 'curves', size: 30, strength: 0.5, chosen: 0, view: {} };
     // A curve that goes from nothing to full (`single`) has those ends. One that moves a pitch or a
     // setting has none: this is only so far that no number can run away (the sound saturates well before).
@@ -46,7 +46,11 @@ const PitchUI = (() => {
     const value = (v) => (target.show ? target.show(v) : `${v > 0 ? '+' : ''}${neat(v)}${unit}`);
     kept.set(key, state_);
     const B = BeatSynth, view = state_.view;
-    const el = make('div', { className: `beatPitch${opts.compact ? ' compact' : ''}` }), canvas = make('canvas', { title: 'Double-click: add a point, or remove the one there. Click: pick a point or stretch. Drag a point to move it, a line to bend it, an LFO up or down, a purple diamond sideways for a fade and up or down for the swing. Right-click a stretch: make it an LFO (or a line again). Wheel: zoom (with Ctrl: up and down). Middle button: pan. Drag past the top or bottom to go further.' });
+    // Laid over the arrangement (`bare`): the song's own view (`view`), no grid of its own, no ends
+    // that have to stay (`free`), and a canvas of the owner's.
+    const px = opts.bare ? 0 : 8, py = opts.bare ? 6 : 14;
+    const el = make('div', { className: `beatPitch${opts.compact ? ' compact' : ''}` }), canvas = opts.canvas || make('canvas', { title: 'Double-click: add a point, or remove the one there. Click: pick a point or stretch. Drag a point to move it, a line to bend it, an LFO up or down, a purple diamond sideways for a fade and up or down for the swing. Right-click a stretch: make it an LFO (or a line again). Wheel: zoom (with Ctrl: up and down). Middle button: pan. Drag past the top or bottom to go further.' });
+    const shownView = () => (opts.view ? opts.view() : CurveView.of(view, whole()));
     const wrap = () => (opts.wrap ? opts.end() : 0);
     const ending = () => (opts.end ? opts.end() : length ? length() || undefined : undefined); // ms, or open
     const longest = () => (opts.end ? opts.end() * (opts.wrap ? 0.9999 : 1) : opts.longest || 8000);
@@ -64,14 +68,14 @@ const PitchUI = (() => {
     const range = () => (single ? [least, most] : [-reach(), reach()]);
     const pointed = () => (single ? [least, most] : [-(held?.reach || reach()), held?.reach || reach()]);
     const size = () => ({ w: canvas.clientWidth, h: canvas.clientHeight });
-    const X = (ms) => { const v = CurveView.of(view, whole()); return 8 + ((ms - v.from) / v.span) * (size().w - 16); };
-    const Y = (v) => { const [lo, hi] = range(); return size().h - 14 - ((v - lo) / (hi - lo)) * (size().h - 28); };
+    const X = (ms) => { const v = shownView(); return px + ((ms - v.from) / v.span) * (size().w - 2 * px); };
+    const Y = (v) => { const [lo, hi] = range(); return size().h - py - ((v - lo) / (hi - lo)) * (size().h - 2 * py); };
     const at = (e) => {
       // (The panel may be drawn scaled, as patch mode is when zoomed: everything is in the canvas's own pixels.)
-      const b = canvas.getBoundingClientRect(), v = CurveView.of(view, whole()), w = size().w || b.width, h = size().h || b.height;
+      const b = canvas.getBoundingClientRect(), v = shownView(), w = size().w || b.width, h = size().h || b.height;
       const x = ((e.clientX - b.left) * w) / (b.width || 1), y = ((e.clientY - b.top) * h) / (b.height || 1), [lo, hi] = pointed();
       if (held && (y < 0 || y > h)) held.past = true;
-      return { x, y, ms: Math.max(0, v.from + ((x - 8) / (w - 16)) * v.span), st: clamp(lo + ((h - 14 - y) / (h - 28)) * (hi - lo), least, most) };
+      return { x, y, ms: Math.max(0, v.from + ((x - px) / (w - 2 * px)) * v.span), st: clamp(lo + ((h - py - y) / (h - 2 * py)) * (hi - lo), least, most) };
     };
     // The curve as it will be heard, at `ms`.
     const heard = (points, ms) => {
@@ -89,15 +93,15 @@ const PitchUI = (() => {
 
     const paint = () => {
       if (!canvas.clientWidth) return;
-      const ratio = window.devicePixelRatio || 1, { w, h } = size(), g = canvas.getContext('2d'), points = get(), v = CurveView.of(view, whole());
-      if (canvas.width !== Math.round(w * ratio)) { canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio); }
+      const ratio = window.devicePixelRatio || 1, { w, h } = size(), g = canvas.getContext('2d'), points = get(), v = shownView();
+      if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) { canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio); }
       g.setTransform(ratio, 0, 0, ratio, 0, 0);
-      g.fillStyle = '#12151b';
-      g.fillRect(0, 0, w, h);
+      if (opts.bare) g.clearRect(0, 0, w, h);
+      else { g.fillStyle = '#12151b'; g.fillRect(0, 0, w, h); }
       opts.underlay?.(g, w, h, v); // (what the curve is drawn over, e.g. the recording)
       g.font = '10px system-ui';
       const { step, text } = CurveView.ticks(v.span);
-      for (let ms = Math.ceil(v.from / step) * step; ms < v.from + v.span; ms += step) {
+      for (let ms = Math.ceil(v.from / step) * step; !opts.bare && ms < v.from + v.span; ms += step) {
         g.fillStyle = '#2a303a';
         g.fillRect(Math.round(X(ms)), 0, 1, h);
         g.fillStyle = '#98a0ab';
@@ -108,21 +112,30 @@ const PitchUI = (() => {
       let gap = single ? (hi - lo) / 4 : target.reach / 2;
       while (!single && (hi - lo) / gap > 10) gap *= 2;
       while (!single && (hi - lo) / gap < 3) gap /= 2;
-      for (let st = single ? lo : Math.ceil(lo / gap) * gap; st <= hi + gap / 1000; st += gap) {
+      for (let st = single ? lo : Math.ceil(lo / gap) * gap; !opts.bare && st <= hi + gap / 1000; st += gap) {
         g.fillStyle = !single && Math.abs(st) < gap / 2 ? '#46505f' : '#232932';
         g.fillRect(0, Math.round(Y(st)), w, 1);
         g.fillStyle = '#98a0ab';
         g.fillText(value(st), 2, Y(st) - 2);
       }
       // The pitch as it will be heard, looked at often enough in each pixel for a fast LFO to show.
-      g.strokeStyle = '#ffb454';
-      g.lineWidth = 1.4;
+      const ink = opts.color?.() || { line: '#ffb454' };
+      g.strokeStyle = ink.line;
+      g.lineWidth = opts.bare ? 2 : 1.4;
       g.beginPath();
-      for (let x = 8; x <= w - 8; x += 0.2) {
-        const y = Y(shown(points, v.from + ((x - 8) / (w - 16)) * v.span));
-        if (x === 8) g.moveTo(x, y); else g.lineTo(x, y);
+      for (let x = px; x <= w - px; x += 0.2) {
+        const y = Y(shown(points, v.from + ((x - px) / (w - 2 * px)) * v.span));
+        if (x === px) g.moveTo(x, y); else g.lineTo(x, y);
       }
       g.stroke();
+      if (ink.fill) {
+        g.lineTo(w - px, h);
+        g.lineTo(px, h);
+        g.fillStyle = ink.fill;
+        g.fill();
+      }
+      const chosenSpan = opts.selection?.get();
+      if (chosenSpan) { g.fillStyle = 'rgba(111, 211, 193, .22)'; g.fillRect(X(chosenSpan[0]), 0, Math.max(1, X(chosenSpan[1]) - X(chosenSpan[0])), h); }
       // The line each LFO swings about.
       g.strokeStyle = '#6fd3c1';
       g.setLineDash([4, 3]);
@@ -216,11 +229,11 @@ const PitchUI = (() => {
       settled();
     };
     // (The first and last points stay; a cycle needs only two of any.)
-    const stays = (i) => (opts.wrap ? get().length <= 2 : i === 0 || i >= get().length - 1);
+    const stays = (i) => (opts.free ? false : opts.wrap ? get().length <= 2 : i === 0 || i >= get().length - 1);
     const remove = (i) => {
       if (stays(i)) return;
       set(get().filter((_, n) => n !== i));
-      state_.chosen = Math.min(state_.chosen, get().length - 1);
+      state_.chosen = Math.max(0, Math.min(state_.chosen, get().length - 1));
       settled();
     };
     // Follows the pointer until it is let go.
@@ -236,12 +249,21 @@ const PitchUI = (() => {
       down.preventDefault();
       // The middle button pans, with any tool, and touches nothing (no autoscroll: see preventDefault).
       if (down.button === 1) {
+        if (opts.view) return; // (the arrangement pans itself)
         let from = down.clientX;
         drag((e) => {
           CurveView.pan(view, whole(), ((from - e.clientX) / Math.max(1, canvas.clientWidth)) * CurveView.of(view, whole()).span);
           from = e.clientX;
           paint();
         }, () => {});
+        return;
+      }
+      // Shift and drag picks a stretch of time, for the owner to work on.
+      if (opts.selection && down.shiftKey && !down.button) {
+        const from = snapped(at(down).ms, down);
+        drag((e) => { const to = snapped(at(e).ms, e); opts.selection.set(to === from ? null : [Math.min(from, to), Math.max(from, to)]); paint(); }, () => {});
+        opts.selection.set(null);
+        paint();
         return;
       }
       const draw = state_.tool === 'draw', p = at(down), n = state_.tool === 'curves' ? nearPoint(p) : -1;
@@ -292,7 +314,7 @@ const PitchUI = (() => {
       held = { whole: whole(), reach: reach() };
       if (['erase', 'smooth', 'nudge'].includes(state_.tool)) {
         // One stroke of a brush: its size on the screen, in ms here.
-        const reachMs = () => (state_.size / Math.max(1, canvas.clientWidth - 16)) * CurveView.of(view, whole()).span;
+        const reachMs = () => (state_.size / Math.max(1, canvas.clientWidth - 2 * px)) * shownView().span;
         const before = get().map((q) => q.slice()), r = reachMs();
         const stroke = (q) => {
           if (state_.tool === 'erase') {
@@ -322,7 +344,7 @@ const PitchUI = (() => {
           const drawn = stroke.slice().sort((a, b) => a[0] - b[0]).map(([ms, st]) => [round(clamp(ms, 0, longest())), neat(st), 0]);
           const lo = drawn[0][0], hi = drawn[drawn.length - 1][0];
           const points = [...before.filter((q) => q[0] < lo), ...drawn, ...before.filter((q) => q[0] > hi)];
-          if (points[0][0] > 0 && !opts.wrap) points.unshift([0, points[0][1], 0]);
+          if (points[0][0] > 0 && !opts.wrap && !opts.free) points.unshift([0, points[0][1], 0]);
           if (opts.pin && points[points.length - 1][0] < opts.end()) points.push([opts.end(), points[points.length - 1][1], 0]);
           if (opts.wrap && points.length < 2) points.push([Math.min(longest(), points[0][0] + 1), points[0][1], 0]);
           set(points);
@@ -347,7 +369,7 @@ const PitchUI = (() => {
         if (n >= 0) {
           const low = n ? points[n - 1][0] : 0, high = points[n + 1] ? points[n + 1][0] : longest();
           const last = n === points.length - 1;
-          const ms = !n && !opts.wrap ? 0 : opts.pin && last ? points[n][0] : round(clamp(snapped(q.ms, e), low, high));
+          const ms = !n && !opts.wrap && !opts.free ? 0 : opts.pin && last ? points[n][0] : round(clamp(snapped(q.ms, e), low, high));
           change(n, (was) => [ms, neat(q.st), was[2], ...(was[3] ? [was[3]] : [])]);
         } else if (i >= 0 && (from[3] || !next)) {
           // An LFO's line (or the level the curve ends on) is moved up and down: its pitch.
@@ -375,7 +397,7 @@ const PitchUI = (() => {
       state_.reach = clamp(reach() * (e.deltaY > 0 ? 1.25 : 0.8), target.reach / 16, most);
       paint();
     }, { passive: false, capture: true });
-    CurveView.wheel(canvas, view, whole, (e) => at(e).ms, paint);
+    if (!opts.view) CurveView.wheel(canvas, view, whole, (e) => at(e).ms, paint);
 
     // The chosen stretch's settings.
     const row = make('div', { className: 'bar' });
@@ -417,7 +439,7 @@ const PitchUI = (() => {
           make('div', { className: 'seg' }, ...B.LFO_SHAPES.map((name, n) => make('button', { textContent: name, className: n === lfo.shape ? 'on' : '', onclick: () => { lfoSet({ shape: n }); settled(); } }))),
           make('label', {}, 'Rate ', notes),
           ...(lfo.beats ? [] : [slide('Hz', lfo.rate, 0.5, 5000, 0.1, (v) => `${v} Hz`, (v) => lfoSet({ rate: v }), true)]),
-          single ? slide('Swing', lfo.depth, 0, widest, fine, (v) => `±${target.show ? target.show(v) : v + unit}`, (v) => lfoSet({ depth: v })) : number('Swing ±', lfo.depth, 0, Math.max(target.swing || 0, reach()), (v) => lfoSet({ depth: v })),
+          single ? slide('Swing', lfo.depth, 0, widest, fine, (v) => `±${target.swingShow ? target.swingShow(v) : target.show ? target.show(v) : v + unit}`, (v) => lfoSet({ depth: v })) : number('Swing ±', lfo.depth, 0, Math.max(target.swing || 0, reach()), (v) => lfoSet({ depth: v })),
           fade('Fade in', 'fadeIn'), ...(open ? [] : [fade('Fade out', 'fadeOut')]),
           make('button', { textContent: lfo.fadeBeats ? 'Fades in beats' : 'Fades in ms', title: 'Time the fades in milliseconds or in beats at the song’s BPM', onclick: () => { lfoAll({ fadeBeats: lfo.fadeBeats ? 0 : 1, fadeIn: 0, fadeOut: 0 }); settled(); } }),
         ] : []),
@@ -443,9 +465,9 @@ const PitchUI = (() => {
     };
     modes();
     el.append(
-      make('div', { className: 'bar' }, make('strong', { textContent: opts.title ?? `${target.name.toUpperCase()} ENVELOPE` }), mode, extras, zoomButtons(),
-        make('button', { textContent: 'Reset', title: reset ? 'Take the drawn curve away' : 'A plain falling pitch', onclick: () => { if (reset) reset(); else set(BeatSynth.startEnv({})); state_.chosen = 0; settled(); } }), ...(opts.extra || [])),
-      canvas, row);
+      make('div', { className: 'bar' }, make('strong', { textContent: opts.title ?? `${target.name.toUpperCase()} ENVELOPE` }), mode, extras, ...(opts.view ? [] : [zoomButtons()]),
+        make('button', { textContent: 'Reset', title: opts.resetTitle ? opts.resetTitle : reset ? 'Take the drawn curve away' : 'A plain falling pitch', onclick: () => { if (reset) reset(); else set(BeatSynth.startEnv({})); state_.chosen = 0; settled(); } }), ...(opts.extra || [])),
+      ...(opts.canvas ? [] : [canvas]), row);
     fill();
     new ResizeObserver(paint).observe(canvas);
     el.repaint = paint;

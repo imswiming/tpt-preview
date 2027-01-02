@@ -33,6 +33,89 @@ const normal = (entry, value) => {
 const autoCanvases = new Map(); // canvas -> what it draws
 const PAD = 6;
 
+// Curves with bends or LFOs count time in ms, and LFOs may keep to the tempo: kept with each curve.
+function stampCurves() {
+  for (const track of [...state.tracks, state.masterTrack]) {
+    for (const entry of [...track.fx.flatMap((f) => f.auto || []), ...(track.instAuto || [])]) {
+      if (entry.points.some((p) => p.length > 2)) Object.assign(entry, { per: 1000 / state.sr, bpm: Number($('bpm').value) || 120 });
+    }
+  }
+}
+// The setting at `u` of the curve's height, and the height a value is at.
+const spanOfCurve = (entry) => [entry.lo ?? 0, entry.hi ?? 1];
+const settingAt = (entry, u) => {
+  const [lo, hi] = spanOfCurve(entry), t = lo + u * (hi - lo);
+  let v = entry.log && entry.min > 0 ? entry.min * (entry.max / entry.min) ** t : entry.min + t * (entry.max - entry.min);
+  if (entry.step) v = Math.round(v / entry.step) * entry.step;
+  return Math.min(entry.max, Math.max(entry.min, v));
+};
+const curveHeight = (entry, value) => {
+  const [lo, hi] = spanOfCurve(entry);
+  return hi === lo ? 0 : Math.min(1, Math.max(0, (normal(entry, value) - lo) / (hi - lo)));
+};
+const settingText = (entry, v) => `${Number(Number(v).toFixed(2))}${entry.unit || ''}`;
+
+// Muted: the curve stays, greyed, and does nothing; the control is free.
+function muteButton(what, toggle) {
+  return make('button', { textContent: 'M', className: what.muted ? 'on' : '', title: what.muted ? 'Muted: click to have the automation act again' : 'Mute this automation (the curve stays)', onclick: toggle });
+}
+function muteCurve(track, fx, entry) {
+  if (entry.muted) delete entry.off;
+  else entry.off = true;
+  entry.muted = !entry.muted;
+  if (!entry.muted) delete entry.muted;
+  lanes();
+  audioChanged();
+  if (!fx) Instruments.moved(track);
+  draw();
+}
+function muteOnOff(it) {
+  const a = it.get();
+  if (a.muted) { delete a.muted; OnOff.enable(it); return; }
+  a.off = a.muted = true;
+  lanes();
+  audioChanged();
+  draw();
+}
+
+// The part of the setting's range the curve moves over: two dots on a line.
+function rangeDots(entry) {
+  const line = make('span', { className: 'autoRange', title: 'The part of the setting the curve moves over: drag the dots. Double-click: all of it.' });
+  const between = make('i'), low = make('b'), high = make('b'), from = make('output'), to = make('output');
+  line.append(between, low, high);
+  const show = () => {
+    const [lo, hi] = spanOfCurve(entry);
+    low.style.left = `${lo * 100}%`;
+    high.style.left = `${hi * 100}%`;
+    between.style.left = `${Math.min(lo, hi) * 100}%`;
+    between.style.width = `${Math.abs(hi - lo) * 100}%`;
+    from.textContent = settingText(entry, settingAt({ ...entry, lo: 0, hi: 1 }, lo));
+    to.textContent = settingText(entry, settingAt({ ...entry, lo: 0, hi: 1 }, hi));
+  };
+  const set = (key, u) => {
+    if (u === (key === 'lo' ? 0 : 1)) delete entry[key];
+    else entry[key] = u;
+    show();
+    audioChanged();
+    draw();
+  };
+  line.onpointerdown = (down) => {
+    if (down.button !== 0) return;
+    down.preventDefault();
+    down.stopPropagation();
+    const at = (e) => { const box = line.getBoundingClientRect(); return Math.round(Math.min(1, Math.max(0, (e.clientX - box.left) / box.width)) * 1000) / 1000; };
+    const [lo, hi] = spanOfCurve(entry), u = at(down);
+    const key = down.target === low ? 'lo' : down.target === high ? 'hi' : Math.abs(u - lo) <= Math.abs(u - hi) ? 'lo' : 'hi';
+    line.setPointerCapture(down.pointerId);
+    if (down.target !== low && down.target !== high) set(key, u);
+    line.onpointermove = (e) => set(key, at(e));
+    line.onpointerup = line.onpointercancel = () => { line.onpointermove = line.onpointerup = line.onpointercancel = null; };
+  };
+  line.ondblclick = () => { delete entry.lo; delete entry.hi; show(); audioChanged(); draw(); };
+  show();
+  return make('span', { className: 'autoRangeBox' }, from, line, to);
+}
+
 // The curve for one setting of an effect (or, with no effect, of the track's instrument), made when
 // there is none yet. `spec` is the name of one of the effect's controls, or { key, label, min, max,
 // step, unit, log } for any other setting.
@@ -84,7 +167,8 @@ document.addEventListener('contextmenu', (event) => {
       Object.assign(menu.style, { left: `${Math.min(clientX, innerWidth - 220)}px`, top: `${Math.min(clientY, innerHeight - 60)}px` });
     }
     const entry = entryOf(row);
-    if (entry && entry.off) menu.prepend(make('button', { textContent: 'Re-enable automation', onclick: () => { closeModMenu(); menu.remove(); followAgain(fx, track, entry); } }));
+    if (entry && drawnAuto(entry)) menu.prepend(make('button', { textContent: entry.muted ? 'Unmute automation' : 'Mute automation', onclick: () => { closeModMenu(); menu.remove(); muteCurve(track, fx, entry); } }));
+    if (entry && entry.off && !entry.muted) menu.prepend(make('button', { textContent: 'Re-enable automation', onclick: () => { closeModMenu(); menu.remove(); followAgain(fx, track, entry); } }));
     menu.prepend(make('button', { textContent: 'Create automation', onclick: () => { menu.remove(); createAutomation(track, fx, spec); } }));
   }, 0);
 }, true);
@@ -131,7 +215,7 @@ function layerClip(track) {
 // The button in a track's header that turns automation editing on and off.
 function autoToggle(track) {
   const open = !!track.autoOpen, count = curvesOf(track).length + OnOff.count(track);
-  const how = 'Automation is drawn over the track: click to add a point, drag to move, double-click to remove; drag clips by their title bars. Right-click any knob or switch to automate it.';
+  const how = 'Automation is drawn over the track: double-click to add or remove a point, drag points and lines, right-click a line for an LFO; drag clips by their title bars. Right-click any knob or switch to automate it.';
   const fold = make('button', { className: `autoToggle${open ? ' on' : ''}`, textContent: `Auto${count ? ` (${count})` : ''}`, title: open ? 'Hide automation and edit clips again' : how });
   fold.onclick = () => {
     track.autoOpen = !track.autoOpen;
@@ -173,11 +257,13 @@ function autoToggle(track) {
     if (c) {
       const readout = make('span', { className: 'readout' });
       tools.append(laneKnob(track, c.fx, c.entry, c.now), readout);
-      if (c.entry.off) tools.append(make('button', { className: 'reenable', textContent: '↺', title: 'Re-enable: follow the curve again', onclick: () => followAgain(c.fx, track, c.entry) }));
+      tools.append(muteButton(c.entry, () => muteCurve(track, c.fx, c.entry)));
+      if (c.entry.off && !c.entry.muted) tools.append(make('button', { className: 'reenable', textContent: '↺', title: 'Re-enable: follow the curve again', onclick: () => followAgain(c.fx, track, c.entry) }));
     } else {
       const a = it.get();
       tools.append(make('button', { textContent: it.words[a.val ? 0 : 1], title: `What the switch is inside the blocks. Click to turn that round.`, onclick: () => OnOff.flip(it) }));
-      if (a.off) tools.append(make('button', { className: 'reenable', textContent: '↺', title: 'Re-enable: follow the blocks again', onclick: () => OnOff.enable(it) }));
+      tools.append(muteButton(a, () => muteOnOff(it)));
+      if (a.off && !a.muted) tools.append(make('button', { className: 'reenable', textContent: '↺', title: 'Re-enable: follow the blocks again', onclick: () => OnOff.enable(it) }));
     }
     tools.append(make('button', { textContent: '⧉', className: inLane(track, chosen.key) ? 'on' : '', title: 'Also show it in a lane of its own under the track', onclick: () => {
       track.autoLanes = inLane(track, chosen.key) ? track.autoLanes.filter((k) => k !== chosen.key) : [...(track.autoLanes || []), chosen.key];
@@ -211,11 +297,16 @@ function autoOverlay(track, lane, base) {
   lane.append(wrap);
   const others = () => all.filter((a) => a !== chosen);
   if (chosen.curve) {
-    const { entry, now } = chosen.curve;
-    canvas.title = `${chosen.label}: click to add a point, drag to move, double-click to remove`;
+    const { fx, entry, now } = chosen.curve;
     const head = lane.querySelector('.autoHead');
-    autoCanvases.set(canvas, { track, entry, now, others, over: true, readout: head?.querySelector('.readout'), knob: head?.querySelector('input') });
-    editCurve(canvas, entry);
+    const drawn = { track, entry, now, others, over: true, readout: head?.querySelector('.readout'), knob: head?.querySelector('input') };
+    autoCanvases.set(canvas, drawn);
+    drawn.editor = editCurve(canvas, drawn);
+    // The tools go under the lane, so that none of the curve is hidden.
+    const bar = drawn.editor.querySelector('.bar');
+    bar.prepend(make('b', { textContent: chosen.label }), rangeDots(entry));
+    drawn.editor.classList.add('autoBar');
+    lane.append(drawn.editor);
   } else OnOff.attach(canvas, track, chosen.onoff, others);
 }
 
@@ -250,19 +341,20 @@ function autoPanel(track) {
     const close = make('button', { textContent: '⧉', className: 'on', title: 'Close this lane (the automation stays)', onclick: () => { track.autoLanes = track.autoLanes.filter((k) => k !== key); lanes(); } });
     if (onoff) {
       const row = OnOff.row(track, onoff);
-      row.querySelector('.what').append(close);
+      row.querySelector('.what').append(muteButton(onoff.get() || {}, () => muteOnOff(onoff)), close);
       laneHeight(row, row.querySelector('canvas'), onoff.get());
       panel.append(row);
       continue;
     }
     const { fx, entry, name, now } = curve;
     const readout = make('span', { className: 'readout' });
-    const again = entry.off ? make('button', { className: 'reenable', textContent: 'Re-enable', title: 'It was set by hand: follow the curve again', onclick: () => followAgain(fx, track, entry) }) : '';
-    const what = make('div', { className: 'what' }, make('b', {}, `${name} · ${entry.label}`), laneKnob(track, fx, entry, now), readout, again, close);
+    const again = entry.off && !entry.muted ? make('button', { className: 'reenable', textContent: 'Re-enable', title: 'It was set by hand: follow the curve again', onclick: () => followAgain(fx, track, entry) }) : '';
+    const what = make('div', { className: 'what' }, make('b', {}, `${name} · ${entry.label}`), laneKnob(track, fx, entry, now), readout, again, muteButton(entry, () => muteCurve(track, fx, entry)), close, rangeDots(entry));
     const canvas = make('canvas', { title: 'Time runs along the same scale as the track above' });
     canvas.dataset.auto = '1';
-    autoCanvases.set(canvas, { track, entry, readout, now, knob: what.querySelector('input') });
-    editCurve(canvas, entry);
+    const drawn = { track, entry, readout, now, knob: what.querySelector('input') };
+    autoCanvases.set(canvas, drawn);
+    drawn.editor = editCurve(canvas, drawn);
     const row = make('div', { className: 'autoRow' }, what, canvas);
     laneHeight(row, canvas, entry);
     panel.append(row);
@@ -277,7 +369,17 @@ document.head.append(Object.assign(document.createElement('style'), { textConten
   .autoOverWrap { grid-area: 1 / 2; position: relative; min-width: 0; pointer-events: none; z-index: 2; }
   .autoOverWrap > canvas.autoOver { position: absolute; left: 0; width: 100%; pointer-events: auto; cursor: crosshair; touch-action: none; }
   .autoOver:focus { outline: none; }
-  .lane.automating > .autoPanel { grid-row: 2; }
+  .lane.automating > .autoBar { grid-row: 2; grid-column: 2; min-width: 0; margin: 0; padding: 2px 4px; font-size: 11px; }
+  .lane.automating > .autoPanel { grid-row: 3; }
+  .autoBar > .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin: 0; }
+  .autoBar button, .autoBar select { font-size: 11px; padding: 0 5px; }
+  .autoBar label { display: inline-flex; align-items: center; gap: 3px; }
+  .autoBar input[type=range] { width: 70px; }
+  .autoRangeBox { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-variant-numeric: tabular-nums; }
+  .autoRange { position: relative; width: 100px; height: 14px; cursor: ew-resize; touch-action: none; }
+  .autoRange::before, .autoRange > i { content: ''; position: absolute; left: 0; right: 0; top: 6px; height: 2px; background: #39414d; }
+  .autoRange > i { right: auto; background: #ff9d2e; }
+  .autoRange > b { position: absolute; top: 2px; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: #ffd08a; }
   .lane.automating > .head > small { display: none; }
   .lane.automating > .head > .name { flex: none; }
   .autoRow:not(.onoffRow) .what > button { align-self: flex-start; }
@@ -294,120 +396,130 @@ document.head.append(Object.assign(document.createElement('style'), { textConten
   .autoRow button.reenable, .autoTools button.reenable { color: #ff9d2e; }
 ` }));
 
-function editCurve(canvas, entry) {
-  const place = (event) => {
-    const box = canvas.getBoundingClientRect();
-    return { box, at: Math.max(0, Math.min(length(), snapAt(canvas, event))), v: Math.min(1, Math.max(0, 1 - (event.clientY - box.top - PAD) / (box.height - 2 * PAD))) };
+// The drawn curve's editor (see pitchui.js), over the song's own view: points are [sample, 0..1] with,
+// where there are any, a bend and an LFO.
+const picked = new WeakMap(); // curve -> the stretch picked with shift, ms
+let copied = null; // points, from the start of what they were copied from
+function editCurve(canvas, drawn) {
+  const { entry, now } = drawn, C = DSP.curves;
+  const per = () => 1000 / state.sr, view = () => ({ from: state.view.start * per(), span: state.view.length * per() });
+  const read = () => (entry.points.length ? entry.points.map(([at, v, bend, lfo]) => [at * per(), v, bend || 0, ...(lfo ? [lfo] : [])]) : [[0, curveHeight(entry, now()), 0]]);
+  let asked = false;
+  const heard = () => { // (once a frame, however fast the pointer goes)
+    if (asked) return;
+    asked = true;
+    requestAnimationFrame(() => { asked = false; audioChanged(); draw(); });
   };
-  const hitAt = (event) => {
-    const { box } = place(event);
-    let best = null, near = 10;
-    for (const p of entry.points) {
-      const x = ((p[0] - state.view.start) / state.view.length) * box.width, y = box.height - PAD - p[1] * (box.height - 2 * PAD);
-      const d = Math.hypot(x - (event.clientX - box.left), y - (event.clientY - box.top));
-      if (d < near) { near = d; best = p; }
+  const write = (points) => {
+    entry.points = points.map(([ms, v, bend, lfo]) => {
+      const at = Math.max(0, Math.round(ms / per()));
+      return lfo ? [at, v, bend || 0, lfo] : bend ? [at, v, bend] : [at, v];
+    }).sort((a, b) => a[0] - b[0]);
+    stampCurves();
+    heard();
+  };
+  const selection = { get: () => picked.get(entry), set: (span) => (span ? picked.set(entry, span) : picked.delete(entry)) };
+  // What the buttons work on: the stretch picked, else all that is on screen.
+  const span = () => selection.get() || [view().from, view().from + view().span];
+  const lineAt = (points, ms) => (ms < points[0][0] ? points[0][1] : C.line(points, C.stretch(points, ms), ms));
+  // `inner` in place of [a, b], the curve to either side left as it was.
+  const replace = (a, b, inner) => {
+    const points = read();
+    write([...points.filter((p) => p[0] < a - 1), ...(a > 1 ? [[a - 0.5, lineAt(points, a), 0]] : []), ...inner,
+      [b + 0.5, lineAt(points, b), 0], ...points.filter((p) => p[0] > b + 1)]);
+    el.refresh();
+  };
+  const within = (a, b) => {
+    const points = read();
+    return [[a, lineAt(points, a), 0], ...points.filter((p) => p[0] > a && p[0] < b), [b, lineAt(points, b), 0]];
+  };
+  const SHAPES = {
+    'Ramp up': [[0, 0], [1, 1]], 'Ramp down': [[0, 1], [1, 0]], 'Flat, full': [[0, 1], [1, 1]], 'Flat, middle': [[0, 0.5], [1, 0.5]],
+    Triangle: [[0, 0], [0.5, 1], [1, 0]], Square: [[0, 1], [0.4999, 1], [0.5, 0], [1, 0]],
+  };
+  const shapes = make('select', { title: 'Put a shape on the picked stretch (Shift and drag picks one; else what is on screen)' }, new Option('Shape…', ''), ...Object.keys(SHAPES).map((k) => new Option(k, k)));
+  shapes.onchange = () => {
+    const [a, b] = span(), shape = SHAPES[shapes.value];
+    shapes.value = '';
+    if (shape) replace(a, b, shape.map(([t, v]) => [a + t * (b - a), v, 0]));
+  };
+  const button = (textContent, title, onclick) => make('button', { textContent, title, onclick });
+  const extra = [shapes,
+    button('LFO', 'Make the picked stretch an LFO', () => {
+      const [a, b] = span(), lfo = { depth: 0.25, shape: 0, rate: 4, beats: 1 };
+      replace(a, b, within(a, b).map((p, i, all) => (i < all.length - 1 ? [p[0], p[1], p[2], i ? { ...lfo, cont: 1 } : { ...lfo }] : p)));
+    }),
+    button('Copy', 'Copy the picked stretch (Shift and drag to pick one)', () => { const [a, b] = span(); copied = within(a, b).map((p) => [p[0] - a, ...p.slice(1)]); status('Curve copied.'); }),
+    button('Paste', 'Paste at the picked stretch, or at the playback bar', () => {
+      if (!copied) return;
+      const a = selection.get()?.[0] ?? (source ? position() : state.cursor) * per();
+      replace(a, a + copied[copied.length - 1][0], copied.map((p) => [p[0] + a, ...p.slice(1)]));
+    }),
+    button('Delete', 'Delete the points in the picked stretch', () => {
+      const [a, b] = span();
+      write(read().filter((p) => p[0] < a || p[0] > b));
+      selection.set(null);
+      el.refresh();
+    })];
+  const target = { name: entry.label, unit: '', min: 0, most: 1, reach: 1, depth: 0.25, swing: 1, step: 0.001,
+    show: (u) => settingText(entry, settingAt(entry, u)), swingShow: (d) => `${Math.round(d * 100)}%` };
+  const el = PitchUI.editor({
+    key: 'automation', get: read, set: write, target, canvas, view, bare: true, free: true, selection, title: '', compact: true, extra,
+    done: () => { audioChanged(); draw(); },
+    bpm: () => Number($('bpm').value) || 120,
+    longest: Math.max(1, length() * per()),
+    snap: (ms, e) => snapAt(canvas, e) * per(),
+    reset: () => { entry.points = []; },
+    resetTitle: 'Take the curve away',
+    color: () => (entry.off ? { line: '#6b7380', fill: drawn.over ? 'rgba(107, 115, 128, .25)' : null } : { line: '#ff9d2e', fill: drawn.over ? 'rgba(255, 157, 46, .25)' : null }),
+    underlay: (g, w, h) => underCurve(g, w, h, drawn),
+    mark: () => (source ? position() : state.cursor) * per(),
+  });
+  canvas.title = `${entry.label}: double-click adds or removes a point; drag points and lines; right-click a line for an LFO; Shift and drag picks a stretch`;
+  return el;
+}
+
+// What is behind a curve: the clips dimmed and the other curves faintly, or a lane's guides.
+function underCurve(g, w, h, { entry, now, others, over }) {
+  const yOf = (v) => h - PAD - v * (h - 2 * PAD), xs = (at) => xOf(at, w);
+  const line = (points) => {
+    g.beginPath();
+    for (let x = 0; x <= w; x += 2) {
+      const v = DSP.curveAt(points, state.view.start + (x / w) * state.view.length, 1000 / state.sr, Number($('bpm').value) || 120);
+      g[x ? 'lineTo' : 'moveTo'](x, yOf(v));
     }
-    return best;
+    g.stroke();
   };
-  canvas.onpointerdown = (event) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    let point = hitAt(event);
-    if (!point) {
-      const { at, v } = place(event);
-      point = [at, v];
-      entry.points.push(point);
-      entry.points.sort((a, b) => a[0] - b[0]);
+  if (over) {
+    g.fillStyle = 'rgba(10, 12, 16, .35)';
+    g.fillRect(0, 0, w, h);
+    g.globalAlpha = 0.25;
+    g.lineWidth = 1;
+    for (const other of others()) {
+      if (other.curve) { g.strokeStyle = '#ffd08a'; if (other.curve.entry.points.length) line(other.curve.entry.points); }
+      else { g.fillStyle = '#ff9d2e'; for (const [from, to] of other.onoff.get()?.blocks || []) g.fillRect(xs(from), h - 5, Math.max(1, xs(to) - xs(from)), 5); }
     }
-    canvas.setPointerCapture(event.pointerId);
-    const move = (e) => {
-      const { at, v } = place(e);
-      point[0] = at;
-      point[1] = v;
-      entry.points.sort((a, b) => a[0] - b[0]);
-      audioChanged();
-      draw();
-    };
-    canvas.onpointermove = move;
-    canvas.onpointerup = () => { canvas.onpointermove = canvas.onpointerup = null; audioChanged(); draw(); };
-    audioChanged();
-    draw();
-  };
-  canvas.ondblclick = (event) => {
-    const point = hitAt(event);
-    if (!point) return;
-    entry.points.splice(entry.points.indexOf(point), 1);
-    audioChanged();
-    draw();
-  };
-  canvas.oncontextmenu = (event) => { event.preventDefault(); canvas.ondblclick(event); };
+    g.globalAlpha = 1;
+  } else {
+    g.fillStyle = '#262b33';
+    for (const v of [0, 0.5, 1]) g.fillRect(0, yOf(v), w, 1);
+  }
+  if (!entry.points.length) {
+    g.fillStyle = over ? '#ffd08a' : '#6b7380';
+    g.font = '11px system-ui';
+    g.fillText(`Double-click to add a point${over ? `: ${entry.label}` : ''}`, 8, 14);
+  }
 }
 
 function drawAuto() {
   OnOff.draw();
   follow();
-  for (const [canvas, { entry, readout, now, knob, over, others }] of autoCanvases) {
+  for (const [canvas, { entry, readout, now, knob, editor }] of autoCanvases) {
     if (!canvas.isConnected) { autoCanvases.delete(canvas); continue; }
-    const { g, w, h, ratio } = fit(canvas), pad = PAD * ratio;
-    const yOf = (v) => h - pad - v * (h - 2 * pad), xs = (at) => xOf(at, w);
-    const line = (points, flat) => {
-      g.beginPath();
-      if (!points.length) { g.moveTo(0, yOf(flat)); g.lineTo(w, yOf(flat)); return; }
-      g.moveTo(0, yOf(points[0][1]));
-      for (const [at, v] of points) g.lineTo(xs(at), yOf(v));
-      g.lineTo(w, yOf(points[points.length - 1][1]));
-    };
-    if (over) {
-      g.fillStyle = 'rgba(10, 12, 16, .35)'; // the clips under it, dimmed
-      g.fillRect(0, 0, w, h);
-      // The other automated settings, faintly.
-      g.globalAlpha = 0.25;
-      g.lineWidth = ratio;
-      for (const other of others()) {
-        if (other.curve) { g.strokeStyle = '#ffd08a'; line(other.curve.entry.points, normal(other.curve.entry, other.curve.now())); g.stroke(); }
-        else { g.fillStyle = '#ff9d2e'; for (const [from, to] of other.onoff.get()?.blocks || []) g.fillRect(xs(from), h - 5 * ratio, Math.max(1, xs(to) - xs(from)), 5 * ratio); }
-      }
-      g.globalAlpha = 1;
-      if (entry.points.length) {
-        g.fillStyle = entry.off ? 'rgba(107, 115, 128, .25)' : 'rgba(255, 157, 46, .25)';
-        line(entry.points, 0);
-        g.lineTo(w, h);
-        g.lineTo(0, h);
-        g.fill();
-      }
-    } else {
-      g.fillStyle = '#262b33';
-      for (const v of [0, 0.5, 1]) g.fillRect(0, yOf(v), w, 1);
-    }
-    if (!entry.points.length) {
-      // No curve yet: the setting as it stands, until a point is added.
-      g.strokeStyle = over ? '#ff9d2e' : '#6b7380';
-      g.lineWidth = ratio;
-      g.setLineDash([6, 4]);
-      line([], normal(entry, now()));
-      g.stroke();
-      g.setLineDash([]);
-      g.fillStyle = over ? '#ffd08a' : '#6b7380';
-      g.font = `${11 * ratio}px system-ui`;
-      g.fillText(`Click to add a point${over ? `: ${entry.label}` : ''}`, 8 * ratio, 14 * ratio);
-    } else {
-      g.strokeStyle = entry.off ? '#6b7380' : '#ff9d2e';
-      g.lineWidth = 2 * ratio;
-      line(entry.points);
-      g.stroke();
-      g.lineWidth = 1;
-      g.fillStyle = '#ffd08a';
-      for (const [at, v] of entry.points) {
-        g.beginPath();
-        g.arc(xs(at), yOf(v), 4 * ratio, 0, 2 * Math.PI);
-        g.fill();
-      }
-    }
-    g.fillStyle = '#fff';
-    g.fillRect(xs(source ? position() : state.cursor), 0, 1, h);
+    editor.repaint();
     // What the setting is at the playback bar.
     const value = DSP.autoValues([entry], source ? position() : state.cursor)[entry.key];
-    if (readout) readout.textContent = `${Number(Number(value === undefined ? now() : value).toFixed(2))}${entry.unit || ''}`;
+    if (readout) readout.textContent = settingText(entry, value === undefined ? now() : value);
     // The lane's own knob turns with it.
     if (knob && handOn !== knob.parentNode) {
       const to = String(normal(entry, value === undefined ? now() : value));
@@ -467,7 +579,7 @@ function follow() {
     const entry = entryOf(row), on = drawnAuto(entry) && !entry.off;
     if (!on) {
       // (The curve is gone: back to what is set. One taken over by hand already shows it.)
-      if (followed.has(row)) { followed.delete(row); if (!entry || !entry.off) { const v = storedOf(row, entry || { key: row.autoSpec.spec.key || row.autoSpec.spec }); if (v !== undefined) showOn(row, v, entry || { min: 0, max: 1 }); } }
+      if (followed.has(row)) { followed.delete(row); if (!entry || !entry.off || entry.muted) { const v = storedOf(row, entry || { key: row.autoSpec.spec.key || row.autoSpec.spec }); if (v !== undefined) showOn(row, v, entry || { min: 0, max: 1 }); } }
       continue;
     }
     if (!visible(row)) continue;
@@ -505,6 +617,7 @@ function takeOver(entry) {
 }
 function followAgain(fx, track, entry) {
   delete entry.off;
+  delete entry.muted;
   lanes();
   audioChanged();
   if (!fx) Instruments.moved(track);
@@ -594,7 +707,7 @@ function recordAuto(track, fx, key, value) {
   const known = (fx.auto || []).some((a) => a.key === key), entry = curveFor(fx, key), now = Math.round(position());
   // A new stretch starts with a new setting, or when the loop has gone round.
   if (!recording || recording.entry !== entry || now < recording.last - state.sr / 2) recording = { entry, start: now, last: now, v: null, own: [] };
-  const v = normal(entry, value);
+  const v = curveHeight(entry, value);
   if (recording.v === null || now - recording.last > state.sr * 0.02 || Math.abs(v - recording.v) > 0.005) {
     // What was on the curve where this take has passed is replaced; the take's own points stay.
     entry.points = entry.points.filter((p) => p[0] < recording.start || p[0] > now || recording.own.includes(p));

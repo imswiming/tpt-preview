@@ -2717,9 +2717,11 @@
 
   // ------------------------------------------------------------- modulation curves
   // A curve is points [sample, 0..1], in order; it holds its first and last value outside them and
-  // is a straight line between.
-  function curveAt(points, at) {
+  // is a straight line between. A point may also carry a bend and an LFO, as the drawn curves do (see
+  // curves): `per` is then how many ms a sample lasts, and `bpm` the tempo the LFO keeps to.
+  function curveAt(points, at, per = 1000 / 48000, bpm = 120) {
     if (!points.length) return null;
+    if (points.some((p) => p.length > 2)) return Math.max(0, Math.min(1, curves.at(points, at, bpm, undefined, per)));
     if (at <= points[0][0]) return points[0][1];
     for (let i = 1; i < points.length; i++) {
       if (at <= points[i][0]) {
@@ -2760,7 +2762,9 @@
     const out = {};
     for (const a of auto || []) {
       if (a.off || !a.points || !a.points.length) continue;
-      const u = curveAt(a.points, at);
+      let u = curveAt(a.points, at, a.per, a.bpm);
+      // (The curve may be given only a part of the setting's range to move over.)
+      if (a.lo !== undefined || a.hi !== undefined) u = (a.lo ?? 0) + u * ((a.hi ?? 1) - (a.lo ?? 0));
       let x = a.log && a.min > 0 ? a.min * (a.max / a.min) ** u : a.min + u * (a.max - a.min);
       if (a.step) x = Math.round(x / a.step) * a.step;
       out[a.key] = Math.min(a.max, Math.max(a.min, x));
@@ -3260,7 +3264,11 @@
       return link.step ? Math.round(v / link.step) * link.step : v;
     }
     // An automation curve drawn for the setting says where it stands; modulators add to that.
-    if (link.curve) base = back(link, curveAt(link.curve, at));
+    if (link.curve) {
+      let u = curveAt(link.curve, at, link.per, link.bpm);
+      if (link.span) u = link.span[0] + u * (link.span[1] - link.span[0]);
+      base = back(link, u);
+    }
     let add = 0;
     for (const p of link.parts) add += partValue(p, at, sr, voice);
     if (!add) return base;
