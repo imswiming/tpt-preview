@@ -158,6 +158,8 @@ const Playhead = (() => {
         if (!track.midi || track.mute || (solo && !track.solo)) continue;
         for (const n of notesOf(track)) {
           if (n.start > beat || muted(track, n.pitch)) continue;
+          // (The looping grid lights itself, and another snapshot's parts are not these.)
+          if (n.cut || (n.shot !== undefined && track.sample?.shots && n.shot !== track.sample.shot)) continue;
           add(out, track, n.pitch, (n.length * 60) / bpm, ((beat - n.start) * 60) / bpm);
         }
       }

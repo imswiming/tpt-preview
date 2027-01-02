@@ -1457,6 +1457,7 @@ function instrumentMoved(track, taste) {
 
 function notesChanged(track) {
   if (typeof MidiClips !== 'undefined') MidiClips.ensure(track);
+  SamplerXUI.tag(track);
   if (track.instrument === 'Note slices' && track.sample) NoteSlices.dress(track, grid().bpm);
   Instruments.moved(track); // (keys being held take a change of sound too)
   renderMidi(track);
@@ -1527,7 +1528,7 @@ const rollTrack = () => (state.selected && state.selected.midi ? state.selected 
 // Rows with names (drums, slices) rather than keys.
 const named = (track) => track.instrument === 'Drum kit' || track.instrument === 'Eight drum' || (sliced(track) && !BlueNotes.has(track));
 // (The Notes view can fold away the rows with no notes.)
-const rollPitches = (track) => (typeof NotesView === 'undefined' ? allPitches(track) : NotesView.rows(track, allPitches(track)));
+const rollPitches = (track) => { const list = SamplerXUI.rows(track, allPitches(track)); return typeof NotesView === 'undefined' ? list : NotesView.rows(track, list); };
 const editable = (n) => typeof NotesView === 'undefined' || NotesView.inClip(n);
 function allPitches(track) {
   if (track.instrument === 'Note slices') return Array.from({ length: 72 }, (_, i) => 96 - i);
@@ -1545,6 +1546,8 @@ function allPitches(track) {
 }
 const rowHeight = (track) => (track.instrument === 'Drum kit' ? ROW * 2 : named(track) ? ROW * 1.5 : ROW);
 const rowName = (track, p) => {
+  const own = SamplerXUI.name(track, p);
+  if (own) return own;
   if (track.instrument === 'Eight drum') return `${p - BeatSynth.BASE + 1} ${soundOf(track).channels[p - BeatSynth.BASE]?.name || ''}`;
   if (!sliced(track)) return Midi.DRUMS.find((d) => d.pitch === p).name;
   const i = p - Midi.SLICE_BASE;
@@ -1593,6 +1596,7 @@ function showRoll() {
   $('rollTitle').textContent = `${track.name}: ${track.instrument}`;
   $('rollSpectral').hidden = track.instrument !== 'Sampler';
   $('rollPlain').hidden = !BlueNotes.has(track) || track.instrument !== 'Sampler';
+  SamplerXUI.roll(track);
   drawRoll();
 }
 
@@ -1628,10 +1632,11 @@ function drawRoll() {
     const row = pitches.indexOf(note.pitch);
     if (row < 0 || (!editable(note) && !note.rep)) continue;
     const x = rollX(beatsToSample(note.start), w), wide = (note.length * beatSamples() * w) / rollView().length;
-    g.fillStyle = rollPicked.has(note) ? '#ffe0ad' : '#ff9d2e';
-    g.globalAlpha = (0.4 + 0.6 * (note.velocity ?? 1)) * (editable(note) ? 1 : 0.4); // a softer note is fainter, a repeat more so
+    const tint = SamplerXUI.tint(track, note);
+    g.fillStyle = rollPicked.has(note) ? '#ffe0ad' : tint ? tint.colour : '#ff9d2e';
+    g.globalAlpha = (0.4 + 0.6 * (note.velocity ?? 1)) * (editable(note) ? 1 : 0.4) * (tint ? tint.alpha : 1); // a softer note is fainter, a repeat more so
     g.save();
-    if (!rollPicked.has(note) && typeof Theme !== 'undefined' && Theme.name === 'light') {
+    if (!tint && !rollPicked.has(note) && typeof Theme !== 'undefined' && Theme.name === 'light') {
       const shade = g.createLinearGradient(x, 0, x + Math.max(2, wide), 0);
       shade.addColorStop(0, '#ff7a3d');
       shade.addColorStop(1, '#ffb347');
@@ -1722,6 +1727,7 @@ const patOf = (track) => { const pat = typeof BeatUI === 'undefined' ? undefined
 // Plays one note now: in the audio thread if this instrument can be, else worked out here. What is
 // returned lets it go.
 function playNote(track, pitch, held, seconds, holding) {
+  SamplerXUI.heardKey(pitch);
   const times = noteTimes(track, held, seconds);
   // (The limits on length are for a note tried out; a held one gets all of it.)
   if (holding) times.length = Math.max(times.length, Math.round(state.sr * seconds));
@@ -1769,6 +1775,12 @@ function audition(track, pitch, note) {
     if (!note || note.src === undefined) return;
     const bpm = grid().bpm, seconds = Math.min(3, (note.length * 60) / bpm + 0.25);
     tryOut(track, note, Midi.channels([{ ...note, start: 0 }], 'Note edit', state.sr, bpm, 0, Math.round(state.sr * seconds), { ...soundOf(track), keepResidual: false }));
+    return;
+  }
+  // (A step of a sampler's grid is heard as itself, whatever its chance.)
+  if (note && note.cut) {
+    const off = Instruments.press(track, { ...note, start: 0, length: 1.2, cut: { ...note.cut, prob: 1 } }, state.sr * 2);
+    if (off) setTimeout(() => off(0.02), 700);
     return;
   }
   playNote(track, pitch, 0.5, track.instrument === 'Drum sound' ? 3 : 0.6);

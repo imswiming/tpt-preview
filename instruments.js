@@ -75,7 +75,7 @@ const Instruments = (() => {
     const preset = Synth.PRESETS[instrument];
     return { instrument, bpm, preset: preset && { ...preset, audio: undefined } };
   }
-  const notesOf = (track) => MidiTools.played(track).map(({ pitch, start, length, fine, velocity, glide, pat }) => ({ pitch, start, length, fine, velocity, glide, ...(pat === undefined ? {} : { pat }) }));
+  const notesOf = (track) => MidiTools.played(track).map(({ pitch, start, length, fine, velocity, glide, pat, shot, cut }) => ({ pitch, start, length, fine, velocity, glide, ...(pat === undefined ? {} : { pat }), ...(shot === undefined ? {} : { shot }), ...(cut ? { cut } : {}) }));
 
   // What the player needs to play a track: see Midi.player. Its recordings go into `buffers`.
   function spec(track, buffers) {
@@ -133,6 +133,8 @@ const Instruments = (() => {
   // (the caller then works it out itself).
   function press(track, note, length) {
     if (!plays(track)) return null;
+    // (A key played by hand takes the sampler snapshot in use.)
+    if (track.instrument === 'Sampler' && track.sample?.shots && note.shot === undefined) note = { ...note, shot: track.sample.shot };
     const to = keys();
     if (!to) return null;
     const buffers = new Map(), id = ++presses, sr = audioContext.sampleRate;

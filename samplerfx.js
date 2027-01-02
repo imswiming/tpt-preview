@@ -92,6 +92,87 @@
     if (mute) sample.mute = mute; else delete sample.mute;
   }
 
+  // ---------------------------------------------------------------- snapshots
+
+  // A sampler can keep several sets of its settings. The live fields are the one in use (sample.shot);
+  // the others are in sample.shots. A note plays the one it is tagged with, an untagged one the first.
+  const OWN = ['shots', 'shot', 'tempo', 'pieces', 'morph', 'looper'];
+  // Copied all the way down, but for recordings, which are never written over and so are shared.
+  function copy(v) {
+    if (!v || typeof v !== 'object' || ArrayBuffer.isView(v)) return v;
+    if (Array.isArray(v)) return v.map(copy);
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, copy(x)]));
+  }
+  const stateOf = (sample) => Object.fromEntries(Object.entries(sample).filter(([k]) => !OWN.includes(k)).map(([k, v]) => [k, copy(v)]));
+  function addShot(sample) {
+    if (!sample.shots) { sample.shots = [{ id: 1, name: 'Snapshot 1' }]; sample.shot = 1; }
+    const id = 1 + Math.max(...sample.shots.map((s) => s.id));
+    sample.shots.find((s) => s.id === sample.shot).state = stateOf(sample);
+    sample.shots.push({ id, name: `Snapshot ${id}` });
+    sample.shot = id;
+    return id;
+  }
+  function switchShot(sample, id) {
+    const to = (sample.shots || []).find((s) => s.id === id);
+    if (!to || id === sample.shot) return false;
+    sample.shots.find((s) => s.id === sample.shot).state = stateOf(sample);
+    for (const k of Object.keys(sample)) if (!OWN.includes(k)) delete sample[k];
+    Object.assign(sample, to.state);
+    delete to.state;
+    sample.shot = id;
+    return true;
+  }
+  function removeShot(sample, id) {
+    if (!sample.shots || sample.shots.length < 2) return false;
+    if (id === sample.shot) switchShot(sample, sample.shots.find((s) => s.id !== id).id);
+    sample.shots = sample.shots.filter((s) => s.id !== id);
+    return true;
+  }
+  const shotId = (sample, note) => (sample.shots ? note.shot ?? sample.shots[0].id : undefined);
+  // The settings a note is played with.
+  function shotOf(sample, note) {
+    const id = shotId(sample, note);
+    if (id === undefined || id === sample.shot) return sample;
+    const found = sample.shots.find((s) => s.id === id) || sample.shots[0];
+    return found.state ? { ...found.state, tempo: sample.tempo } : sample;
+  }
+  const states = (sample) => [sample, ...(sample.shots || []).map((s) => s.state).filter(Boolean)];
+  const anyLimited = (sample) => !!sample && states(sample).some((s) => s.voices > 0 || s.retrig);
+  const stereo = (sample, notes = []) => states(sample).some((s) => (s.lfo && s.lfo.on && s.lfo.pan) || (s.slices && (s.per || []).some((p) => p && p.pan)))
+    || notes.some((n) => n.cut && n.cut.pan);
+
+  // A number from 0 to 1 that is the same for the same two numbers.
+  const chance = (a, b) => (hash(Math.round(a * 960) ^ Math.imul(b | 0, 2654435761)) + 1) / 2;
+
+  // Partway (t, 0 to 1) from one set of settings to another: numbers slide, anything else changes over
+  // at its own point along the way.
+  function between(a, b, t, path = '') {
+    if (t <= 0) return copy(a);
+    if (t >= 1) return copy(b);
+    if (typeof a === 'number' && typeof b === 'number') return a + (b - a) * t;
+    if (a && b && typeof a === 'object' && typeof b === 'object' && !ArrayBuffer.isView(a)) {
+      const out = Array.isArray(a) ? [] : {};
+      for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) out[k] = between(a[k], b[k], t, `${path}.${k}`);
+      return out;
+    }
+    let h = 0;
+    for (let i = 0; i < path.length; i++) h = Math.imul(h ^ path.charCodeAt(i), 16777619);
+    return copy(t > 0.15 + 0.7 * ((hash(h) + 1) / 2) ? b : a);
+  }
+
+  // The spectrum of one part of a recording, worked out once.
+  const models = new WeakMap();
+  function model(data, sr, a, b) {
+    let kept = models.get(data);
+    if (!kept) models.set(data, (kept = new Map()));
+    const key = `${a}:${b}`;
+    if (!kept.has(key)) {
+      if (kept.size > 70) kept.clear();
+      kept.set(key, (root.Spectral || require('./spectral.js')).analyse(data.slice(a, b), sr));
+    }
+    return kept.get(key);
+  }
+
   // ---------------------------------------------------------------- warp
 
   const warping = (sample) => !!(sample.warp && sample.warp.on);
@@ -271,7 +352,7 @@
     }).filter((v) => v && v.from < v.to);
   }
 
-  const api = { FILTER, LFO, WARP, span, ordered, moveStart, moveEnd, addAt, remove, snapshot, restore, before,
+  const api = { copy, stateOf, addShot, switchShot, removeShot, shotId, shotOf, anyLimited, stereo, chance, between, model, FILTER, LFO, WARP, span, ordered, moveStart, moveEnd, addAt, remove, snapshot, restore, before,
     warping, warpRatio, warped, warpedPart, guessBars, wave, lfoHz, filtering, wobbling, dressed, bend, dress, limited, limit };
   api.source = String(samplerFxModule); // for the audio thread
   if (typeof module !== 'undefined') module.exports = api;

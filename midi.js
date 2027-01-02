@@ -620,9 +620,22 @@
         play: pad.play, mode: own.loop ? 'loop' : sample.mode });
     }
     if (sample.slices) { // each note has its own piece, at its own speed
-      const n = pitch - SLICE_BASE;
+      let n = pitch - SLICE_BASE, shift = 0;
+      if (sample.map) { // notes are given to slices by hand: which one, and how far from its own key
+        const entry = sample.map.find((e) => pitch >= e.low && pitch <= e.high);
+        if (!entry) return null;
+        n = entry.n;
+        shift = pitch - entry.root;
+      }
       const part = Sfx().span(sample, n);
       if (!part) return null;
+      if (sample.spec && sample.spec.on) return spectralSlice(c, at, held, n, sample, shift);
+      if (shift) {
+        const per = (sample.per || []).slice(), key = `shift ${n} ${shift}`;
+        per[n] = { ...per[n], semis: ((per[n] || {}).semis || 0) + shift };
+        if (!c.made.has(key)) c.made.set(key, new Map());
+        return slicedVoice({ ...c, sample: { ...sample, per, pieces: null }, made: c.made.get(key) }, at, held, n, gl && gl.modulated ? gl : null);
+      }
       if ((sample.per || [])[n] || Sfx().warping(sample)) return slicedVoice(c, at, held, n, gl && gl.modulated ? gl : null);
       [start, end] = part;
       root = pitch;
@@ -666,6 +679,48 @@
         done = b;
       },
     };
+  }
+
+  // A step of the looper: a part of the recording of the note's own choosing (n.cut), for as long as
+  // the note lasts. { at, len (0 to 1), loop, dir (1 backwards, 2 there and back), semis, db, pan,
+  // fade (ms), decay (s), prob, seed, rep (times within the note) }
+  function cutVoice(c, at, held, n, sample, gl) {
+    const k = n.cut, Fx = Sfx();
+    if (k.prob !== undefined && k.prob < 1 && Fx.chance(n.start, k.seed || 0) >= k.prob) return null;
+    const from = Math.max(0, Math.min(0.999, k.at || 0)), to = Math.max(from + 16 / Math.max(32, sample.data.length), Math.min(1, from + (k.len || 0.1)));
+    const per = { semis: k.semis || 0, fine: k.fine || 0, reverse: k.dir === 1 ? 1 : 0, pingpong: k.dir === 2 ? 1 : 0, loop: k.loop ? 1 : 0, loopStart: 0, loopEnd: 1,
+      xfadeMs: k.fade ?? 5, volDb: k.db || 0, pan: k.pan || 0, tight: 1, release: 0.01, decay: k.decay || 0, sustain: k.decay ? 0 : 1 };
+    const as = { ...sample, slicing: 'off', slices: [from, to], ends: null, warp: null, map: null, spec: null, pieces: null, play: null, per: [per], mode: 'held' };
+    const key = `cut ${from} ${to} ${k.dir || 0} ${k.loop ? 1 : 0} ${k.semis || 0}`;
+    if (!c.made.has(key)) c.made.set(key, new Map());
+    const own = { ...c, sample: as, made: c.made.get(key) };
+    const one = (start, long) => {
+      const v = slicedVoice(own, start, long, 0, Fx.bend(gl, as, c.sr, c.bpm));
+      return Fx.dressed(as) ? Fx.dress(v, own, as) : v;
+    };
+    const times = Math.max(1, Math.round(k.rep || 1));
+    if (times === 1) return one(at, held);
+    const parts = Array.from({ length: times }, (_, i) => one(at + Math.round((i * held) / times), Math.round(held / times)));
+    return {
+      at, from: at, to: Math.max(...parts.map((p) => p.to)),
+      run(outL, outR, base, a, b) {
+        for (const p of parts) {
+          const off = p.at - at, x = Math.max(a - off, 0), y = Math.min(b - off, p.to - p.at);
+          if (x < y) p.run(outL, outR, base, x, y);
+        }
+      },
+    };
+  }
+
+  // A slice played from its spectrum (see spectral.js): its pitch and how fast it is moved through
+  // are apart from each other.
+  function spectralSlice(c, at, held, n, sample, shift) {
+    const part = Sfx().span(sample, n), set = (sample.spec.per || [])[n] || {};
+    const a = Math.floor(part[0] * sample.data.length), b = Math.max(a + 64, Math.floor(part[1] * sample.data.length));
+    const model = Sfx().model(sample.data, sample.sr, a, b), speed = set.speed ?? 1;
+    const long = sample.mode === 'once' && !set.loop && Math.abs(speed) > 0.05 ? Math.round((((b - a) / sample.sr) / Math.abs(speed)) * c.sr) : held;
+    return spectralVoice(c, at, long, model.root + (set.semis || 0) + shift, { model, position: set.position || 0, speed, blur: set.blur || 0, tilt: set.tilt || 0,
+      loop: !!set.loop, attack: sample.attack ?? 0.002, release: sample.release ?? 0.05, gainDb: (sample.gainDb || 0) + (set.db || 0) });
   }
 
   // A note of a recording broken into notes (see notes.js): played as it was if it has not been touched,
@@ -859,7 +914,7 @@
     };
   }
 
-  const twoSided = (instrument, sample) => instrument === 'Eight drum' || instrument === 'Drum sound' || !!sample && ((instrument === 'Sampler' && hasPan(sample)) || (instrument === 'Patch synth' && Modular().stereo(sample)));
+  const twoSided = (instrument, sample, notes) => instrument === 'Eight drum' || instrument === 'Drum sound' || !!sample && ((instrument === 'Sampler' && (hasPan(sample) || Sfx().stereo(sample, notes))) || (instrument === 'Patch synth' && Modular().stereo(sample)));
 
   // Which instruments can be played a note at a time, as live voices.
   const playable = (instrument) => ['Eight drum', 'Drum sound', 'Sampler', 'Slice sequencer', 'Patch synth', 'Spectral', 'Granular', 'Drum kit', 'Drum synth'].includes(instrument) || WAVES.includes(instrument) || !!Synth().PRESETS[instrument];
@@ -905,7 +960,19 @@
       const whole = n.parts ? made : { ...made, length: made.spec.beats };
       return partsVoice(c, at, sample && sample.leftover === false ? { ...whole, spec: { ...whole.spec, residual: null } } : whole, (sample && sample.gainDb) || 0);
     }
-    if (instrument === 'Sampler') return sample ? samplerVoice(c, at, held, n.pitch, settings(sample, [['attack', 0.002], ['release', 0.05]]), bend(glideOf(c.notes, n))) : null;
+    if (instrument === 'Sampler') {
+      if (!sample) return null;
+      // (A note tagged with another snapshot is played with that one's settings.)
+      const own = Sfx().shotOf(sample, n);
+      if (own !== sample) {
+        const key = `shot ${n.shot}`;
+        if (!c.made.has(key)) c.made.set(key, new Map());
+        c = { ...c, sample: own, made: c.made.get(key) };
+      }
+      const set = settings(own, [['attack', 0.002], ['release', 0.05]]);
+      const voice = n.cut ? cutVoice(c, at, held, n, set, bend(null)) : samplerVoice(c, at, held, n.pitch, set, bend(glideOf(c.notes, n)));
+      return voice && Object.assign(voice, { own });
+    }
     if (instrument === 'Slice sequencer') return sample ? sequenceVoice(c, at, held, n.pitch, sample) : null;
     if (instrument === 'Patch synth') return Modular().voice(sample, c, at, held, n);
     if (instrument === 'Spectral') {
@@ -931,7 +998,11 @@
   // The Sampler's limit on notes at once, and its cutting off of a note played again.
   function fewer(c, voices, notes) {
     const made = voices.map((v, i) => v && v.from < v.to && Object.assign(v, { pitch: notes[i].pitch + (notes[i].fine || 0) / 100 })).filter(Boolean);
-    return c.instrument === 'Sampler' && Sfx().limited(c.sample) ? Sfx().limit(made, c.sample, c.sr, levelled) : made;
+    if (c.instrument !== 'Sampler' || !Sfx().anyLimited(c.sample)) return made;
+    // Each snapshot's notes are counted by its own limit.
+    const groups = new Map();
+    for (const v of made) (groups.get(v.own) || groups.set(v.own, []).get(v.own)).push(v);
+    return [...groups].flatMap(([own, list]) => (own && Sfx().limited(own) ? Sfx().limit(list, own, c.sr, levelled) : list));
   }
 
   // An instrument ready to play its notes a stretch at a time: spec is { notes, instrument, bpm,
@@ -947,7 +1018,7 @@
     }
     const voices = fewer(c, notes.map((n) => voiceOfNote(c, n)), notes);
     return {
-      stereo: twoSided(instrument, sample),
+      stereo: twoSided(instrument, sample, notes),
       carries: instrument === 'Patch synth', // a changed one goes on where the last one was
       mix(L, R, from, n) {
         for (const v of voices) {
@@ -969,7 +1040,7 @@
   // The same a note at a time, for the page to do in slices: yields between notes.
   function* rendering(notes, instrument, sr, bpm, offsetS, length, sample, drive) {
     const out = new Float32Array(length), beat = (60 / bpm) * sr;
-    if (twoSided(instrument, sample)) out.right = new Float32Array(length);
+    if (twoSided(instrument, sample, notes)) out.right = new Float32Array(length);
     // What the recording held that is not a note (breath, noise, the hits) stays where it was.
     if (instrument === 'Note edit' && sample && sample.residual && sample.keepResidual !== false) {
       const from = Math.round(offsetS * sr + (sample.residualAt || 0) * beat), g = 10 ** ((sample.residualDb || 0) / 20);
@@ -977,7 +1048,7 @@
     }
     if (instrument !== 'Note edit') {
       const c = { notes, instrument, bpm, offsetS, length, sample, sr, links: linksOf(drive), made: new Map() };
-      if (instrument === 'Sampler' && Sfx().limited(sample)) { // which notes are cut depends on all of them
+      if (instrument === 'Sampler' && Sfx().anyLimited(sample)) { // which notes are cut depends on all of them
         for (const v of fewer(c, notes.map((n) => voiceOfNote(c, n)), notes)) { v.run(out, out.right || null, 0, v.from - v.at, v.to - v.at); yield; }
         return out;
       }

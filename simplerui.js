@@ -249,6 +249,10 @@ const SimplerUI = (() => {
   }
 
   function draw(canvas, track) {
+    drawWave(canvas, track);
+    if (canvas.width && track.sample) SamplerXUI.overlay(track, canvas.getContext('2d'), canvas.width, canvas.height);
+  }
+  function drawWave(canvas, track) {
     const s = track.sample;
     if (!canvas.clientWidth) return;
     const { g, w, h } = fit(canvas), d = window.devicePixelRatio || 1, n = s.data.length, top = 13 * d, mid = (h + top) / 2, half = (h - top) / 2;
@@ -373,6 +377,7 @@ const SimplerUI = (() => {
       if (down.button) return;
       down.preventDefault();
       canvas.focus({ preventScroll: true });
+      if (SamplerXUI.drag(track, canvas, down, repaint)) return;
       const { x, y, near } = place(down);
       const flag = Math.abs(x - s.start) < near * 2 ? 'start' : Math.abs(x - s.end) < near * 2 ? 'end' : null;
       let grab = slicing && y > 0.16 ? edgeAt(x, y, near, down.altKey) : null;
@@ -466,7 +471,8 @@ const SimplerUI = (() => {
     asking = null;
     open = null;
     const how = mode === 'pads' ? 'pads' : mode === 'slice' ? 'hits' : 'off';
-    const remap = (how === 'off') !== (s.slicing === 'off'), own = s.mode, before = track.notes;
+    // (The looping grid's notes are no kind's own: they stay.)
+    const remap = (how === 'off') !== (s.slicing === 'off'), own = s.mode, looped = track.notes.filter((n) => n.cut), before = track.notes.filter((n) => !n.cut);
     if (how !== s.slicing) {
       if (!s.data.length && how !== 'pads' && !(s.pads || []).some(Boolean)) { status('Load a sound onto a pad first.'); return; }
       setSlicing(track, how);
@@ -489,11 +495,13 @@ const SimplerUI = (() => {
         // Notes that played the whole sound become one for each slice, where it was: it sounds as before.
         const beats = (fraction) => ((fraction * s.data.length) / s.sr) * (grid().bpm / 60);
         const list = how === 'pads' ? [{ n: 0, at: [s.start, s.end] }] : SamplerFx.ordered(s);
-        track.notes = before.filter((n) => n.pitch === s.root).flatMap((n) => list.map(({ n: k, at: [a, b] }) => ({
+        const whole = before.some((n) => n.pitch === s.root) ? before.filter((n) => n.pitch === s.root) : before;
+        track.notes = whole.flatMap((n) => list.map(({ n: k, at: [a, b] }) => ({
           pitch: Midi.SLICE_BASE + k, start: n.start + beats(a - s.start), length: Math.max(1 / 32, Math.min(beats(b - a), n.length - beats(a - s.start))),
         })).filter((x) => x.start < n.start + n.length - 1e-6));
         if (before.length) said += 'The notes now play the slices in order; the old ones come back with Classic or 1-Shot.';
       }
+      track.notes = [...track.notes, ...looped];
     }
     if (said) status(said.trim());
     again(track);
@@ -535,6 +543,7 @@ const SimplerUI = (() => {
           button('Undo', () => window.Undo && window.Undo.undo(), false, 'Take the last change back (Ctrl+Z)'),
           button(BeatUI.showing(track) ? 'Normal pads' : 'Step pads', () => (BeatUI.showing(track) ? BeatUI.close() : BeatUI.open(track))),
           button('To timeline', () => layOutSlices(track), false, 'Replaces the notes with one for each slice, in order')], 'Slice ')),
+        group(...SamplerXUI.sliceTools(track)),
         group(gain, snap, ...playing(track))];
     }
     if (mode === 'pads') return [group(gain, ...playing(track, false))];
@@ -576,7 +585,12 @@ const SimplerUI = (() => {
     const ask = asking && asking.id === track.id ? [make('div', { className: 'spAsk spRow' }, make('span', { textContent: asking.text }),
       button('Go ahead', () => { const { run } = asking; asking = null; run(); showChain(); }), button('Cancel', () => { asking = null; showChain(); }))] : [];
     return make('div', { className: 'sp' }, modes, mode === 'pads' || !s.data.length ? drumPads(track) : wave(track), ...ask,
-      make('div', { className: 'spLine' }, ...row(track, mode), filterGroup(track), lfoGroup(track), ...envelope(track)));
+      // (Slices played from their spectrum have their own settings in place of the filter and envelope.)
+      make('div', { className: 'spLine' }, ...(mode === 'slice' && s.spec && s.spec.on ? [...row(track, mode).slice(0, -1), SamplerXUI.spectralGroup(track)] : [...row(track, mode), filterGroup(track), lfoGroup(track), ...envelope(track)])));
+  }
+
+  function loopPanel(track) {
+    return make('div', { className: 'sp' }, make('div', { className: 'spModes' }), ...SamplerXUI.looper(track, wave(track)));
   }
 
   // `rest()` makes the list of every setting, the second tab.
@@ -586,11 +600,14 @@ const SimplerUI = (() => {
       make('button', { className: `power${track.mute ? '' : ' on'}`, textContent: '⏻', title: 'Turn the instrument off or on (mutes the track)', onclick: () => { track.mute = !track.mute; notesChanged(track); lanes(); showChain(); } }),
       button('▶', () => s && audition(track, pitchOf(track)), false, 'Play'),
       make('span', { className: 'spName', textContent: `Sampler${s && s.name ? ` · ${s.name}` : ''}` }),
-      button('Sample', () => { tab = 'sample'; showChain(); }, tab === 'sample'), button('Controls', () => { tab = 'controls'; showChain(); }, tab === 'controls', 'Every other setting: pads, each slice’s own, drawn envelope, root note, pitch detection, stretch'),
+      SamplerXUI.shots(track),
+      button('Sample', () => { tab = 'sample'; showChain(); }, tab === 'sample'), button('Looper', () => { tab = tab === 'loop' ? 'sample' : 'loop'; showChain(); }, tab === 'loop', 'A grid of steps, each looping or playing a part of the recording'),
+      button('Controls', () => { tab = 'controls'; showChain(); }, tab === 'controls', 'Every other setting: pads, each slice’s own, drawn envelope, root note, pitch detection, stretch'),
       sound);
-    const body = tab === 'sample' ? make('div', { className: 'body spBody' }, panel(track)) : make('div', { className: 'body' }, ...rest());
+    const body = tab === 'loop' && s && s.data.length ? make('div', { className: 'body spBody' }, loopPanel(track))
+      : tab === 'sample' || tab === 'loop' ? make('div', { className: 'body spBody' }, panel(track)) : make('div', { className: 'body' }, ...rest());
     return make('section', { className: 'device sampler simpler' }, head, body);
   }
 
-  return { device };
+  return { device, kit: { button, pick, knob, more, again, tab: () => tab } };
 })();
