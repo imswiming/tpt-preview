@@ -1307,7 +1307,7 @@ function drawOutput() {
   const { g, w, h } = fit($('output'));
   g.fillStyle = '#30353e';
   g.fillRect(0, h / 2, w, 1);
-  if (made.heard) made.heard.forEach((ch) => wave(g, ch, w, h, 'rgba(120, 230, 160, .7)'));
+  if (made.heard) made.heard.forEach((ch) => wave(g, ch, w, h, Theme.name === 'light' ? 'rgba(120, 230, 160, .7)' : 'rgba(76, 194, 255, .8)'));
   if ($('limiter').checked && state.hear === 'processed' && made.heard) {
     const at = 10 ** (limiter().ceilingDb / 20) * made.trim;
     g.strokeStyle = '#ff6b6b';
