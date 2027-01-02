@@ -32,9 +32,12 @@
     : { clips: clipsOf(track).map((c) => ({ at: c.at + track.offset, from: c.from, len: c.len, data: c.src[0] })) });
 
   function paint() {
-    const total = state.tracks.length ? length() : 0;
+    const total = state.tracks.length ? songEnd() : 0;
     canvas.hidden = !total;
     if (!total) { drawn = ''; return; }
+    // Something deleted or moved can leave the view out past the end: brought back.
+    const [, latest] = viewStarts(state.view.length);
+    if (!pointerHeld && (state.view.start > latest || state.view.length > widestView())) setView(state.view.start, state.view.length);
     const tracks = state.tracks.map(content), { start, length: span } = state.view;
     const key = JSON.stringify([total, start, span, canvas.clientWidth, document.documentElement.dataset.theme,
       tracks.map((t) => t.notes || t.clips.map((c) => [c.at, c.from, c.len, id(c.data)]))]);
@@ -79,7 +82,7 @@
 
   // The box's two edges, in pixels of the page.
   function edgeUnder(e) {
-    const box = canvas.getBoundingClientRect(), total = length();
+    const box = canvas.getBoundingClientRect(), total = songEnd();
     const l = Math.abs(e.clientX - box.left - (state.view.start / total) * box.width);
     const r = Math.abs(e.clientX - box.left - ((state.view.start + state.view.length) / total) * box.width);
     return Math.min(l, r) > GRIP ? '' : l < r ? 'from' : 'to';
@@ -92,7 +95,7 @@
     const edge = edgeUnder(down);
     const at = (e) => {
       const box = canvas.getBoundingClientRect();
-      return ((e.clientX - box.left) / box.width) * length();
+      return ((e.clientX - box.left) / box.width) * songEnd();
     };
     const { start, length: span } = state.view, press = at(down);
     // Where in the box it was pressed; a press outside brings the box's middle there.
@@ -100,7 +103,7 @@
     const go = (e) => {
       const to = at(e), end = start + span;
       if (edge === 'from') { const from = Math.max(0, Math.min(end - 256, to)); setView(from, end - from); }
-      else if (edge === 'to') setView(start, Math.max(256, Math.min(length(), to) - start));
+      else if (edge === 'to') setView(start, Math.max(256, Math.min(songEnd(), to) - start));
       else setView(to - held, state.view.length);
       paint();
     };

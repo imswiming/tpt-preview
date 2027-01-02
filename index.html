@@ -923,8 +923,9 @@
   html[data-theme="dark"] header, html[data-theme="dark"] #transport { background: #151d30; }
   html[data-theme="dark"] .rulerLane > .head, html[data-theme="dark"] .rulerLane canvas { background: #131a2a; }
   html[data-theme="dark"] .lane > .head { background: #192133; }
-  html[data-theme="dark"] .lane.audioLane > canvas { background: #132e4c; }
-  html[data-theme="dark"] .lane.midiLane > canvas { background: #181e2e; }
+  /* A track's lane is as empty as the space below it; its clips are drawn on the canvas. */
+  .lane.audioLane > canvas[data-index], .lane.midiLane > canvas[data-index] { background: var(--bg); }
+  html[data-theme] .lane.audioLane > canvas[data-index], html[data-theme] .lane.midiLane > canvas[data-index] { background: var(--bg); }
   html[data-theme="dark"] .lane.selected > .head { background: #252e42; }
   html[data-theme="dark"] .head .meter i { background: linear-gradient(to top, #1c7fae 0, #29b6ec 68%, #ffcd28 84%, #ff8a2a 93%, #ff4d4d); }
   html[data-theme="dark"] .head .meter i.over { background: #ff4d4d; }
@@ -1435,6 +1436,7 @@
 <script src="resynth.js"></script>
 <script src="paint.js"></script>
 <script src="waveedit.js"></script>
+<script src="warp.js"></script>
 <script src="midi.js"></script>
 <script src="instruments.js"></script>
 <script src="frame.js"></script>
@@ -1508,5 +1510,6 @@
 <script src="midiclips.js"></script>
 <script src="notesview.js"></script>
 <script src="waveeditview.js"></script>
+<script src="warpview.js"></script>
 </body>
 </html>

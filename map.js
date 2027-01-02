@@ -582,7 +582,7 @@ function mapDevice() {
   // Mute and solo, as on the track's head.
   const switches = (track) => (state.mode !== 'multi' ? make('small', { textContent: '' }) : make('div', { className: 'ms' }, ...[['M', 'mute', 'Mute this track (Shift for several)'], ['S', 'solo', 'Solo this track (Shift for several)']].map(([text, key, title]) =>
     make('button', { textContent: text, title, className: track[key] ? 'on' : '', onclick: (event) => {
-      switched(state.tracks, track, (t) => t[key], event).forEach((on, i) => { state.tracks[i][key] = on; });
+      switched(state.tracks, track, (t) => t[key], event, key === 'mute').forEach((on, i) => { state.tracks[i][key] = on; });
       window.lanes();
       chainChanged();
     } }))));

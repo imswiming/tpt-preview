@@ -524,6 +524,7 @@ const WaveView = (() => {
     NotesView.selected(); // hides the devices and the notes
     panel();
     render();
+    window.ClipView?.opened(track, clip, range); // the warp view, its other tab (warpview.js)
   }
   function close() {
     if (!shown()) return;
@@ -531,6 +532,7 @@ const WaveView = (() => {
     el('dockWave').hidden = true;
     pending = draft = null;
     inside = false;
+    window.ClipView?.closed();
     NotesView.selected();
     draw();
   }

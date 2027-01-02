@@ -34,6 +34,23 @@ function forgetResults() {
 
 const status = (text) => { $('status').textContent = text; };
 const length = () => state.tracks.reduce((n, t) => Math.max(n, t.audio[0].length + Math.max(0, t.offset)), 0);
+// Where the song's content ends: the last clip, note or automation point (four bars if none).
+// (The buffers can be longer: silence left by a deleted clip, an empty track made at full length.)
+function songEnd() {
+  let end = 0;
+  const point = (list) => { for (const a of list || []) for (const p of a.points) if (p[0] > end) end = p[0]; };
+  for (const t of state.tracks) {
+    if (t.midi) {
+      const held = (t.midiClips && t.midiClips.length ? t.midiClips : t.notes) || [];
+      for (const x of held) end = Math.max(end, beatsToSample(x.start + x.length) + Math.max(0, t.offset));
+    } else if (!t.bus) for (const c of clipsOf(t)) end = Math.max(end, c.at + c.len + t.offset);
+    point(t.instAuto);
+    for (const f of t.fx) point(f.auto);
+  }
+  for (const f of state.masterTrack.fx) point(f.auto);
+  return Math.round(end) || (state.tracks.length ? Math.round(beatsToSample(16)) : 0);
+}
+
 // The tracks this mode works on: single-track mode only ever uses the selected one.
 const active = () => (state.mode === 'single' ? state.tracks.slice(state.reference, state.reference + 1) : state.tracks);
 
@@ -1115,10 +1132,10 @@ const sampleAt = (canvas, event) => {
 // at either can be taken hold of. Both margins are parts of what is in view.
 const viewStarts = (size) => { // the least and most a view of this size can start at
   const from = -Math.round(size * 0.04);
-  return [from, Math.max(from, length() + Math.round(size * 0.25) - size)];
+  return [from, Math.max(from, songEnd() + Math.round(size * 0.25) - size)];
 };
-const widestView = () => Math.round(length() * 1.3);
-const wholeView = () => ({ start: -Math.round(length() * 0.03), length: Math.round(length() * 1.06) }); // all of it
+const widestView = () => Math.max(256, Math.round(songEnd() * 1.3));
+const wholeView = () => ({ start: -Math.round(songEnd() * 0.03), length: Math.max(256, Math.round(songEnd() * 1.06)) }); // all of it
 
 function setView(start, size) {
   size = Math.max(256, Math.min(widestView(), Math.round(size)));
@@ -1346,6 +1363,18 @@ function paintLanes() {
       marks(g, w, h, hitsOf(track), merged(state.ignored, track.ignored));
       return;
     }
+    // Only where there is sound: between the clips the lane is as empty as the space below.
+    g.save();
+    g.beginPath();
+    for (const c of clipsOf(track)) {
+      const left = xOf(c.at + track.offset, w);
+      g.rect(left, 0, xOf(c.at + c.len + track.offset, w) - left, h);
+    }
+    g.clip();
+    if (document.documentElement.dataset.theme !== 'light') {
+      g.fillStyle = 'rgba(76, 194, 255, .13)';
+      g.fillRect(0, 0, w, h);
+    }
     g.fillStyle = '#30353e';
     g.fillRect(0, h / 2, w, 1);
     // Grey is the original; blue is what you hear in Processed; pink is the difference.
@@ -1363,6 +1392,7 @@ function paintLanes() {
       }
       wave(g, shown, w, h, state.hear === 'difference' ? '#ff7ab0' : 'rgba(76, 194, 255, .8)');
     }
+    g.restore();
     const found = state.findings.find((f) => f.track === Number(canvas.dataset.index));
     if (found) {
       g.fillStyle = 'rgba(255, 80, 80, .22)';
@@ -1400,9 +1430,10 @@ function drawOutput() {
 // What the switches of `list` (solo, mute, played by the keyboard) should be after `item`'s is
 // clicked: a plain click leaves only that one on, or none if it already was the only one; with Shift
 // it is turned over and the others stay.
-function switched(list, item, isOn, event) {
+// (`own`: each switches by itself with no Shift, as Mute does.)
+function switched(list, item, isOn, event, own) {
   const was = list.map((x) => !!isOn(x)), at = list.indexOf(item);
-  if (event.shiftKey) return was.map((v, i) => (i === at ? !v : v));
+  if (own || event.shiftKey) return was.map((v, i) => (i === at ? !v : v));
   const only = was[at] && was.filter(Boolean).length === 1;
   return was.map((v, i) => i === at && !only);
 }
@@ -1443,8 +1474,8 @@ function lanes() {
     // (With several playing, the one the others line up with is picked in the track's right-click menu.)
     if (!multi && !track.bus) button('Use', index === state.reference, () => { state.reference = index; lanes(); changed(true); }, 'Work on this track');
     if (multi) {
-      const flip = (key) => (event) => { switched(state.tracks, track, (t) => t[key], event).forEach((on, i) => { state.tracks[i][key] = on; }); refresh(); };
-      const muteButton = button('M', track.mute, flip('mute'), 'Mute only this track; Shift+click for several');
+      const flip = (key) => (event) => { switched(state.tracks, track, (t) => t[key], event, key === 'mute').forEach((on, i) => { state.tracks[i][key] = on; }); refresh(); };
+      const muteButton = button('M', track.mute, flip('mute'), 'Mute this track (any number can be muted)');
       muteButton.classList.add('keep');
       if (typeof OnOff !== 'undefined') OnOff.mute(muteButton, track);
       button('S', track.solo, flip('solo'), 'Solo only this track; Shift+click for several').classList.add('keep');
@@ -1501,6 +1532,11 @@ function lanes() {
       select(track);
       // On the selected stretch a drag moves it (Ctrl or Alt: copies it); Ctrl+Shift and Shift do as ever.
       if (event.button === 0 && !event.shiftKey && onSelection(canvas, track, event)) return clipDown(canvas, track, event);
+      // On a clip's title bar Ctrl or Alt drags a copy of it (a click still does what it did).
+      if (!track.midi && event.button === 0 && !event.shiftKey && (event.ctrlKey || event.metaKey || event.altKey)) {
+        const found = hit(canvas, track, event);
+        if (found.clip && found.bar && !found.edge) return clipDown(canvas, track, event);
+      }
       if (event.altKey && event.button === 0 && !track.midi) return toggleTrackHit(canvas, track, event);
       // Ctrl on a mark (or Ctrl+Shift anywhere, to drag over several): out of the designer's use, or back.
       if ((event.ctrlKey || event.metaKey) && event.button === 0) {

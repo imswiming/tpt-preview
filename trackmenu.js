@@ -48,6 +48,17 @@ const TrackMenu = (() => {
   if (typeof document === 'undefined') return { copyTrack, copyName };
 
   // ------------------------------------------------------------------- the page
+  // A new track with the same instrument and effects and nothing on it, for clips dragged below
+  // the tracks (the caller puts them on it and records the step).
+  function emptyCopy(track) {
+    const copy = copyTrack(track, { plain: window.ProjectPlain, clone: FxDrag.clone, fresh: newId, id: ++trackIds, name: copyName(track.name, state.tracks.map((t) => t.name)) });
+    copy.notes = [];
+    copy.midiClips = [];
+    state.tracks.push(copy);
+    if (state.mode !== 'multi') setMode('multi');
+    return copy;
+  }
+
   function duplicate(track) {
     const at = state.tracks.indexOf(track);
     if (at < 0) return;
@@ -103,7 +114,7 @@ const TrackMenu = (() => {
     document.body.append(modMenuBox);
   }
 
-  return { open, duplicate, copyTrack, copyName };
+  return { open, duplicate, emptyCopy, copyTrack, copyName };
 })();
 
 if (typeof module !== 'undefined') module.exports = TrackMenu;

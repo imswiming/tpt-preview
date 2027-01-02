@@ -113,7 +113,7 @@ const BusUI = (() => {
       for (const [from, gain] of parts) for (let i = 0, n = Math.min(data.length, from.length); i < n; i++) data[i] += from[i] * gain;
       sums.set(bus, (kept = { parts, data }));
     }
-    wave(g, kept.data, w, h, bus.colour || '#4fb3d9');
+    wave(g, kept.data, w, h, 'rgba(76, 194, 255, .8)'); // (a group's colour is for its header)
   }
 
   // ---------------------------------------------------------------- the menu

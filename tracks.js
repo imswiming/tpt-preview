@@ -1374,7 +1374,7 @@ const sampleToBeats = (sample) => (sample - grid().offset * state.sr) / beatSamp
 
 // Long enough for the other recordings and for the last note, in whole bars.
 function midiLength(track) {
-  const recorded = state.tracks.reduce((n, t) => (t.midi ? n : Math.max(n, t.audio[0].length + Math.max(0, t.offset))), 0);
+  const recorded = state.tracks.reduce((n, t) => (t.midi || t.bus ? n : clipsOf(t).reduce((m, c) => Math.max(m, c.at + c.len + Math.max(0, t.offset)), n)), 0);
   // (Its clips count too: one pulled out longer makes room after the last note.)
   const last = [...track.notes, ...(track.midiClips || [])].reduce((n, x) => Math.max(n, x.start + x.length), 0);
   const bars = Math.max(recorded ? 1 : 4, Math.ceil(last / BAR));
@@ -2228,6 +2228,18 @@ window.addEventListener('drop', (e) => {
       if (target === canvas && track.audio && track.audio[0].length > 1) { ontoTrack(track, Math.max(0, snapAt(canvas, e)), files); return; }
       select(track); // (an empty one takes the sound)
     }
+  }
+  // Below the tracks: new ones, with the sound starting where it was let go.
+  const lane = document.querySelector('#lanes canvas[data-index]');
+  if (lane && state.mode === 'multi' && belowTracks(e)) {
+    const at = Math.max(0, snapAt(lane, e)), had = new Set(state.tracks);
+    Promise.resolve(addFiles(files)).then(() => {
+      const made = state.tracks.filter((t) => !had.has(t) && !t.midi);
+      if (!made.length || !at) return;
+      for (const t of made) for (const c of clipsOf(t)) c.at += at;
+      commit(made);
+    });
+    return;
   }
   addFiles(files);
 });

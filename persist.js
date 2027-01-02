@@ -127,7 +127,7 @@
 
   // A track with a clip drawn on in the waveform editor keeps its pieces here too, so the recording
   // as it was and the layers come back. (The edited sound is made again from them.)
-  const drawnOn = (t) => !t.midi && !!t.clips && t.clips.some((c) => c.wave);
+  const drawnOn = (t) => !t.midi && !!t.clips && t.clips.some((c) => c.wave || c.wx);
   const waves = new Map(); // track id -> which pieces are stored
   // The recordings behind those pieces are written once each, by name, not again with every stroke.
   const recordings = new WeakMap(); // a recording's first channel -> the name it is stored under
@@ -162,6 +162,8 @@
     };
     const out = [];
     for (const c of list) out.push(c.wave ? { ...c, wave: { ...c.wave, src: await of(c.wave.src) } } : { ...c, src: await of(c.src) });
+    // (A clip warped in the clip view keeps what it is made from, too.)
+    for (const c of out) if (c.wx) c.wx = { ...c.wx, src: await of(c.wx.src) };
     return out;
   }
   async function putWaves(t) {
@@ -172,7 +174,13 @@
     for (const c of t.clips) {
       const rec = await putRecording(t.id, c.wave ? c.wave.src : c.src);
       used.add(rec);
-      list.push(c.wave ? { ...c, src: undefined, wave: { ...c.wave, src: { rec } } } : { ...c, src: { rec } });
+      const kept = c.wave ? { ...c, src: undefined, wave: { ...c.wave, src: { rec } } } : { ...c, src: { rec } };
+      if (c.wx) {
+        const from = await putRecording(t.id, c.wx.src);
+        used.add(from);
+        kept.wx = { ...c.wx, src: { rec: from } };
+      }
+      list.push(kept);
     }
     await put('project', `waves/${t.id}`, list);
     waves.set(t.id, sig);

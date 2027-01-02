@@ -234,6 +234,51 @@ function drawClips(g, w, h, track) {
   drawGrip();
 }
 
+// ---- dragging into the empty space under the tracks, for a track of its own
+
+// Whether the pointer is below the last track (over the empty space or the Master lane).
+function belowTracks(e) {
+  const lanes = [...document.querySelectorAll('#lanes canvas[data-index]')];
+  if (!lanes.length) return false;
+  const dock = $('dock')?.getBoundingClientRect(), master = $('output')?.closest('.lane').getBoundingClientRect();
+  if (dock?.height && e.clientY >= dock.top) return false;
+  return e.clientY >= lanes[lanes.length - 1].closest('.lane').getBoundingClientRect().bottom || (!!master?.height && e.clientY >= master.top);
+}
+
+// The lane that letting go would make, with what would be on it. `spans` in song samples; none takes it away.
+function newLane(spans) {
+  let lane = $('newLane');
+  if (!spans) { lane?.remove(); return; }
+  if (!lane) {
+    lane = make('div', { id: 'newLane', className: 'lane' }, make('div', { className: 'head' }, make('div', { className: 'name', textContent: 'New track' })), make('canvas', {}));
+    $('lanes').append(lane);
+    lane.scrollIntoView({ block: 'nearest' });
+  }
+  const canvas = lane.querySelector('canvas');
+  const { g, w, h, ratio } = fit(canvas);
+  g.fillStyle = 'rgba(255, 157, 46, .25)';
+  g.strokeStyle = '#ff9d2e';
+  g.lineWidth = 2 * ratio;
+  for (const [from, to] of spans) {
+    g.beginPath();
+    g.roundRect(xOf(from, w), ratio, Math.max(2 * ratio, xOf(to, w) - xOf(from, w)), h - 2 * ratio, 4 * ratio);
+    g.fill();
+    g.stroke();
+  }
+}
+
+// An empty audio track for clips that are about to be put on it (the caller commits).
+function trackFor(clip) {
+  const names = new Set(state.tracks.map((t) => t.name));
+  let name = clip.name || 'Audio', n = 2;
+  while (names.has(name)) name = `${clip.name || 'Audio'} ${n++}`;
+  const audio = clip.src.map(() => new Float32Array(1));
+  const track = { ...newTrack(name, audio), clips: [], built: audio };
+  state.tracks.push(track);
+  if (state.mode !== 'multi') setMode('multi');
+  return track;
+}
+
 // ---- the mouse
 
 function hit(canvas, track, event) {
@@ -314,9 +359,10 @@ function clipDown(canvas, track, down) {
     drag = clipUi.drag = { moving };
   };
 
-  // The selection dragged along, and onto another track of its own kind.
+  // The selection dragged along, and onto another track of its own kind, or below them all.
   const moveRange = (e) => {
     const target = laneUnder(e);
+    drag.fresh = belowTracks(e);
     let start = range.from + (sampleAt(canvas, e) - sampleAt(canvas, down));
     start = Math.max(0, snap(start, canvas.clientWidth));
     let by = start - range.from;
@@ -326,6 +372,7 @@ function clipDown(canvas, track, down) {
     drag.span = [range.from + by, range.to + by];
     // On another track it stays at the same time in the song, whatever that track's nudge.
     for (const m of drag.moving) { m.to = drag.to; m.at = Math.max(0, m.clip.at + by + track.offset - drag.to.offset); }
+    newLane(drag.fresh && [drag.span]);
   };
 
   const move = (e) => {
@@ -333,14 +380,15 @@ function clipDown(canvas, track, down) {
     const lead = drag.moving.find((m) => m.clip === found.clip) || drag.moving[0];
     if (!lead) return;
     // Snap where the dragged clip starts; everything picked moves by the same amount.
-    let start = lead.clip.at + lead.from.offset + (sampleAt(canvas, e) - sampleAt(canvas, down));
-    if (!e.altKey) start = snap(start, canvas.clientWidth);
+    const start = snap(lead.clip.at + lead.from.offset + (sampleAt(canvas, e) - sampleAt(canvas, down)), canvas.clientWidth);
     const earliest = Math.min(...drag.moving.map((m) => m.clip.at));
     const by = Math.max(-earliest, start - lead.from.offset - lead.clip.at);
     const rows = audioTracks();
     let down2 = target && !target.midi ? rows.indexOf(target) - rows.indexOf(track) : 0;
     down2 = Math.max(-Math.min(...drag.moving.map((m) => rows.indexOf(m.from))), Math.min(rows.length - 1 - Math.max(...drag.moving.map((m) => rows.indexOf(m.from))), down2));
-    for (const m of drag.moving) { m.at = m.clip.at + by; m.to = rows[rows.indexOf(m.from) + down2]; }
+    drag.fresh = belowTracks(e);
+    for (const m of drag.moving) { m.at = m.clip.at + by; m.to = drag.fresh ? m.from : rows[rows.indexOf(m.from) + down2]; }
+    newLane(drag.fresh && drag.moving.map((m) => [m.at + m.from.offset, m.at + m.from.offset + m.clip.len]));
   };
 
   const trim = (e) => {
@@ -375,7 +423,7 @@ function clipDown(canvas, track, down) {
       else finish = 'select';
     }
     if (finish === 'trim') trim(e);
-    else if (finish === 'move') move(e);
+    else if (finish === 'move') { move(e); canvas.style.cursor = copying(e) || copying(down) ? 'copy' : 'grabbing'; }
     else if (finish === 'range') { moveRange(e); canvas.style.cursor = copying(e) || copying(down) ? 'copy' : 'grabbing'; }
     else if (finish === 'resize') pick(end === 'from' ? range.to : range.from, free(e));
     else pick(free(down), free(e));
@@ -403,18 +451,34 @@ function clipDown(canvas, track, down) {
       return draw();
     }
     clipUi.drag = null;
+    newLane(null);
     if (finish === 'trim') return commit([track]);
     if (finish === 'range') {
       if (up.type === 'pointercancel') return draw();
+      if (drag.fresh) {
+        if (!track.midi && !drag.moving.length) return draw();
+        const to = track.midi ? TrackMenu.emptyCopy(track) : trackFor(drag.moving[0].clip);
+        drag.to = to;
+        for (const m of drag.moving) { m.to = to; m.at = Math.max(0, m.clip.at + drag.by + track.offset); }
+      }
       dropRange(range, drag, copying(up) || copying(down));
       return;
     }
     if (finish !== 'move') return draw();
     if (up.type === 'pointercancel') return draw();
-    const touched = new Set();
+    const touched = new Set(), copy = copying(up) || copying(down);
+    // Below the tracks: one new track for each track the clips come from.
+    if (drag.fresh) {
+      const made = new Map();
+      for (const m of drag.moving) {
+        if (!made.has(m.from)) made.set(m.from, trackFor(m.clip));
+        m.at = Math.max(0, m.at + m.from.offset);
+        m.to = made.get(m.from);
+      }
+    }
     for (const m of drag.moving) {
-      m.from.clips = m.from.clips.filter((c) => c !== m.clip);
-      touched.add(m.from).add(m.to);
+      if (!copy) { m.from.clips = m.from.clips.filter((c) => c !== m.clip); touched.add(m.from); }
+      touched.add(m.to);
     }
     const placed = drag.moving.map((m) => ({ to: m.to, clip: { ...m.clip, at: m.at } }));
     for (const p of placed) p.to.clips = lay(clipsOf(p.to), [p.clip]);
@@ -756,6 +820,7 @@ $('warp').onclick = async () => {
   const list = targets();
   if (!list.length) return;
   const bpm = grid().bpm;
+  if (window.ClipView?.toolbar(list)) return; // (clips warped in the clip view)
   $('warp').disabled = true;
   try {
     remember();
@@ -788,6 +853,7 @@ async function followTempo() {
   if (following) return;
   following = true;
   try {
+    await window.ClipView?.follow(); // clips warped in the clip view
     for (;;) {
       const bpm = grid().bpm;
       const list = audioTracks().flatMap((t) => (t.clips || []).filter((c) => c.raw && c.to !== bpm).map((clip) => ({ t, clip })));

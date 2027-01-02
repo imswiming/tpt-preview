@@ -441,7 +441,8 @@ const MidiClips = (() => {
       if (picked) { picked = null; draw(); }
       return false;
     }
-    const c = found.clip, copying = (ev) => ev.ctrlKey || ev.metaKey;
+    const c = found.clip, copying = (ev) => ev.ctrlKey || ev.metaKey || ev.altKey || e.ctrlKey || e.metaKey || e.altKey;
+    let fresh = false;
     picked = { track, id: c.id };
     clipUi.range = null;
     clipUi.picked.clear();
@@ -462,7 +463,13 @@ const MidiClips = (() => {
       else if (found.edge === 'start') {
         const start = Math.max(0, Math.min(end(c) - (gridBeats() || 0.25), snapBeat(c.start + by, ev)));
         ghost = { ...c, track, start, length: end(c) - start, loop: 0 };
-      } else ghost = { ...c, track: laneUnder(ev) || ghost?.track || track, start: Math.max(0, snapBeat(c.start + by, ev)) };
+      } else {
+        const start = Math.max(0, snapBeat(c.start + by, copying(ev) ? null : ev));
+        fresh = belowTracks(ev);
+        ghost = { ...c, track: fresh ? null : laneUnder(ev) || ghost?.track || track, start };
+        newLane(fresh && [[beatsToSample(start), beatsToSample(start + c.length)]]);
+        canvas.style.cursor = copying(ev) ? 'copy' : 'grabbing';
+      }
       draw();
     };
     const up = (ev) => {
@@ -471,7 +478,10 @@ const MidiClips = (() => {
       window.removeEventListener('pointercancel', up);
       const g = ghost;
       ghost = null;
+      newLane(null);
+      canvas.style.cursor = '';
       if (!moved || !g || ev.type === 'pointercancel') return draw();
+      if (fresh && !found.edge) g.track = TrackMenu.emptyCopy(track);
       if (found.edge === 'end') { clear(track, end(c), c.start + g.length, c); setEnd(track, c, c.start + g.length); done(track); }
       else if (found.edge === 'start') { clear(track, g.start, c.start, c); setStart(track, c, g.start); done(track); }
       else if (copying(ev)) { put(g.track, { ...c }, notesOf(track, c), g.start); done(g.track); select(g.track); }
