@@ -419,6 +419,16 @@ const MidiClips = (() => {
       g.globalAlpha = 1;
     };
     for (const c of clipsOn(track)) box(c, 1);
+    // The track's sound as it was last rendered, faint behind the notes, inside its clips.
+    if (track.audio?.[0]?.length > 1) {
+      g.save();
+      g.beginPath();
+      for (const c of clipsOn(track)) g.rect(x(c.start), Math.min(bar, h), x(end(c)) - x(c.start) - 1, Math.max(0, h - bar - 1));
+      g.clip();
+      g.globalAlpha = 0.5;
+      wave(g, track.audio[0], w, h, 'rgba(76, 194, 255, .6)', track.offset, track.invert ? -1 : 1);
+      g.restore();
+    }
     const rows = high - low + 1, room = Math.max(1, h - bar - 4 * ratio), each = room / rows;
     g.save();
     for (const n of track.notes) {
