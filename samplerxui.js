@@ -381,12 +381,25 @@ const SamplerXUI = (() => {
     changedNotes(track);
   }
 
+  // A hit heard as it will play, for as long as it is held; returns what stops it.
+  function sound(track, note) {
+    const seconds = Math.min(12, (note.length * 60) / grid().bpm);
+    return Instruments.press(track, { ...note, start: 0, length: seconds * 2, cut: { ...note.cut, prob: 1, sure: true } }, Math.round((seconds + 0.02) * state.sr)) || (() => {});
+  }
+  let tapped = null; // the hit last clicked and when: twice quickly takes it off
   function clickCell(track, l, i, erase) {
     const L = looperOf(track.sample), n = noteAt(track, L, l.id, i);
-    const mine = picked && picked.track === track.id && picked.id === l.id && picked.step === i;
     picked = { track: track.id, id: l.id, step: i };
-    if (n && (erase || mine)) track.notes.splice(track.notes.indexOf(n), 1);
-    else if (!n && !erase) { track.notes.push(cellNote(track, L, l.id, i)); hear(track, l); }
+    if (erase) {
+      if (!n) return;
+      track.notes.splice(track.notes.indexOf(n), 1);
+    } else if (!n) {
+      const made = cellNote(track, L, l.id, i);
+      track.notes.push(made);
+      changedNotes(track);
+      sound(track, made);
+      return;
+    } else { sound(track, n); showChain(); return; }
     changedNotes(track);
   }
 
@@ -400,12 +413,18 @@ const SamplerXUI = (() => {
     const cell = grid.querySelector('button[data-row]').getBoundingClientRect(), wide_ = cell.width, high = cell.height;
     const end = down.clientX > r.right - Math.min(9, r.width / 3);
     const was = { start: note.start, length: note.length, row: track.sample.loops.indexOf(l) };
+    // It is heard as it is pressed; a loop stops when let go, a one shot rings on for its length.
+    const again = tapped && tapped.note === note && down.timeStamp - tapped.at < 400;
+    tapped = again ? null : { note, at: down.timeStamp };
+    const off = again ? () => {} : sound(track, note);
     let moved = false;
     block.setPointerCapture(down.pointerId);
     block.onpointermove = (e) => {
       const dx = (e.clientX - down.clientX) / wide_, dy = Math.round((e.clientY - down.clientY) / high);
       if (!moved && Math.abs(e.clientX - down.clientX) < 3 && !dy) return;
+      if (!moved) off(0.02);
       moved = true;
+      tapped = null;
       if (end) {
         let long = was.length / L.step + dx;
         long = e.shiftKey ? Math.max(0.1, long) : Math.max(1, Math.round(long));
@@ -426,7 +445,9 @@ const SamplerXUI = (() => {
     };
     block.onpointerup = block.onpointercancel = () => {
       block.onpointermove = block.onpointerup = block.onpointercancel = null;
-      if (!moved) { clickCell(track, l, i, false); return; }
+      if (l.loop) off(0.02);
+      if (again && !moved) { clickCell(track, l, i, true); return; }
+      if (!moved) { picked = { track: track.id, id: l.id, step: i }; showChain(); return; }
       const now = track.sample.loops.find((x) => LANE + x.id === note.pitch);
       picked = { track: track.id, id: now.id, step: stepOf(L, note) };
       changedNotes(track);
@@ -531,7 +552,7 @@ const SamplerXUI = (() => {
         const i = stepOf(L, note);
         if (i < 0 || i >= L.steps) continue;
         const long = note.length / L.step, span = Math.max(1, Math.min(L.steps - i, Math.ceil(long - 1e-6)));
-        const block = put(make('button', { className: 'has hit', title: 'Drag the right end to hold it longer (Shift for fine), drag the middle to move it, click again or right-click to clear' }), i + 2, span);
+        const block = put(make('button', { className: 'has hit', title: 'Click to hear it; double-click or right-click to remove it. Drag the right end to hold it longer (Shift for fine), drag the middle to move it' }), i + 2, span);
         block.style.setProperty('--shot', s.shots ? colourOf(s, F().shotId(s, note)) : hue(l));
         block.style.width = `${(Math.min(long, L.steps - i) / span) * 100}%`;
         block.textContent = ['', '←', '↔'][note.cut?.dir || 0];
