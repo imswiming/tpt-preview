@@ -50,6 +50,7 @@ function chainChanged() {
 function moveEffect(track, from, to) {
   if (to < 0 || to >= track.fx.length || from === to) return;
   track.fx.splice(to, 0, track.fx.splice(from, 1)[0]);
+  FxGroup.placed(track.fx, track.fx[to]);
   chainChanged();
 }
 
@@ -100,7 +101,8 @@ function withModulators(track, device) {
     }
     else chips.push({ ...spec });
   }
-  device.querySelector('.body').append(ModRack.panel(track, 'instrument', targets, chips));
+  device.append(ModRack.panel(track, 'instrument', targets, chips));
+  device.classList.add('hasMods');
   return device;
 }
 
@@ -526,8 +528,8 @@ function fileSetting(fx, { label, key, seconds = 3 }) {
 
 function effectDevice(track, fx, index) {
   const def = Engine.FX[fx.type];
-  const on = make('input', { type: 'checkbox', checked: fx.on });
-  on.onchange = () => { fx.on = on.checked; chainChanged(); };
+  const on = make('input', { type: 'checkbox', checked: FxGroup.isOn(fx) });
+  on.onchange = () => { FxGroup.setOn(fx, on.checked); chainChanged(); };
   const button = (text, title, click) => make('button', { textContent: text, title, onclick: click });
   // A ＋ that turns into a list of effects; the one picked goes in at `where`.
   const addNext = (title, where, placeholder) => {
@@ -539,6 +541,7 @@ function effectDevice(track, fx, index) {
         if (!list.value) return;
         const added = newEffect(list.value);
         track.fx.splice(where, 0, added);
+        FxGroup.placed(track.fx, added);
         chainChanged();
         if (added.type === 'graph') openGraph(added);
       };
@@ -620,8 +623,9 @@ function effectDevice(track, fx, index) {
   if (def.more?.load) body.append(fileSetting(fx, def.more.load));
   const modules = modPanel(track, fx);
   if (modules) body.append(modules);
-  if (targets.length) body.append(ModRack.panel(track, device, targets));
+  const rack = targets.length ? ModRack.panel(track, device, targets) : null;
   const section = make('section', { className: `device fx${fx.type === 'duck' || fx.type === 'vst' || fx.type === 'flanger' || fx.type === 'bandsplit' || fx.type === 'trash' || fx.type === 'transient' || fx.type === 'multiband' || fx.type === 'compressor' || fx.type === 'fshift' ? ' wide' : fx.type === 'reverb' ? ' reverbDevice' : fx.type === 'graph' ? ' graphDevice' : def.looks ? ` spectrumDevice${fx.pin ? ' pinned' : ''}` : ''}${fx.on ? '' : ' off'}` }, title, body);
+  if (rack) { section.append(rack); section.classList.add('hasMods'); }
   FxDrag.device(section, title, track, fx);
   return section;
 }
@@ -1070,9 +1074,9 @@ function showChain() {
     if (fx.type === 'graph') openGraph(fx);
   });
   box.replaceChildren(
-    ...(track.midi ? [MidiTools.device(track), instrumentDevice(track), ...(track.instrument === 'Sampler' && track.sample && padded(track.sample) ? [PadUI.device(track)] : [])] : (track !== state.masterTrack && track.audio && track.audio[0].length > 1 ? [notesDevice(track), DrumUI.fitDevice(track)] : [])),
+    ...(track.midi ? [MidiTools.device(track), FxGroup.foldable(instrumentDevice(track), track, 'instFolded'), ...(track.instrument === 'Sampler' && track.sample && padded(track.sample) ? [PadUI.device(track)] : [])] : (track !== state.masterTrack && track.audio && track.audio[0].length > 1 ? [notesDevice(track), DrumUI.fitDevice(track)] : [])),
     ...(subsFor(track) ? subsDevices(track) : []),
-    ...track.fx.map((fx, i) => effectDevice(track, fx, i)),
+    ...FxGroup.arrange(track, track.fx.map((fx, i) => effectDevice(track, fx, i))),
     make('section', { className: 'device add' },
       make('div', { className: 'title', textContent: 'Add to the chain' }),
       make('div', { className: 'body' }, add, make('small', {
@@ -1217,7 +1221,7 @@ function subsDevices(track) {
   const sub = track.subs[picked] = track.subs[picked] || { fx: [] };
   const view = { fx: sub.fx, owner: track, key: picked, name: subLabel(track, picked) };
   const add = AddMenu.effectButton(`+ Add effect to ${view.name}…`, Engine.FX, (type) => { sub.fx.push(newEffect(type)); chainChanged(); }, ['map', 'bandsplit', 'duck']);
-  return [device, ...sub.fx.map((fx, i) => { const d = effectDevice(view, fx, i); d.classList.add('subFx'); return d; }),
+  return [device, ...FxGroup.arrange(view, sub.fx.map((fx, i) => { const d = effectDevice(view, fx, i); d.classList.add('subFx'); return d; })),
     make('section', { className: 'device add subFx' }, make('div', { className: 'title', textContent: `Effects for ${view.name}` }), make('div', { className: 'body' }, add))];
 }
 

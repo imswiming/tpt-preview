@@ -358,7 +358,7 @@ const ModRack = (() => {
 
   // -------------------------------------------------------------------- the UI
   const uiOf = new WeakMap(); // holder -> { open: Set of device names, tab }
-  const ui = (holder) => { if (!uiOf.has(holder)) uiOf.set(holder, { open: new Set(), tab: null }); return uiOf.get(holder); };
+  const ui = (holder) => { if (!uiOf.has(holder)) uiOf.set(holder, { shown: new Set(), tab: null }); return uiOf.get(holder); };
   const pictures = new Set(); // { canvas, paint(live) }
   const rows = new Set(); // control rows that can take a modulator
 
@@ -723,55 +723,77 @@ const ModRack = (() => {
 
   // The panel for a device. `device` names it (for folding); `targets` are what of this device can
   // be modulated, offered as a list and, for those in `chips`, as places to drop a handle on.
+  // A device's modulators: a column inside its box, to the right of its settings. It holds those at
+  // work on this device (and any picked to look at), one card each; folded it is a narrow tab.
   function panel(holder, device, targets, chips = []) {
     drawing = device;
-    const state_ = ui(holder), open = state_.open.has(device);
+    const state_ = ui(holder);
     for (const t of targets) Object.assign(t, { holder, device });
     const mine = links(holder).filter((l) => targets.some((t) => t.key === l.key && t.where === l.where && (t.where === 'inst' || t.fx.id === l.fx)));
-    const head = make('button', { className: 'modHead', textContent: `${open ? '▾' : '▸'} Modulators${mine.length ? ` (${mine.length} here)` : ''}`,
-      title: 'Envelopes, LFOs, volume followers, note pitch and velocity for this track, to move the settings here', onclick: () => { state_.open[open ? 'delete' : 'add'](device); showChain(); } });
-    const root = make('div', { className: 'modRack' }, head);
+    const all = list(holder), used = all.filter((m) => mine.some((l) => l.mod === m.id));
+    // (Kept on the effect, or the track for its instrument, so it is saved and copied with it.)
+    const keeper = device === 'instrument' ? holder : targets[0]?.fx || holder, key = device === 'instrument' ? 'instModsOpen' : 'modsOpen';
+    const open = keeper[key] ?? used.length > 0;
+    const head = make('button', { className: 'modHead', textContent: open ? `▾ Modulators${used.length ? ` (${used.length})` : ''}` : `▸ Mods ${used.length || '+'}`,
+      title: 'Envelopes, LFOs, volume followers, note pitch and velocity for this track, to move the settings here', onclick: () => { keeper[key] = !open; showChain(); } });
+    const root = make('div', { className: `modRack${open ? '' : ' shut'}` }, head);
     if (!open) return root;
-    const all = list(holder);
-    let chosen = all.find((m) => m.id === state_.tab) || all[0];
-    const tabs = make('div', { className: 'modTabs', role: 'tablist' });
-    for (const type of Object.keys(TYPES)) {
-      const these = all.filter((m) => m.type === type);
-      for (const m of these) {
-        const count = links(holder).filter((l) => l.mod === m.id).length;
-        const handle = make('span', { className: 'modHandle', textContent: '✥', title: 'Drag onto a knob to assign' });
-        dragFrom(handle, holder, m);
-        const tab = make('div', { className: `modTab${m === chosen ? ' on' : ''}`, role: 'tab', tabIndex: 0 }, handle, nameOf(holder, m), count ? make('b', { textContent: count }) : '');
-        tab.style.setProperty('--mod', TYPES[type].colour);
-        tab.onclick = (e) => { if (e.target !== handle) { state_.tab = m.id; showChain(); } };
-        tab.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); state_.tab = m.id; showChain(); } };
-        tabs.append(tab);
-      }
-      if (these.length < MOST) tabs.append(make('button', { className: 'modAdd', textContent: `＋${TYPES[type].name}`, title: `Add ${TYPES[type].title.toLowerCase()}`, onclick: () => { add(holder, type); changed(holder); showChain(); } }));
+    const named = (m) => `${device}:${m.id}`;
+    const shown = all.filter((m) => used.includes(m) || state_.shown.has(named(m)));
+    const handleOf = (m) => {
+      const handle = make('span', { className: 'modHandle', textContent: '✥', title: 'Drag onto a knob to assign' });
+      dragFrom(handle, holder, m);
+      return handle;
+    };
+    const tabOf = (m, extra, click) => {
+      const count = links(holder).filter((l) => l.mod === m.id).length, handle = handleOf(m);
+      const tab = make('div', { className: 'modTab on', role: 'button', tabIndex: 0 }, handle, nameOf(holder, m), count ? make('b', { textContent: count }) : '', extra);
+      tab.style.setProperty('--mod', TYPES[m.type].colour);
+      tab.onclick = (e) => { if (e.target !== handle) click(); };
+      tab.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); click(); } };
+      return tab;
+    };
+    const adds = make('div', { className: 'modTabs' });
+    for (const m of all.filter((x) => !shown.includes(x))) {
+      const tab = tabOf(m, '', () => { state_.shown.add(named(m)); showChain(); });
+      tab.classList.remove('on');
+      tab.title = 'On this track: show it here';
+      adds.append(tab);
     }
-    root.append(tabs);
+    for (const type of Object.keys(TYPES)) {
+      if (all.filter((m) => m.type === type).length >= MOST) continue;
+      adds.append(make('button', { className: 'modAdd', textContent: `＋${TYPES[type].name}`, title: `Add ${TYPES[type].title.toLowerCase()}`, onclick: () => {
+        const made = add(holder, type);
+        if (made) state_.shown.add(named(made));
+        keeper[key] = true;
+        changed(holder);
+        showChain();
+      } }));
+    }
+    root.append(adds);
     if (chips.length) {
       root.append(make('div', { className: 'modChips' }, ...chips.map((t) => {
         Object.assign(t, { holder, device });
         return target(make('label', { className: 'modChip', textContent: t.label, title: 'Drop a modulator here, or right-click' }), t);
       })));
     }
-    if (!chosen) {
-      root.append(make('small', { textContent: 'Add a modulator, then drag its ✥ handle onto a knob (or right-click the knob).' }));
-      return root;
+    if (!shown.length) root.append(make('small', { textContent: 'Add a modulator, then drag its ✥ handle onto a knob (or right-click the knob).' }));
+    for (const m of shown) {
+      const card = make('div', { className: 'modCard' }, tabOf(m, make('i', { textContent: m.folded ? '▸' : '▾' }), () => { m.folded = !m.folded; showChain(); }));
+      root.append(card);
+      if (m.folded) continue;
+      const editor = m.type === 'env' ? envelopeEditor(holder, m) : m.type === 'lfo' ? lfoEditor(holder, m) : fromNotes(m) ? noteEditor(holder, m) : followEditor(holder, m);
+      const to = make('select', { title: 'Assign this modulator to a setting here' });
+      to.add(new Option('Assign to…', ''));
+      targets.forEach((t, i) => to.add(new Option(t.label, i)));
+      to.onchange = () => { if (to.value !== '') assign(holder, m, targets[Number(to.value)]); };
+      const on = make('input', { type: 'checkbox', checked: m.on !== false, onchange() { m.on = this.checked; changed(holder); } });
+      m.amp = m.amp ?? 1;
+      const amount = knob(holder, m, 'amp', 'AMOUNT', 0, 4, 0.01, (v) => `×${v}`);
+      amount.el.querySelector('input').knobDefault = 1;
+      card.append(...editor, make('div', { className: 'modKnobs' }, amount.el), make('div', { className: 'modOptions' }, make('label', {}, on, 'On'), to,
+        make('button', { textContent: 'Remove', title: `Remove ${nameOf(holder, m)} and its assignments`, onclick: () => remove(holder, m) })), assignments(holder, m));
     }
-    const m = chosen;
-    const editor = m.type === 'env' ? envelopeEditor(holder, m) : m.type === 'lfo' ? lfoEditor(holder, m) : fromNotes(m) ? noteEditor(holder, m) : followEditor(holder, m);
-    const to = make('select', { title: 'Assign this modulator to a setting here' });
-    to.add(new Option('Assign to…', ''));
-    targets.forEach((t, i) => to.add(new Option(t.label, i)));
-    to.onchange = () => { if (to.value !== '') assign(holder, m, targets[Number(to.value)]); };
-    const on = make('input', { type: 'checkbox', checked: m.on !== false, onchange() { m.on = this.checked; changed(holder); } });
-    m.amp = m.amp ?? 1;
-    const amount = knob(holder, m, 'amp', 'AMOUNT', 0, 4, 0.01, (v) => `×${v}`);
-    amount.el.querySelector('input').knobDefault = 1;
-    root.append(...editor, make('div', { className: 'modKnobs' }, amount.el), make('div', { className: 'modOptions' }, make('label', {}, on, 'On'), to,
-      make('button', { textContent: 'Remove', title: `Remove ${nameOf(holder, m)} and its assignments`, onclick: () => remove(holder, m) })), assignments(holder, m));
     requestAnimationFrame(() => pictures.forEach((p) => p.canvas.isConnected && p.paint()));
     return root;
   }

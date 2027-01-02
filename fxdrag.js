@@ -77,7 +77,29 @@ const FxDrag = (() => {
     return { fx: put, lostMods: !!from && oldId !== undefined && modsAlong(from, to, oldId, put, !copy) };
   }
 
-  if (typeof document === 'undefined') return { transfer, clone };
+  // A whole group, in order, to before `at` of the other chain (counted without it when it is moved
+  // along its own). Says what happened, as transfer does.
+  function transferGroup(gid, from, to, { at, copy, id, macros }) {
+    const source = listOf(from), all = source.filter((f) => f.group?.id === gid);
+    if (!all.length) return null;
+    if (same(from, to) && !copy) {
+      if (to.holder.wires && to.key === undefined) return null;
+      const rest = source.filter((f) => !all.includes(f)), end = at === undefined ? rest.length : at;
+      if (end === source.indexOf(all[0])) return null;
+      rest.splice(end, 0, ...all);
+      source.splice(0, source.length, ...rest);
+      return { fx: all[0], all };
+    }
+    let lostMods = false;
+    const put = all.map((fx, i) => {
+      const done = transfer(fx, from, to, { at: at === undefined ? undefined : at + i, copy: copy ? true : false, id, macros });
+      lostMods = lostMods || done.lostMods;
+      return done.fx;
+    });
+    return { fx: put[0], all: put, lostMods };
+  }
+
+  if (typeof document === 'undefined') return { transfer, transferGroup, clone };
 
   // ------------------------------------------------------------------- the page
   const devices = new WeakMap(); // a device on screen -> { place, fx }
@@ -98,12 +120,13 @@ const FxDrag = (() => {
   };
 
   // `view` is the track, or the stand-in for one sound under it (see subsDevices).
-  function device(section, title, view, fx) {
+  // (`gid`: the header of a whole group, `fx` being its first.)
+  function device(section, title, view, fx, gid) {
     const place = view.owner ? { holder: view.owner, key: view.key } : { holder: view };
-    devices.set(section, { place, fx });
+    devices.set(section, { place, fx, gid });
     title.draggable = true;
     title.title = 'Drag onto another track, the Master, a drum or another place in the chain. Ctrl or Alt drag copies it.';
-    title.ondragstart = start({ place, fx, section });
+    title.ondragstart = start({ place, fx, section, gid });
   }
 
   const here = () => state.selected || state.masterTrack;
@@ -154,17 +177,27 @@ const FxDrag = (() => {
   const samePlace = (a, b) => a.holder === b.holder && String(a.key) === String(b.key);
   const pinned = (el) => el.classList.contains('pinned');
 
-  // The width the dragged device leaves or needs, if it is taken out of `box`.
-  const room = (box) => drag.section.offsetWidth + (parseFloat(getComputedStyle(scrollerOf(box)).columnGap) || 3);
-  const takenFrom = (box, moving) => (el) => (moving && !pinned(drag.section) && drag.section.parentElement === box && follows(el, drag.section) ? room(box) : 0);
+  // What is on screen of the thing being dragged: a device, or a group's header and devices.
+  const sources = (box) => (drag.gid ? [...box.children].filter((el) => el.dataset.group === drag.gid) : [drag.section])
+    .filter((el) => el.parentElement === box);
+  const gapOf = (box) => parseFloat(getComputedStyle(scrollerOf(box)).columnGap) || 3;
+  // The width it leaves or needs.
+  const room = (box) => {
+    const all = drag.section.parentElement === box ? sources(box) : [drag.section];
+    return all.reduce((w, el) => w + el.offsetWidth + gapOf(box), 0);
+  };
+  const takenFrom = (box, moving) => {
+    const gone = moving ? sources(box).filter((el) => !pinned(el)) : [], gap = gone.length && gapOf(box);
+    return (el) => gone.reduce((w, source) => w + (follows(el, source) ? source.offsetWidth + gap : 0), 0);
+  };
 
   function slide(box, moving, anchor) {
-    const back = takenFrom(box, moving), width = room(box);
+    const back = takenFrom(box, moving), width = room(box), held = sources(box);
     for (const el of box.children) {
       if (pinned(el)) continue;
       const dx = (anchor && (el === anchor || follows(el, anchor)) ? width : 0) - back(el);
       el.classList.add('fxSlide');
-      el.classList.toggle('fxGone', moving && el === drag.section);
+      el.classList.toggle('fxGone', moving && held.includes(el));
       el.style.transform = dx ? `translateX(${dx}px)` : '';
       shifted.push(el);
     }
@@ -192,11 +225,20 @@ const FxDrag = (() => {
     const place = inSub ? { holder: state.selected, key: String(state.selected.subSel) } : { holder: here() };
     const wired = place.holder.wires && place.key === undefined;
     if (wired && moving && samePlace(place, drag.place)) return { blocked: true }; // the cables say the order
-    const before = wired ? undefined : kids.find((el) => {
-      const on = devices.get(el);
-      return on && samePlace(on.place, place) && !pinned(el) && !(moving && el === drag.section) && x < left(el) + el.offsetWidth / 2;
-    });
-    return { place, before: before && devices.get(before).fx, box, anchor: before || end };
+    const held = moving ? sources(box) : [];
+    const here_ = kids.filter((el) => { const on = devices.get(el); return on && samePlace(on.place, place) && !pinned(el) && !held.includes(el); });
+    // Groups don't go inside one another, so a group only goes between things.
+    const inside = (el) => el.dataset.group && !devices.get(el).gid;
+    const between = drag.gid ? here_.filter((el) => !inside(el)) : here_;
+    const before = wired ? undefined : between.find((el) => x < left(el) + el.offsetWidth / 2);
+    // In a group's box: in front of one of its devices, or on the further half of its last.
+    let join = null;
+    if (!drag.gid && !wired) {
+      const prev = here_[(before ? here_.indexOf(before) : here_.length) - 1];
+      const owner = before && inside(before) ? before : prev?.dataset.group && x <= left(prev) + prev.offsetWidth ? prev : null;
+      join = owner && devices.get(owner).fx.group;
+    }
+    return { place, before: before && devices.get(before).fx, join, box, anchor: before || end };
   }
 
   const copying = (e) => e.ctrlKey || e.altKey || e.metaKey;
@@ -233,11 +275,23 @@ const FxDrag = (() => {
     if (!to?.place) return;
     const place = to.place, copy = copying(event);
     const fx = what.fx;
-    if (!allowed(fx.type, place)) return status(`${Engine.FX[fx.type].name} can't go on one sound's own chain.`);
+    const moved = what.gid ? listOf(what.place).filter((f) => f.group?.id === what.gid) : [fx];
+    const barred = moved.find((f) => !allowed(f.type, place));
+    if (barred) return status(`${Engine.FX[barred.type].name} can't go on one sound's own chain.`);
     // (Moved along its own chain, places are counted as if it had been taken out.)
-    const list = listOf(place).filter((f) => copy || f !== fx);
+    const list = listOf(place).filter((f) => copy || !moved.includes(f));
     const at = to.before ? list.indexOf(to.before) : undefined;
-    const done = transfer(fx, what.place, place, { at: at < 0 ? undefined : at, copy, id: newId, macros: state.macros || [] });
+    const options = { at: at < 0 ? undefined : at, copy, id: newId, macros: state.macros || [] };
+    let done, regrouped = false;
+    if (what.gid) {
+      done = transferGroup(what.gid, what.place, place, options);
+      if (done && copy) FxGroup.renew(done.all);
+    } else {
+      done = transfer(fx, what.place, place, options);
+      const now = done ? done.fx : fx;
+      regrouped = (!!done || !copy) && FxGroup.setGroup(now, to.join || null);
+      if (!done && regrouped) done = { fx };
+    }
     if (!done) return;
     const holders = new Set([place, what.place].map((p) => p.holder));
     if (what.place.holder.wires && what.place.key === undefined) tidyWires(what.place.holder);
@@ -246,12 +300,12 @@ const FxDrag = (() => {
     chainChanged();
     lanes();
     const name = place.key === undefined ? place.holder.name : subLabel(place.holder, place.key);
-    status(`${Engine.FX[done.fx.type].name} ${copy ? 'copied' : 'moved'} to ${name}.${done.lostMods ? ' Its modulators don’t reach one sound’s own chain.' : ''}`);
+    status(`${what.gid ? done.fx.group.name : Engine.FX[done.fx.type].name} ${copy ? 'copied' : 'moved'} to ${name}.${done.lostMods ? ' Its modulators don’t reach one sound’s own chain.' : ''}`);
   });
 
   document.addEventListener('dragend', () => { drag = null; closeUp(); mark(null); });
 
-  return { transfer, clone, device };
+  return { transfer, transferGroup, clone, device };
 })();
 
 if (typeof module !== 'undefined') module.exports = FxDrag;
