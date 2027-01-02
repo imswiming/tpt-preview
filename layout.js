@@ -29,7 +29,7 @@ function edgeAt(event) {
   // (Not the lanes hidden behind the Master or the ruler.)
   if (event.target.closest('#outputLane, .rulerLane')) return undefined;
   return [...document.querySelectorAll('#main canvas')].find((c) => {
-    if (c.id === 'ruler' || c.id === 'output' || c.dataset.auto) return false;
+    if (c.id === 'ruler' || c.id === 'output' || c.id === 'gapLines' || c.dataset.auto || c.closest('.lane.folded')) return false;
     const box = (c.closest('.lane') || c).getBoundingClientRect();
     // A track's lane ends above its modulation curves.
     const below = c.closest('.lane') && c.closest('.lane').querySelector(':scope > .autoPanel');
@@ -126,6 +126,7 @@ const PANELS = ['lanes', 'curvesPanel', 'spectrumLane', 'gramLane'];
 // The spare room goes under the tracks, so the analysers stay down by the Master.
 const gap = document.createElement('div');
 gap.id = 'editorGap';
+gap.append(Object.assign(document.createElement('canvas'), { id: 'gapLines' }));
 function placeGap() {
   [...$('editor').children].filter((el) => el.id === 'lanes' || el.id === 'curvesPanel').pop().after(gap);
 }
@@ -167,6 +168,31 @@ $('editor').addEventListener('pointerdown', (down) => {
 
 applySizes();
 applyOrder();
+
+// The Master folds to one line too, by a double-click on its header.
+(() => {
+  const lane = $('outputLane');
+  const set = (folded) => {
+    lane.classList.toggle('folded', folded);
+    try { localStorage.setItem('master-fold', folded ? 'on' : 'off'); } catch (e) { /* not remembered */ }
+  };
+  try { if (localStorage.getItem('master-fold') === 'on') set(true); } catch (e) { /* open */ }
+  lane.querySelector('.head').addEventListener('dblclick', () => { set(!lane.classList.contains('folded')); redraw(); });
+})();
+
+// The hit markers on or off, from the header's Menu (menu.js moves the button there).
+(() => {
+  const button = make('button', { id: 'hitsToggle', title: 'Show or hide the hit markers on the tracks and the ruler' });
+  const label = () => { button.textContent = hitMarks ? 'Hide hit markers' : 'Show hit markers'; };
+  button.onclick = () => {
+    hitMarks = !hitMarks;
+    try { localStorage.setItem('hit-marks', hitMarks ? 'on' : 'off'); } catch (e) { /* not remembered */ }
+    label();
+    draw();
+  };
+  label();
+  $('status').before(button);
+})();
 
 // The whole screen for the app, and back (Esc also leaves).
 (() => {

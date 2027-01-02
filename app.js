@@ -1170,6 +1170,17 @@ function wave(g, data, w, h, colour, from = 0, sign = 1) {
 
 const merged = (a, b) => (b && b.length ? [...(a || []), ...b] : a);
 
+// The hit markers can be put out of sight (the hits themselves are found and used as ever).
+let hitMarks = (() => { try { return localStorage.getItem('hit-marks') !== 'off'; } catch (e) { return true; } })();
+
+// The beat lines, loop ends and playback bar through the empty room under the tracks.
+function drawGap() {
+  const canvas = $('gapLines');
+  if (!canvas || !canvas.clientHeight) return;
+  const { g, w, h } = fit(canvas);
+  marks(g, w, h, [], []);
+}
+
 function marks(g, w, h, hits = state.onsets, ignored = state.ignored) {
   beatLines(g, w, h);
   // The loop: only its two ends, so the lanes keep their own colour (the ruler shows its length).
@@ -1179,7 +1190,7 @@ function marks(g, w, h, hits = state.onsets, ignored = state.ignored) {
   }
   // (One clicked out of the transient designer's use is a faint dashed line.)
   const slack = 0.02 * state.sr;
-  for (const o of hits) {
+  for (const o of hitMarks ? hits : []) {
     const x = xOf(o, w);
     if (!Triggers.near(ignored, o, slack)) { g.fillStyle = 'rgba(255, 190, 70, .55)'; g.fillRect(x, 0, 1, h); continue; }
     g.fillStyle = 'rgba(150, 160, 175, .6)';
@@ -1201,7 +1212,7 @@ function paint() {
   Frame.ask(paintRuler);
   // With nothing loaded there is only the tempo to show. (A frame can come before every script has.)
   if (!state.tracks.length) return;
-  for (const picture of [drawOutput, drawSpectrum, drawSpectrogram, drawEq, drawCurves, drawRoll]) Frame.ask(picture);
+  for (const picture of [drawGap, drawOutput, drawSpectrum, drawSpectrogram, drawEq, drawCurves, drawRoll]) Frame.ask(picture);
   if (typeof drawAuto === 'function') Frame.ask(drawAuto);
   Frame.ask(paintLanes);
 }
@@ -1251,14 +1262,14 @@ function paintRuler() {
     ruler.g.fillRect(a, ruler.h - 4 * r, b - a, 4 * r);
     for (const x of [a, b - 2 * r]) ruler.g.fillRect(x, 0, 2 * r, ruler.h);
   }
-  for (const o of rulerHits()) {
+  for (const o of hitMarks ? rulerHits() : []) {
     const out = Triggers.near(state.ignored, o, 0.02 * state.sr), x = xOf(o, ruler.w) - 3 * ruler.ratio, size = 7 * ruler.ratio;
     ruler.g.fillStyle = out ? '#6b7380' : '#ffbe46';
     ruler.g.fillRect(x, 0, size, size);
     if (out) ruler.g.clearRect(x + ruler.ratio, ruler.ratio, size - 2 * ruler.ratio, size - 2 * ruler.ratio);
   }
   ruler.g.fillStyle = '#4ade80'; // the hits a transient designer has been given
-  for (const o of Triggers.picked()) ruler.g.fillRect(xOf(o, ruler.w) - ruler.ratio, 8 * ruler.ratio, 2 * ruler.ratio, 5 * ruler.ratio);
+  for (const o of hitMarks ? Triggers.picked() : []) ruler.g.fillRect(xOf(o, ruler.w) - ruler.ratio, 8 * ruler.ratio, 2 * ruler.ratio, 5 * ruler.ratio);
   ruler.g.fillStyle = '#98a0ab';
   ruler.g.font = `${11 * ruler.ratio}px system-ui`;
   // Beat numbers instead of seconds: bar.beat, with quarters of a beat when zoomed in.
@@ -1377,10 +1388,17 @@ function lanes() {
       row.append(b);
       return b;
     };
-    button(track.fold ? '▸' : '▾', false, () => { track.fold = !track.fold; lanes(); }, track.fold ? 'Unfold this track' : 'Fold this track small').className = 'foldBtn';
+    // Folding: this track, or with Alt all of them, as this one goes.
+    const fold = (all) => {
+      const to = !track.fold;
+      for (const t of all ? state.tracks : [track]) t.fold = to;
+      lanes();
+    };
+    const foldButton = button(track.fold ? '▸' : '▾', false, (event) => fold(event.altKey), `${track.fold ? 'Unfold this track' : 'Fold this track to one line'} (also double-click the header; Alt: all tracks)`);
+    foldButton.className = 'foldBtn';
     const refresh = () => { lanes(); audioChanged(); };
-    button(multi ? 'Ref' : 'Use', index === state.reference, () => { state.reference = index; lanes(); changed(true); },
-      multi ? 'Line the other tracks up with this one' : 'Work on this track');
+    // (With several playing, the one the others line up with is picked in the track's right-click menu.)
+    if (!multi) button('Use', index === state.reference, () => { state.reference = index; lanes(); changed(true); }, 'Work on this track');
     if (multi) {
       const flip = (key) => (event) => { switched(state.tracks, track, (t) => t[key], event).forEach((on, i) => { state.tracks[i][key] = on; }); refresh(); };
       button('M', track.mute, flip('mute'), 'Mute only this track; Shift+click for several').classList.add('keep');
@@ -1396,7 +1414,7 @@ function lanes() {
       lanes();
     }, 'Play only this track from the computer keyboard (Shift+click for several): A to ; for notes, Z and X for the octave');
     if (!track.midi) button('Ø', track.invert, () => { track.invert = !track.invert; lanes(); changed(index === state.reference); }, 'Flip polarity');
-    button('✕', false, () => remove(index), 'Remove');
+    const removeButton = button('✕', false, () => remove(index), 'Remove');
     const gain = document.createElement('input');
     gain.type = 'range';
     gain.knobDefault = 1;
@@ -1411,9 +1429,11 @@ function lanes() {
     const moved = track.offset ? `Moved ${((track.offset / state.sr) * 1000).toFixed(2)} ms. ` : '';
     const after = multi && track.slide ? `Shifted ${((track.slide / state.sr) * 1000).toFixed(2)} ms. ` : '';
     const hitCount = track.hits && track.hits.length ? `${track.hits.length} hits. ` : '';
-    info.textContent = moved + after + hitCount + (track.info || (multi && index === state.reference ? 'Reference' : ''));
+    info.textContent = moved + after + hitCount + (track.info || '');
     info.title = info.textContent; // (cut off when long)
-    head.append(name, row, gain, ...(typeof autoToggle === 'function' ? [autoToggle(track)] : []), info);
+    const side = make('div', { className: 'side' }, foldButton, removeButton, gain);
+    head.append(side, name, row, info, ...(typeof autoToggle === 'function' ? [autoToggle(track)] : []));
+    head.ondblclick = (event) => { if (!event.target.closest('button, input, label, select, .knob')) fold(event.altKey); };
     head.oncontextmenu = (event) => {
       if (!event.target.closest('.knob') && event.target !== gain) {
         if (!event.defaultPrevented) TrackMenu.open(event, track);
@@ -1427,6 +1447,8 @@ function lanes() {
     };
     Replay.head(track, head);
     if (typeof UnmixUI !== 'undefined') UnmixUI.lane(head, track);
+    const combine = head.querySelector(':scope > label');
+    if (combine) side.append(combine);
 
     const canvas = document.createElement('canvas');
     canvas.dataset.index = index;

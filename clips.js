@@ -6,6 +6,7 @@
 
 const clipUi = { picked: new Set(), range: null, drag: null, board: [], notes: null };
 const CLIP_BAR = 15; // height of a clip's title bar, in screen pixels
+const clipBar = (track) => (track.fold ? 5 : CLIP_BAR); // (a sliver on a folded track)
 
 // The clips of a track, made from its recording the first time they are needed.
 function clipsOf(track) {
@@ -120,7 +121,7 @@ function drawClips(g, w, h, track) {
     g.fillRect(Math.max(0, Math.min(w - wide, xOf(grip.at, w) - wide / 2)), 0, wide, h);
   };
   if (track.midi) return drawGrip();
-  const ratio = window.devicePixelRatio || 1, bar = CLIP_BAR * ratio, shift = track.offset;
+  const ratio = window.devicePixelRatio || 1, bar = clipBar(track) * ratio, shift = track.offset;
   const box = (clip, at, alpha, chosen) => {
     const x = xOf(at + shift, w), width = xOf(at + shift + clip.len, w) - x;
     if (x > w || x + width < 0) return;
@@ -138,7 +139,7 @@ function drawClips(g, w, h, track) {
       g.lineWidth = 2 * ratio;
       g.strokeRect(x + ratio, ratio, Math.max(1, width - 3 * ratio), h - 2 * ratio);
     }
-    if (width > 40 * ratio) {
+    if (width > 40 * ratio && !track.fold) {
       g.fillStyle = '#d1d2d3';
       g.font = `${10 * ratio}px system-ui`;
       g.save();
@@ -176,7 +177,7 @@ function hit(canvas, track, event) {
       if (off < (within ? Math.min(near, c.len / 3) : near) && far < best) { edge = [c, side]; best = far; }
     }
   }
-  return { at, clip: edge ? edge[0] : clips.find((c) => at >= c.at && at < c.at + c.len), edge: edge && edge[1], bar: event.clientY - rect.top < CLIP_BAR };
+  return { at, clip: edge ? edge[0] : clips.find((c) => at >= c.at && at < c.at + c.len), edge: edge && edge[1], bar: event.clientY - rect.top < clipBar(track) };
 }
 
 // Right-click on the selection or on a clip.
@@ -203,7 +204,7 @@ function onSelection(canvas, track, event) {
   const range = clipUi.range;
   if (!range || range.track !== track) return false;
   const when = sampleAt(canvas, event), near = (state.view.length / canvas.getBoundingClientRect().width) * 6;
-  const inBar = !track.midi && event.clientY - canvas.getBoundingClientRect().top < CLIP_BAR;
+  const inBar = !track.midi && event.clientY - canvas.getBoundingClientRect().top < clipBar(track);
   return !inBar && when >= range.from - near && when < range.to + near;
 }
 

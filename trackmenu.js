@@ -80,7 +80,9 @@ const TrackMenu = (() => {
     event.preventDefault();
     closeModMenu();
     const item = (textContent, run) => make('button', { textContent, onclick: () => { closeModMenu(); run(); } });
+    const index = state.tracks.indexOf(track);
     modMenuBox = make('div', { className: 'modMenu' },
+      ...(state.mode === 'multi' ? [item(`${index === state.reference ? '✓ ' : ''}Set as reference`, () => { state.reference = index; lanes(); changed(true); })] : []),
       item('Duplicate', () => duplicate(track)),
       item('Delete', () => remove(state.tracks.indexOf(track))));
     Object.assign(modMenuBox.style, { left: `${Math.min(event.clientX, innerWidth - 220)}px`, top: `${event.clientY}px` });

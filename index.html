@@ -181,7 +181,7 @@
   body.multi .device label.check.only-multi { display: flex; }
   body.multi .device .only-single { display: none; }
   input[type=range] { accent-color: var(--accent); }
-  .lane.selected > .head { box-shadow: inset 3px 0 0 var(--accent); background: #2a2f38; }
+  .lane.selected > .head { background: #2a2f38; }
   .lane.folded > .head { flex-direction: row; align-items: center; padding-top: 3px; padding-bottom: 3px; }
   .lane.folded > .head > :not(.name):not(.row):not(.meter) { display: none; }
   .lane.folded > .head > .name { flex: 1; min-width: 0; }
@@ -805,13 +805,31 @@
   /* The little maps below stand in for these scroll bars (the wheel still scrolls). */
   #dockTabs ~ #dock, #nvTime { scrollbar-width: none; }
   /* A track's row is as tall as its picture: the header is laid out to fit, not to stretch it. */
-  #lanes > .lane:not(.folded) > .head:first-child { flex-direction: row; flex-wrap: wrap; align-content: flex-start; align-items: center; gap: 2px 3px; padding-top: 3px; padding-bottom: 3px; }
-  #lanes > .lane:has(> canvas) > .head { contain: size; overflow: hidden; min-height: 0; }
-  #lanes > .lane:not(.folded) > .head > .name, #lanes > .lane:not(.folded) > .head > .row { flex: 0 0 100%; }
-  #lanes > .lane:not(.folded) > .head > small { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
-  #lanes > .lane:not(.folded) > .head > label { font-size: 11px; white-space: nowrap; }
-  #lanes > .lane:not(.folded) > .head > .row { gap: 2px; }
-  #lanes > .lane:not(.folded) > .head > .row > button { padding: 1px 5px; min-width: 22px; }
+  #lanes > .lane:has(> canvas) > .head { contain: size; overflow: hidden; min-height: 0; gap: 2px; }
+  /* Fold, remove, volume and Combine stand in a narrow column down the left edge. */
+  #lanes > .lane > .head:has(> .side) { padding-top: 3px; padding-bottom: 3px; padding-left: 36px; }
+  .head > .side { position: absolute; left: 5px; top: 3px; bottom: 2px; width: 26px; display: flex; flex-direction: column; align-items: center; gap: 2px; overflow: hidden; }
+  .head > .side > * { flex: none; }
+  .head > .side > button { padding: 0; width: 22px; height: 18px; line-height: 16px; font-size: 11px; }
+  .head > .side > label { font-size: 0; line-height: 0; }
+  .head > .side > label input { margin: 0; }
+  #lanes > .lane > .head > small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; min-height: 0; flex: none; }
+  #lanes > .lane > .head > .row { gap: 2px; flex: none; }
+  #lanes > .lane > .head > .row > button { padding: 1px 5px; min-width: 22px; }
+  #lanes > .lane > .head > .autoToggle { order: 9; margin-top: auto; align-self: flex-end; flex: none; }
+  /* A folded track is one slim line: arrow, name, M, S and a sliver of its picture. */
+  #lanes > .lane.folded > canvas[data-index] { height: 24px !important; }
+  #lanes > .lane.folded > .head { flex-direction: row; align-items: center; gap: 4px; padding: 0 22px 0 5px; }
+  #lanes > .lane.folded > .head > .side { display: flex; position: static; order: -1; width: 22px; }
+  #lanes > .lane.folded > .head > .side > :not(.foldBtn) { display: none; }
+  #lanes > .lane.folded > .head > .name { font-size: 12px; }
+  #lanes > .lane.folded > .head button { height: 18px; padding: 0 4px; font-size: 11px; line-height: 16px; }
+  #lanes > .lane.folded > .head .meter { top: 2px; bottom: 2px; }
+  #outputLane.folded #output { height: 24px !important; }
+  #outputLane.folded small { display: none; }
+  /* The beat lines carry on through the room under the tracks. */
+  #editor > #editorGap { position: relative; pointer-events: none; }
+  #gapLines { position: absolute; left: 210px; top: 0; width: calc(100% - 210px); height: 100%; }
   #dockFoot { flex: none; display: flex; justify-content: flex-end; gap: 6px; padding: 3px 8px; background: var(--panel); border-top: 1px solid #000; }
   #dockFoot canvas { height: 24px; width: min(240px, 40vw); background: #15181d; border: 1px solid #000; border-radius: 3px; cursor: pointer; touch-action: none; }
   #dockFoot canvas[hidden] { display: none; }
@@ -866,8 +884,6 @@
   html[data-theme="dark"] .lane > .head { background: #192133; }
   html[data-theme="dark"] .lane.audioLane > canvas { background: #132e4c; }
   html[data-theme="dark"] .lane.midiLane > canvas { background: #181e2e; }
-  html[data-theme="dark"] .lane.audioLane > .head { box-shadow: inset 3px 0 0 #1fb6ee; }
-  html[data-theme="dark"] .lane.midiLane > .head { box-shadow: inset 3px 0 0 #f29d2c; }
   html[data-theme="dark"] .lane.selected > .head { background: #252e42; }
   html[data-theme="dark"] .head .meter i { background: linear-gradient(to top, #1c7fae 0, #29b6ec 68%, #ffcd28 84%, #ff8a2a 93%, #ff4d4d); }
   html[data-theme="dark"] .head .meter i.over { background: #ff4d4d; }
