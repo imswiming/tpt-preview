@@ -28,16 +28,21 @@ const peaksAt = (chs, at, gain) => [0, 1].map((c) => {
 // What each track and the master are putting out now. The live player says; when a finished mix is
 // being played there are no separate tracks in it, so theirs are read from their own audio.
 function meterLevels() {
-  if (!source) return { tracks: state.tracks.map(() => [0, 0]), master: [0, 0] };
+  // (Notes played by hand: each track's from the keys, over whatever the song has.)
+  const keys = Instruments.live(), speakers = LiveTap.level();
+  const most = (a, b) => [Math.max(a[0], b[0]), Math.max(a[1], b[1])];
+  const byHand = (t, levels) => Object.entries(keys?.stems || {})
+    .reduce((sum, [id, l]) => (id.split('|').pop() === String(t.id) ? most(sum, l) : sum), levels);
+  if (!source) return { tracks: state.tracks.map((t) => byHand(t, [0, 0])), master: speakers };
   const at = Math.round(position()), said = source.live && source.levels;
   const solo = state.tracks.some((t) => t.solo);
   return {
-    tracks: state.tracks.map((t) => {
+    tracks: state.tracks.map((t) => byHand(t, (() => {
       if (said && said.stems[t.id]) return said.stems[t.id];
       if (t.mute || (solo && !t.solo) || !t.processed) return [0, 0];
       return peaksAt(t.processed, at, t.gain);
-    }),
-    master: said ? said.out : made.heard ? peaksAt(made.heard, at, 1) : [0, 0],
+    })())),
+    master: most(speakers, said ? said.out : made.heard ? peaksAt(made.heard, at, 1) : [0, 0]),
   };
 }
 

@@ -51,9 +51,16 @@ const SpectrumFx = (() => {
 
   // The sound at the device: { sound: [channels], at, live }, or null if not known yet.
   const finished = () => (made.heard ? { sound: made.heard, at: position(), live: false } : null);
+  // What has just come out, as a signal to draw.
+  const just = (data, size) => (data ? { sound: [data], at: data.length - size / 2, live: true } : null);
   function signal(track, fx, mine, size) {
     // The one that shows the Master's output listens to the finished mix: what you hear.
-    if (fx === output) return finished();
+    if (fx === output) return (LiveTap.live() && just(LiveTap.sound(), size)) || finished();
+    // Notes played by hand: what the keys' own stage here hears, else (stopped) the speakers.
+    const keys = fx.on && Instruments.live();
+    const held = keys && Object.keys(keys.taps || {}).find((sid) => sid.startsWith(`${fx.id}.spectrum`));
+    if (held) return just(keys.taps[held], size);
+    if (!keys && !source && LiveTap.live()) return just(LiveTap.sound(), size);
     const taps = !track.owner && typeof source !== 'undefined' && source && source.live && source.levels && source.levels.taps;
     if (taps && fx.on) {
       const name = Object.keys(taps).find((sid) => sid.startsWith(`${fx.id}.spectrum`));
@@ -235,7 +242,7 @@ const SpectrumFx = (() => {
     }
     const took = performance.now() - began;
     // (Never more than a fifth of the time, however many there are.)
-    timer = setTimeout(tick, Math.max(typeof source !== 'undefined' && source ? 33 : 150, took * 4));
+    timer = setTimeout(tick, Math.max(typeof source !== 'undefined' && (source || LiveTap.live()) ? 33 : 150, took * 4));
   }
   const wake = () => { if (!timer) timer = setTimeout(tick, 0); };
 

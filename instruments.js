@@ -110,10 +110,15 @@ const Instruments = (() => {
     if (!made) {
       const node = new AudioWorkletNode(audioContext, 'keys', { numberOfInputs: 0, outputChannelCount: [2] });
       node.connect(audioContext.destination);
+      node.port.onmessage = ({ data }) => { if (data.levels) told = { ...data.levels, when: performance.now() }; };
       nodes.set(audioContext, (made = { node, sent: new Set(), used: new Map(), routed: new Set() }));
     }
     return made;
   }
+
+  // What the keys are putting out now ({ stems, out, fx, taps }), or null if they are quiet.
+  let told = null;
+  const live = () => (told && performance.now() - told.when < 150 && Math.max(...told.out) > 1e-4 ? told : null);
 
   // Sends a message, with any recording the node doesn't have yet, and forgets those no longer used.
   function tell(to, track, buffers, message) {
@@ -188,5 +193,5 @@ const Instruments = (() => {
   };
   for (const type of ['pointerdown', 'keydown']) addEventListener(type, ready, true);
 
-  return { plays, spec, playing, press, ring, moved, route };
+  return { plays, spec, playing, press, ring, moved, route, live };
 })();

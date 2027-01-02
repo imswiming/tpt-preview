@@ -1343,6 +1343,13 @@
     let peaks = { stems: {}, out: [0, 0] }; // the loudest of each since last asked, for the meters
     let later = []; // [sample, track, left, right]: levels read ahead of what is being heard
     let keep = HISTORY, ahead = 0; // samples each node keeps; the longest look-ahead in the graph
+    // Where asked (the keys), each effect's own peak is kept too, for its meter: named by the
+    // effect's id, or `inst:` and the track's for what comes out of its instrument.
+    let watching = false;
+    const watchedAs = (name) => {
+      const inst = /^keys t(.+)$/.exec(name), stage = /\/([^/.]+)\.[^/]*$/.exec(name);
+      return inst ? `inst:${inst[1]}` : stage ? stage[1] : undefined;
+    };
     const loudest = (held, block) => {
       for (let c = 0; c < 2; c++) {
         const ch = block[c];
@@ -1406,6 +1413,7 @@
 
     function produce(node, n) {
       const block = node.reader ? node.reader(n) : node.stage ? node.stage.pull(n) : mix(node, n);
+      if (watching && node.of !== undefined) loudest(node.peak || (node.peak = [0, 0]), block);
       let size = node.ring[0].length;
       let low = node.produced;
       for (const reader of node.readers) low = Math.min(low, reader.consumed);
@@ -1546,7 +1554,7 @@
         if (node && (node.type !== spec.type || inputs.some((i) => !node.wires.some((w) => w.from === i.from) && hears(i.from, node)))) node = null;
         const fresh = !node;
         if (fresh) {
-          node = { type: spec.type, wires: [], readers: [], consumed: 0, produced: 0, ring: [new Float32Array(32768), new Float32Array(32768)], copy: scratch(), total: scratch() };
+          node = { type: spec.type, of: watchedAs(spec.key), wires: [], readers: [], consumed: 0, produced: 0, ring: [new Float32Array(32768), new Float32Array(32768)], copy: scratch(), total: scratch() };
           made.push([node, spec]);
         }
         const claimed = new Set();
@@ -1646,10 +1654,12 @@
       front: () => { const sum = nodes.get('sum'); return sum ? sum.consumed : 0; },
       // The longest look-ahead in the graph, in samples: how late a setting before it is heard.
       latency: () => ahead,
+      watch() { watching = true; },
       levels() {
         const said = peaks;
         peaks = { stems: {}, out: [0, 0] };
         for (const node of nodes.values()) {
+          if (node.peak) { (said.fx || (said.fx = {}))[node.of] = node.peak; node.peak = null; }
           if (!node.stage || !node.stage.tap) continue;
           const [sid, data] = node.stage.tap();
           (said.taps || (said.taps = {}))[sid] = data;
@@ -1684,6 +1694,8 @@
         const player = (this.player = createPlayer(root.DSP, root.sampleRate));
         player.add('silence', [new Float32Array(1), new Float32Array(1)]);
         player.start(0, null);
+        player.watch();
+        this.since = 0; // samples since the levels were last told
         this.quiet = Infinity; // samples of silence since the last note: past a few seconds, it rests
         this.port.onmessage = ({ data }) => {
           for (const [key, value] of data.add || []) player.add(key, value);
@@ -1707,6 +1719,11 @@
           for (let i = 0; !loud && i < n; i++) if (Math.abs(block[c][i]) > 1e-5) loud = true;
         }
         this.quiet = loud ? 0 : this.quiet + n;
+        this.since += n;
+        if (this.since >= 2048 && this.quiet < root.sampleRate / 2) {
+          this.since = 0;
+          this.port.postMessage({ levels: this.player.levels() });
+        }
         return true;
       }
     });

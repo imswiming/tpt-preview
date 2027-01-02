@@ -117,7 +117,7 @@ const FxMeter = (() => {
   function draw() {
     const now = performance.now(), seconds = Math.min(0.1, (now - last) / 1000);
     last = now;
-    const at = source ? position() : -1;
+    const at = source ? position() : -1, keys = Instruments.live(), heard = !!source || !!keys;
     let lit = false;
     for (const d of devices()) {
       const meter = d.querySelector(':scope > .fxMeter');
@@ -125,9 +125,10 @@ const FxMeter = (() => {
       const box = meter.getBoundingClientRect();
       if (box.right < 0 || box.left > innerWidth || !box.height) continue;
       const env = at < 0 ? null : envOf(d);
+      const key = d.meterOf.fx ? d.meterOf.fx.id : `inst:${d.meterOf.view.id}`, byHand = keys?.fx?.[key];
       const was = shown.get(meter) || shown.set(meter, [{ h: 0, hold: 0, age: 0 }, { h: 0, hold: 0, age: 0 }]).get(meter);
       was.forEach((s, c) => {
-        const v = env ? env[c][Math.floor((at - env[c].from) / HOP)] || 0 : 0;
+        const v = Math.max(env ? env[c][Math.floor((at - env[c].from) / HOP)] || 0 : 0, byHand ? byHand[c] : 0);
         const h = Math.max(0, Math.min(1, 1 - (20 * Math.log10(v + 1e-9)) / FLOOR));
         s.h = Math.max(h, s.h - seconds * 0.9);
         s.age += seconds;
@@ -135,17 +136,17 @@ const FxMeter = (() => {
         const bar = meter.children[c];
         bar.firstChild.style.clipPath = `inset(${(1 - s.h) * 100}% 0 0 0)`;
         bar.lastChild.style.bottom = `${s.hold * 100}%`;
-        bar.lastChild.hidden = !s.hold || !source;
-        bar.classList.toggle('over', !!s.over && !!source);
+        bar.lastChild.hidden = !s.hold || !heard;
+        bar.classList.toggle('over', !!s.over && heard);
         if (s.h > 0) lit = true;
       });
     }
-    awake = !!source || lit;
+    awake = heard || lit;
     if (awake) requestAnimationFrame(draw);
   }
   const wake = () => { if (!awake) { awake = true; last = performance.now(); requestAnimationFrame(draw); } };
 
   setInterval(() => { if (!document.hidden) { look(); if (source) wake(); } }, 400);
   new MutationObserver(wake).observe(document.getElementById('play'), { childList: true });
-  return { look, envOf };
+  return { look, envOf, wake };
 })();

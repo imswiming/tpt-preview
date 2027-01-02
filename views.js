@@ -275,12 +275,14 @@ function spectrumNow() {
   if (!$('specOn').checked) return;
   if (!$('specPeak').checked && !Frame.visible($('spectrum'), drawSpectrum)) return; // peak hold listens unseen
   const { g, w, h, ratio } = fit($('spectrum'));
-  if (!made.equalised || !w) return;
+  // A note played by hand is shown as it comes out, in place of the song at the playhead.
+  const now = LiveTap.live() ? LiveTap.sound() : null;
+  if (!(made.equalised || now) || !w) return;
   const at = !source && !position() ? state.onsets[0] || 0 : position();
   const size = Number($('specBlock').value);
-  const pre = !eq.fx && eqPreviewing() ? eqPreview(at, size) : null;
-  const on = $('spectral').checked && (pre ? pre.shaped : made.shaped);
-  const eqTrack = pre ? pre.track : made.equalised, eqAt = pre ? pre.at : at;
+  const pre = !now && !eq.fx && eqPreviewing() ? eqPreview(at, size) : null;
+  const on = !now && $('spectral').checked && (pre ? pre.shaped : made.shaped);
+  const eqTrack = now ? [now] : pre ? pre.track : made.equalised, eqAt = now ? now.length - size / 2 : pre ? pre.at : at;
   const before = Frame.analyse(eqTrack, state.sr, eqAt, size);
   const after = on
     ? Frame.analyse(pre ? pre.shaped : made.shaped, state.sr, eqAt, size)
