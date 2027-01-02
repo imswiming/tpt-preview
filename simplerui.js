@@ -457,18 +457,46 @@ const SimplerUI = (() => {
   // ------------------------------------------------------------ the ways of playing
 
   const modeOf = (s) => (s.slicing === 'pads' ? 'pads' : s.slicing !== 'off' ? 'slice' : s.mode === 'once' ? 'oneshot' : 'classic');
+  // Rows are slices in Slice and Pads and pitches otherwise, so each has notes of its own: the other
+  // kind is put by, not lost, and comes back on the way back.
   function choose(track, mode) {
     const s = track.sample, was = modeOf(s);
     if (mode === was) return;
+    asking = null;
+    open = null;
     const how = mode === 'pads' ? 'pads' : mode === 'slice' ? 'hits' : 'off';
-    const remap = (how === 'off') !== (s.slicing === 'off');
-    guard(track, track.notes.length && remap, 'Rows mean slices in Slice and Pads, and pitches otherwise: switching clears this track’s notes.', () => {
-      const own = s.mode;
-      if (how !== s.slicing && !(how === 'hits' && was === 'slice')) setSlicing(track, how);
-      if (mode === 'classic') s.mode = own === 'loop' ? 'loop' : 'held';
-      if (mode === 'oneshot') s.mode = 'once';
-      again(track);
-    });
+    const remap = (how === 'off') !== (s.slicing === 'off'), own = s.mode, before = track.notes;
+    if (how !== s.slicing) {
+      if (!s.data.length && how !== 'pads' && !(s.pads || []).some(Boolean)) { status('Load a sound onto a pad first.'); return; }
+      setSlicing(track, how);
+    }
+    let said = '';
+    // One sound with only one hit in it is cut into equal parts, so that there is something to see.
+    if (mode === 'slice' && s.slices.length <= 2) {
+      s.slicing = '8';
+      cut(s);
+      said = 'Only one hit was found, so the sound is cut into 8 equal parts (change it under Slicing). ';
+    }
+    if (mode === 'classic') s.mode = own === 'loop' ? 'loop' : 'held';
+    if (mode === 'oneshot') s.mode = 'once';
+    if (remap) {
+      const back = s.otherNotes;
+      if (before.length) s.otherNotes = before; else delete s.otherNotes;
+      if (back) { track.notes = back; if (before.length) said += 'This way of playing has its own notes back. '; }
+      else if (how === 'off') track.notes = [];
+      else {
+        // Notes that played the whole sound become one for each slice, where it was: it sounds as before.
+        const beats = (fraction) => ((fraction * s.data.length) / s.sr) * (grid().bpm / 60);
+        const list = how === 'pads' ? [{ n: 0, at: [s.start, s.end] }] : SamplerFx.ordered(s);
+        track.notes = before.filter((n) => n.pitch === s.root).flatMap((n) => list.map(({ n: k, at: [a, b] }) => ({
+          pitch: Midi.SLICE_BASE + k, start: n.start + beats(a - s.start), length: Math.max(1 / 32, Math.min(beats(b - a), n.length - beats(a - s.start))),
+        })).filter((x) => x.start < n.start + n.length - 1e-6));
+        if (before.length) said += 'The notes now play the slices in order; the old ones come back with Classic or 1-Shot.';
+      }
+    }
+    if (said) status(said.trim());
+    again(track);
+    showRoll();
   }
 
   function slicer(track) {
@@ -537,6 +565,10 @@ const SimplerUI = (() => {
           button('Try a demo clap', () => setSample(track, Synth.trim(Demo.claps(48000, 1), 48000), 48000, 'Demo clap')),
           button('Drum pads', () => { track.sample = emptySampler(); track.notes = []; notesChanged(track); showChain(); showRoll(); }), file));
     }
+    // (A project saved long ago may lack some of these.)
+    s.slicing = s.slicing || 'off';
+    s.start = s.start ?? 0;
+    s.end = s.end ?? 1;
     const mode = modeOf(s);
     const modes = make('div', { className: 'spModes' }, ...[['classic', '⟲', 'Classic'], ['oneshot', '→', '1-Shot'], ['slice', '┆┆', 'Slice'], ['pads', '▦', 'Pads']].map(([key, icon, label]) =>
       make('button', { className: mode === key ? 'on' : '', onclick: () => choose(track, key) }, make('b', { textContent: icon }), label)));
