@@ -254,7 +254,7 @@ const SimplerUI = (() => {
     const s = track.sample;
     if (!canvas.clientWidth) return;
     const { g, w, h } = fit(canvas), d = window.devicePixelRatio || 1, n = s.data.length, top = 13 * d, mid = (h + top) / 2, half = (h - top) / 2;
-    g.fillStyle = '#15181d';
+    g.fillStyle = laneColour();
     g.fillRect(0, 0, w, h);
     // Beats at the song's tempo, counted from where the sound starts.
     const oneBeat = ((60 / grid().bpm) * s.sr) / n, from = s.start || 0;

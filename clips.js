@@ -355,13 +355,22 @@ function onSelection(canvas, track, event) {
   return !inBar && when >= range.from - near && when < range.to + near;
 }
 
+// Whether a press is on the title bar of a clip, over the selected stretch: dragging from there
+// takes just the selected piece, cut out of its clip.
+function onSelectedBar(canvas, track, event) {
+  const range = clipUi.range;
+  if (!range || range.track !== track || track.midi) return false;
+  const found = hit(canvas, track, event), when = sampleAt(canvas, event);
+  return !!found.clip && found.bar && !found.edge && when >= range.from && when < range.to;
+}
+
 function clipDown(canvas, track, down) {
   const found = track.midi ? { at: sampleAt(canvas, down) - track.offset, clip: null, edge: null, bar: false } : hit(canvas, track, down);
   const when = found.at + track.offset;
-  const onIt = onSelection(canvas, track, down), range = onIt ? clipUi.range : null;
+  const onIt = onSelection(canvas, track, down), byBar = onSelectedBar(canvas, track, down), range = onIt || byBar ? clipUi.range : null;
   const near = (state.view.length / canvas.getBoundingClientRect().width) * 6;
   // An end of the selection being pulled (the nearer one, when it is very short).
-  const end = range && (Math.abs(when - range.from) < near || Math.abs(when - range.to) < near)
+  const end = range && !byBar && (Math.abs(when - range.from) < near || Math.abs(when - range.to) < near)
     ? (Math.abs(when - range.from) < Math.abs(when - range.to) ? 'from' : 'to') : null;
   const inRange = !!range && !end && when >= range.from && when < range.to;
   const free = (e) => (e.altKey ? sampleAt(canvas, e) : snap(sampleAt(canvas, e), canvas.clientWidth));
@@ -545,7 +554,8 @@ function dropRange(range, drag, copy) {
 const hoverLane = (canvas, track) => (event) => {
   const range = clipUi.range;
   let cursor = '';
-  if (onSelection(canvas, track, event)) {
+  if (onSelectedBar(canvas, track, event)) cursor = 'grab';
+  else if (onSelection(canvas, track, event)) {
     const when = sampleAt(canvas, event), near = (state.view.length / canvas.clientWidth) * 6;
     cursor = Math.abs(when - range.from) < near || Math.abs(when - range.to) < near ? 'ew-resize' : 'grab';
   }

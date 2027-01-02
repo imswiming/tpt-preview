@@ -1631,8 +1631,13 @@ function drawRoll() {
   const pitches = rollPitches(track), rh = h / pitches.length, drums = named(track);
   pitches.forEach((p, i) => {
     const black = !drums && [1, 3, 6, 8, 10].includes(p % 12);
-    g.fillStyle = black || (drums && i % 2) ? '#191c21' : '#20242b';
+    // The arrangement's own colour; the black keys' rows (or every other drum) a little darker.
+    g.fillStyle = laneColour();
     g.fillRect(0, i * rh, w, rh - 1);
+    if (black || (drums && i % 2)) {
+      g.fillStyle = 'rgba(0, 0, 0, .14)';
+      g.fillRect(0, i * rh, w, rh - 1);
+    }
   });
   // Shaded beats and the grid's lines.
   const left = sampleToBeats(rollView().start);

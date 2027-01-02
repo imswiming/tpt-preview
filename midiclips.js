@@ -516,6 +516,8 @@ const MidiClips = (() => {
     }
     if (e.button !== 0 || e.shiftKey) return false;
     const found = hitAt(canvas, track, e);
+    // A title bar over the selected stretch drags just that piece (clips.js does it).
+    if (found.title && !found.edge && onSelection(canvas, track, e)) return false;
     if (!found.clip || (!found.title && !found.edge)) {
       if (picked) { picked = null; draw(); }
       return false;

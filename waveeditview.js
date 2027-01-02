@@ -41,6 +41,9 @@ const WaveView = (() => {
   // Where on the track two takes of a clip can differ: no further than their layers' stretches
   // reach (an FM layer reads a few ms to either side).
   function touched(was, now) {
+    // The recording itself turned up or down: all of the clip is different.
+    const own = (c) => JSON.stringify((c.wave && c.wave.original) || null);
+    if (own(was) !== own(now)) return [now.at, now.at + now.len];
     let lo = Infinity, hi = -Infinity;
     for (const c of [was, now]) for (const l of c.wave ? c.wave.layers.map((x) => E.effective(x, state.sr, c.src[0].length)) : []) for (const ch of l.ch) for (const s of ch.spans) {
       lo = Math.min(lo, s.at);
@@ -57,7 +60,7 @@ const WaveView = (() => {
     const clip = find();
     if (!clip) return;
     const track = on.track, next = { ...clip };
-    if (wave.layers.length) Object.assign(next, { wave, src: src || E.bake(wave, state.sr) });
+    if (wave.layers.length || wave.original) Object.assign(next, { wave, src: src || E.bake(wave, state.sr) });
     else { next.src = wave.src; delete next.wave; }
     remember();
     track.clips = clipsOf(track).map((c) => (c === clip ? next : c));
@@ -65,6 +68,7 @@ const WaveView = (() => {
     const changed = touched(clip, next);
     commitWave(track, changed);
     status(changed && changed[1] - changed[0] <= 1 ? 'Drawn outside the clip: heard once the clip is lengthened over it.' : 'Waveform edited.');
+    panel();
     render();
   }
   // With a layer to draw on.
@@ -214,19 +218,28 @@ const WaveView = (() => {
       input.onchange = () => set(Number(input.value));
       return make('label', { title }, `${title} `, input, out);
     };
-    const kids = [button(lfo ? 'Back to a line' : 'Make it an LFO', 'Swing about this stretch (or stop)', () => put(lfo ? null : { depth: 0.3, shape: 0, rate: 110, beats: 0, fadeIn: 0, fadeOut: 0 }))];
-    if (lfo) {
-      const SHAPE_NAMES = DSP.curves.SHAPES, kind = make('select', { title: 'Shape of the swing' }, ...SHAPE_NAMES.map((n, i) => new Option(n, i)));
-      kind.value = lfo.shape;
-      kind.onchange = () => put({ ...lfo, shape: Number(kind.value) });
-      const hzAt = (p) => Math.round(0.5 * 4000 ** (p / 1000) * 10) / 10;
-      const long = Math.max(1, Math.round(shape.pts[seg + 1][0] - a[0]));
-      kids.push(kind,
-        range('Rate', { position: (Math.log(Math.max(0.5, lfo.rate) / 0.5) / Math.log(4000)) * 1000 }, (v) => `${hzAt(v.position)} Hz`, (p) => put({ ...lfo, rate: hzAt(p), beats: 0 })),
-        range('Depth', { position: lfo.depth * 1000 }, (v) => `${Math.round(v.position / 10)}%`, (p) => put({ ...lfo, depth: p / 1000 })),
-        range('Fade in', { position: ((lfo.fadeIn || 0) / long) * 1000 }, (v) => `${Math.round((v.position / 1000) * long)} ms`, (p) => put({ ...lfo, fadeIn: Math.round((p / 1000) * long) })),
-        range('Fade out', { position: ((lfo.fadeOut || 0) / long) * 1000 }, (v) => `${Math.round((v.position / 1000) * long)} ms`, (p) => put({ ...lfo, fadeOut: Math.round((p / 1000) * long) })));
-    }
+    // The LFO's controls are there as soon as a stretch is picked: changing any of them makes it one.
+    const start = { depth: 0.3, shape: 0, rate: 110, beats: 0, phase: 0, fadeIn: 0, fadeOut: 0 };
+    const now = { ...start, ...lfo }, set = (change) => put({ ...now, ...change });
+    const kids = [button(lfo ? 'Back to a line' : 'Make it an LFO', 'Swing about this stretch (or stop)', () => put(lfo ? null : start), lfo ? 'on' : '')];
+    const pickOne = (title, options, value, chosenOne) => {
+      const s = make('select', { title }, ...options);
+      s.value = value;
+      s.onchange = () => chosenOne(Number(s.value));
+      return make('label', { title }, `${title} `, s);
+    };
+    // A rate in time with the tempo, as the beats one swing takes.
+    const NOTES_LONG = [['Free (Hz)', 0], ['1 bar', 4], ['1/2', 2], ['1/4.', 1.5], ['1/4', 1], ['1/4 triplet', 2 / 3], ['1/8.', 0.75], ['1/8', 0.5], ['1/8 triplet', 1 / 3], ['1/16', 0.25], ['1/16 triplet', 1 / 6], ['1/32', 0.125], ['1/64', 0.0625]];
+    const hzAt = (p) => Math.round(0.5 * 4000 ** (p / 1000) * 10) / 10;
+    const long = Math.max(1, Math.round(shape.pts[seg + 1][0] - a[0]));
+    kids.push(pickOne('Shape', DSP.curves.SHAPES.map((n, i) => new Option(n, i)), now.shape, (v) => set({ shape: v })),
+      pickOne('Sync', NOTES_LONG.map(([name, beats]) => new Option(name, beats)), now.beats, (v) => set({ beats: v })));
+    if (!now.beats) kids.push(range('Rate', { position: (Math.log(Math.max(0.5, now.rate) / 0.5) / Math.log(4000)) * 1000 }, (v) => `${hzAt(v.position)} Hz`, (p) => set({ rate: hzAt(p) })));
+    kids.push(
+      range('Depth', { position: now.depth * 1000 }, (v) => `${Math.round(v.position / 10)}%`, (p) => set({ depth: p / 1000 })),
+      range('Phase', { position: ((now.phase || 0) / 360) * 1000 }, (v) => `${Math.round((v.position / 1000) * 360)}°`, (p) => set({ phase: Math.round((p / 1000) * 360) })),
+      range('Fade in', { position: ((now.fadeIn || 0) / long) * 1000 }, (v) => `${Math.round((v.position / 1000) * long)} ms`, (p) => set({ fadeIn: Math.round((p / 1000) * long) })),
+      range('Fade out', { position: ((now.fadeOut || 0) / long) * 1000 }, (v) => `${Math.round((v.position / 1000) * long)} ms`, (p) => set({ fadeOut: Math.round((p / 1000) * long) })));
     kids.push(button(picked.node !== undefined ? 'Delete node' : 'Delete stretch', 'Delete key does the same', deletePicked),
       button('Delete shape', 'The whole line or curve', () => { const i = picked.i; picked = null; changeShape(i, null); shapeBar(); }));
     row.replaceChildren(...kids);
@@ -634,7 +647,7 @@ const WaveView = (() => {
     const src = draft ? draft.src : pending ? pending.d.src : clip.src;
     const wave = draft ? draft.wave : pending ? pending.d.wave : waveOf(clip);
     const X = (s) => ((s - view[0]) / (view[1] - view[0])) * w;
-    g.fillStyle = '#14161a';
+    g.fillStyle = laneColour();
     g.fillRect(0, 0, w, h);
     // The song's beats, as they fall on the recording.
     beatShade(g, w, h, sampleToBeats(inSong(view[0])), sampleToBeats(inSong(view[1])));
@@ -643,7 +656,7 @@ const WaveView = (() => {
     g.fillRect(0, h / 2, w, ratio);
     g.fillRect(0, h / 2 - (h / 2) * 0.94, w, ratio);
     g.fillRect(0, h / 2 + (h / 2) * 0.94, w, ratio);
-    if (wave.layers.length) wave.src.forEach((ch) => trace(g, ch, 0, w, h, 'rgba(140,150,165,.45)', ratio));
+    if (wave.layers.length || wave.original) wave.src.forEach((ch) => trace(g, ch, 0, w, h, 'rgba(140,150,165,.45)', ratio));
     src.forEach((ch, c) => trace(g, ch, 0, w, h, c ? 'rgba(76,194,255,.55)' : '#4cc2ff', ratio));
     // What an adding, subtracting or FM layer holds by itself.
     const l = wave.layers.length && current(wave);
@@ -704,16 +717,38 @@ const WaveView = (() => {
     const heard = make('input', { type: 'checkbox', checked: !l.mute, title: 'Heard' });
     heard.onchange = () => set({ ...l, mute: !heard.checked });
     const name = button(l.name, 'Draw on this layer', () => { chosen = i; panel(); render(); }, i === clamp(chosen, 0, wave.layers.length - 1) ? 'on' : '');
-    return make('div', { className: 'wvLayer' }, make('div', {}, heard, name, button('↑', 'Apply earlier', () => move(-1)), button('↓', 'Apply later', () => move(1)),
+    return make('div', { className: 'wvLayer' }, make('div', {}, heard, name, button('↑', 'Move up (applied later)', () => move(1)), button('↓', 'Move down (applied earlier)', () => move(-1)),
       button('✕', 'Delete this layer', () => { chosen = Math.max(0, i - 1); give({ ...wave, layers: wave.layers.filter((x) => x !== l) }); })), make('div', {}, mode, level));
+  }
+
+  // The recording itself, always at the bottom: heard or not and how loudly, never drawn on or deleted.
+  function originalRow(wave) {
+    const own = wave.original || { level: 1, mute: false };
+    const set = (change) => {
+      const next = { ...own, ...change }, out = { ...wave };
+      if (next.level === 1 && !next.mute) delete out.original;
+      else out.original = next;
+      give(out);
+    };
+    const heard = make('input', { type: 'checkbox', checked: !own.mute, title: 'Heard' });
+    heard.onchange = () => set({ mute: !heard.checked });
+    const level = make('input', { type: 'range', min: 0, max: 100, value: Math.round(own.level * 100), title: `Level ${Math.round(own.level * 100)}%` });
+    level.onchange = () => set({ level: level.value / 100 });
+    return make('div', { className: 'wvLayer' }, make('div', {}, heard, make('span', { textContent: 'Original', title: 'The recording. What is drawn goes on layers above it.' })), make('div', {}, level));
   }
 
   function panel() {
     const clip = box && find();
     if (!clip) return;
     const wave = waveOf(clip);
-    el('wvLayers').replaceChildren(make('small', { textContent: 'Layers, applied from the top down' }), ...wave.layers.map((l, i) => layerRow(wave, l, i)),
-      button('+ Layer', 'A new layer to draw on', () => { chosen = wave.layers.length; give({ ...wave, layers: [...wave.layers, E.layer(`Layer ${wave.layers.length + 1}`, wave.src.length, wave.layers.length ? 'add' : 'replace')] }); }),
+    // The newest on top, as it is applied: from the bottom up, starting at the recording.
+    const add = () => {
+      const number = 1 + Math.max(0, ...wave.layers.map((l) => Number((/^Layer (\d+)$/.exec(l.name) || [])[1]) || 0));
+      chosen = wave.layers.length;
+      give({ ...wave, layers: [...wave.layers, E.layer(`Layer ${number}`, wave.src.length, wave.layers.length ? 'add' : 'replace')] });
+    };
+    el('wvLayers').replaceChildren(make('small', { textContent: 'Layers, applied from the bottom up' }), button('+ Layer', 'A new layer on top, to draw on', add),
+      ...wave.layers.map((l, i) => layerRow(wave, l, i)).reverse(), originalRow(wave),
       button('Flatten', 'Make the layers into one', () => { chosen = 0; give(E.flattened(wave, state.sr)); }),
       button('Restore original', 'Take all the layers off: the recording as it was', () => { chosen = 0; give({ src: wave.src, layers: [] }); }));
     for (const b of document.querySelectorAll('#wvTools [data-tool]')) b.className = b.dataset.tool === tool ? 'on' : '';

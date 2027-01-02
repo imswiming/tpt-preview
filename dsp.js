@@ -2671,6 +2671,7 @@
       let cycles = (((t - points[i][0]) * per) / 1000) * hz(l, bpm);
       for (let j = first; j < i; j++) cycles += (((points[j + 1][0] - points[j][0]) * per) / 1000) * hz(points[j][3], bpm);
       const head = points[first][3], tail = points[last][3], unit = (k) => (k.fadeBeats ? 60000 / bpm : 1) / per;
+      cycles += (head.phase || 0) / 360; // where in its shape the run starts
       let gain = 1;
       if (head.fadeIn > 0) gain = Math.min(1, (t - points[first][0]) / (head.fadeIn * unit(head)));
       const stop = points[last + 1] ? points[last + 1][0] : end;

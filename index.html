@@ -808,6 +808,11 @@
   .wvLayer input[type="range"] { flex: 1; min-width: 0; }
   .wvMain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
   .wvRow { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; font-size: 11px; }
+  .wvRow[hidden] { display: none; }
+  /* What can be done with the picked line or curve stands out from the tools. */
+  #wvShape { gap: 10px; padding: 3px 6px; border: 1px solid var(--accent); border-radius: var(--radius-s); }
+  #wvShape label { display: flex; align-items: center; gap: 4px; }
+  #wvShape output { min-width: 44px; }
   #waveView button, #waveView select { font-size: 11px; padding: 1px 6px; }
   #waveView .wvRow input[type="range"] { width: 70px; vertical-align: middle; }
   #waveView button.on { background: var(--accent); color: #000; }
@@ -817,7 +822,7 @@
   .wvStage { flex: 1; min-height: 60px; position: relative; }
   .wvStage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
   .wvStage canvas.wvHead { pointer-events: none; }
-  .wvMini { flex: none; width: 100%; height: 28px; display: block; background: #15181d; border: 1px solid #000; border-radius: 3px; touch-action: none; cursor: pointer; }
+  .wvMini { flex: none; width: 100%; height: 28px; display: block; background: var(--bg); border: 1px solid #000; border-radius: 3px; touch-action: none; cursor: pointer; }
   html[data-theme] .wvMini { border-color: #8b95ab; }
   #clipCol { flex: none; width: 196px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; padding: 4px 6px; font-size: 11px; border: 1px solid #000; border-radius: var(--radius-s); }
   #clipCol > * { flex: none; }
@@ -843,7 +848,7 @@
   #rollKeys { display: block; width: 100%; touch-action: none; cursor: pointer; }
   #rollCanvas { display: block; width: 100%; }
   .nvRow.vel { border-top: 1px solid #000; }
-  #velCanvas { display: block; width: 100%; min-width: 0; height: 52px; touch-action: none; cursor: ns-resize; background: #15181d; }
+  #velCanvas { display: block; width: 100%; min-width: 0; height: 52px; touch-action: none; cursor: ns-resize; background: var(--bg); }
   #nvTime { overflow-x: scroll; overflow-y: hidden; }
   #nvTime > div { height: 1px; }
   /* The two little maps at the bottom right of the dock. */
@@ -949,7 +954,7 @@
   html[data-theme="dark"] #dock .device { background: #1d2539; border-color: #2c3852; }
   html[data-theme="dark"] #dock .device > .title { background: #29354d; }
   html[data-theme="dark"] #dock .device.add { background: #191f32; border-color: #42506e; }
-  html[data-theme="dark"] #notesView { background: #181e2e; --nv-white: #a9b5cd; --nv-black: #182033; --nv-cursor: #46c8ff; }
+  html[data-theme="dark"] #notesView { background: var(--panel); --nv-white: #a9b5cd; --nv-black: #182033; --nv-cursor: #46c8ff; }
   html[data-theme="dark"] #clipCol { border-color: #29354d; }
 </style>
 <style>

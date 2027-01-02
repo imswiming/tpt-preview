@@ -2,6 +2,7 @@
 // `wave`: { src: its recording as it was, layers }, and `src` is the two put together, so that
 // everything that plays a clip plays the edit. Each layer holds, for each channel, the stretches
 // drawn on it (the paint synth's waveform layers, from paint.js); the rest is the recording.
+// `wave.original` ({ level, mute }), when there, is how loudly the recording itself is heard.
 // Nothing here is ever changed in place, so the undo history can keep pointing at it.
 'use strict';
 
@@ -54,6 +55,8 @@
     const pad = reach(layers, sr);
     const a = Math.max(0, from - pad), b = Math.min(src.length, to + pad);
     let out = src.slice(a, b);
+    const gain = wave.original ? (wave.original.mute ? 0 : wave.original.level) : 1;
+    if (gain !== 1) for (let i = 0; i < out.length; i++) out[i] *= gain;
     for (const l of layers) {
       if (!used(l)) continue;
       const below = l.mode === 'fm' ? out.slice() : out;
@@ -112,7 +115,7 @@
     }
     const one = layer('Flattened', wave.src.length);
     one.ch = wave.src.map((ch, c) => ({ ...P.waveLayer('Flattened'), sr, spans: joined.map(([a, b]) => ({ at: a, data: bakeRange(wave, c, a, Math.min(b, ch.length), sr).slice() })) }));
-    return { src: wave.src, layers: joined.length ? [one] : [] };
+    return { ...wave, layers: joined.length ? [one] : [] };
   }
 
   // One sample of a shape at `phase` cycles, `step` cycles to a sample. The corners of saw and

@@ -308,7 +308,7 @@ const ClipView = (() => {
     g.setTransform(ratio, 0, 0, ratio, 0, 0);
     const text = css('--text', '#eee'), dim = css('--dim', '#999'), line = css('--line', '#333'), accent = css('--accent', '#ff9d2e'), wave = css('--wave', '#4cc2ff');
     g.clearRect(0, 0, w, h);
-    g.fillStyle = css('--bg', '#14161a');
+    g.fillStyle = laneColour();
     g.fillRect(0, 0, w, h);
     // Outside the clip's window.
     g.fillStyle = 'rgba(128,128,128,.14)';

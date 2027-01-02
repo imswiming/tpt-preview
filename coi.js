@@ -10,7 +10,9 @@ if (typeof window === 'undefined') {
     const request = e.request;
     if (new URL(request.url).origin !== self.location.origin) return;
     if (request.cache === 'only-if-cached' && request.mode !== 'same-origin') return;
-    e.respondWith(fetch(request).then((response) => {
+    // Asked of the server every time (unchanged files cost only the asking): a copy the browser kept
+    // from before an update must never run beside the new files.
+    e.respondWith(fetch(request, { cache: 'no-cache' }).then((response) => {
       if (response.status === 0) return response;
       const headers = new Headers(response.headers);
       headers.set('Cross-Origin-Opener-Policy', 'same-origin');

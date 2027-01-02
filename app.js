@@ -142,6 +142,10 @@ function snapBy(sample, perPx) {
 // (Alt held: exactly where the pointer is.)
 const snapAt = (canvas, event) => (event.altKey ? Math.round(sampleAt(canvas, event)) : snap(sampleAt(canvas, event), canvas.clientWidth));
 
+// What is behind the arrangement's lanes, and so behind every editor of sound and notes: --bg as it
+// is written (theme.js turns it into the theme's own, for canvases as for the style sheet).
+const laneColour = () => '#14161a';
+
 // The shaded beats and grid lines, in every view of the song.
 function beatLines(g, w, h) {
   const left = sampleToBeats(state.view.start);

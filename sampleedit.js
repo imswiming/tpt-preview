@@ -36,7 +36,7 @@ const SampleEdit = (() => {
       if (!canvas.clientWidth) return;
       const { g, w, h } = fit(canvas), n = o.data.length;
       if (!peak) { peak = 1e-9; for (const v of o.data) peak = Math.max(peak, Math.abs(v)); }
-      g.fillStyle = '#15181d';
+      g.fillStyle = laneColour();
       g.fillRect(0, 0, w, h);
       g.fillStyle = '#4cc2ff';
       for (let x = 0; x < w; x++) {

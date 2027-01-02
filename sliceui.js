@@ -44,7 +44,7 @@ const SliceUI = (() => {
   function draw(canvas, s) {
     if (!canvas.clientWidth) return;
     const { g, w, h, ratio } = fit(canvas), long = seconds(s), x = (t) => (t / long) * w;
-    g.fillStyle = '#15181d';
+    g.fillStyle = laneColour();
     g.fillRect(0, 0, w, h);
     g.fillStyle = 'rgba(152, 160, 171, .7)';
     for (let px = 0; px < w; px++) {
