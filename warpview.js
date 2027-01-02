@@ -112,13 +112,15 @@ const ClipView = (() => {
       const at = clip.raw ? { from: wx.raw.from, len: wx.raw.len } : { from: clip.from, len: clip.len };
       return [at.from, at.from + at.len];
     }
+    // (One cut short by the clip after it, and not touched since, still means to play all it did.)
+    if (wx.held && wx.held.from === clip.from && wx.held.len === clip.len) return wx.held.span.slice();
     const plan = planOf(wx, wx.bpm);
     return [Warp.toSource(plan.anchors, clip.from + plan.t0), Warp.toSource(plan.anchors, clip.from + clip.len + plan.t0)];
   }
   // The clip as it comes out of `wx` at `bpm`, playing the same stretch of the recording.
   async function remade(clip, wx, bpm, span = windowOf(clip)) {
     wx = { ...wx, bpm };
-    delete wx.raw;
+    delete wx.raw; delete wx.held;
     const src = await makeSound(wx, bpm), total = src[0].length, plan = planOf(wx, bpm);
     const at = (s) => Warp.toOut(plan.anchors, s) - plan.t0;
     const from = clamp(Math.round(at(span[0])), 0, total - 1), len = clamp(Math.round(at(span[1])) - from, 1, total - from);
@@ -130,8 +132,8 @@ const ClipView = (() => {
   function rebased(clip) {
     if (!clip.wave || !clip.wx) return clip.wx ? clip : { ...clip };
     const wx = clip.wx, plan = planOf(wx, wx.bpm);
-    const markers = wx.set.on ? wx.markers.map((m) => ({ s: clamp(Math.round(Warp.toOut(plan.anchors, m.s) - plan.t0), 0, clip.src[0].length), b: m.b - plan.t0 / ((state.sr * 60) / wx.bpm) })) : [{ s: 0, b: 0 }];
-    return { ...clip, wx: { ...wx, src: clip.src, markers, own: wx.set.on ? wx.bpm : wx.own, set: { ...wx.set, reverse: false, gain: 0, st: 0, cents: 0 } } };
+    const markers = wx.set.on ? wx.markers.map((m) => ({ s: clamp(Math.round(Warp.toOut(plan.anchors, m.s) - plan.t0), 0, clip.src[0].length), b: (Warp.toOut(plan.anchors, m.s) - plan.t0) / ((state.sr * 60) / wx.bpm) })) : [{ s: 0, b: 0 }];
+    return { ...clip, wx: { ...wx, held: undefined, src: clip.src, markers, own: wx.set.on ? wx.bpm : wx.own, set: { ...wx.set, reverse: false, gain: 0, st: 0, cents: 0, tape: 0, leadSt: 0 } } };
   }
 
   // Where the clip's window starts, in the markers' time (beat 0 of the clip's warp is 0).
@@ -183,7 +185,10 @@ const ClipView = (() => {
         // Growing must not eat the clip after it.
         const after = job.track.clips.filter((c) => c !== clip && c.at >= clip.at + clip.len).reduce((n, c) => Math.min(n, c.at), Infinity);
         if (job.hold) next.at = Math.max(0, Math.round(clip.at + startOf(next) - job.abs));
-        if (next.at + next.len > after) next.len = Math.max(1, after - next.at);
+        if (next.at + next.len > after) {
+          next.len = Math.max(1, after - next.at);
+          next.wx = { ...next.wx, held: { span: job.span.slice(), from: next.from, len: next.len } };
+        }
         remember();
         job.track.clips = job.track.clips.map((c) => (c === clip ? next : c));
         if (on && on.track === job.track) Object.assign(on, { clip: next, at: next.at });
@@ -248,16 +253,33 @@ const ClipView = (() => {
     if (key !== 'reverse' || value === wx.set.reverse) return { wx: { ...wx, set } };
     // Turned round: markers and the window are mirrored with the sound.
     const len = wx.src[0].length, spb = (state.sr * 60) / wx.bpm;
-    const plan = planOf({ ...wx, set: { ...wx.set, on: true } }, wx.bpm), ends = (plan.t0 + Warp.toOut(plan.anchors, len)) / spb;
-    const markers = wx.markers.length > 1 ? wx.markers.map((m) => ({ s: len - m.s, b: ends - m.b })).sort((a, b) => a.s - b.s) : [{ s: 0, b: 0 }];
-    return { wx: { ...wx, set, markers }, span: [len - span[1], len - span[0]] };
+    const plan = planOf({ ...wx, set: { ...wx.set, on: true, stretch: false, mode: 'complex' } }, wx.bpm), ends = (plan.t0 + Warp.toOut(plan.anchors, len)) / spb;
+    // (A slice's pitch goes with its sound: it now starts at what was its end.)
+    const old = wx.markers, before = (j) => (j > 0 ? old[j - 1].st || 0 : wx.set.leadSt || 0);
+    const markers = old.length > 1 ? old.map((m, j) => ({ s: len - m.s, b: ends - m.b, st: before(j) })).sort((a, b) => a.s - b.s) : [{ s: 0, b: 0, st: old[0]?.st || 0 }];
+    return { wx: { ...wx, set: old.length > 1 ? { ...set, leadSt: old[old.length - 1].st || 0 } : set, markers }, span: [len - span[1], len - span[0]] };
   });
   // The recording's own tempo: its beats are counted again.
   const setOwn = (own) => change((wx) => {
     own = clamp(Math.round(own * 100) / 100, 20, 999);
     const by = own / wx.own;
-    return { wx: { ...wx, own, markers: wx.markers.map((m) => ({ s: m.s, b: wx.markers[0].b + (m.b - wx.markers[0].b) * by })) } };
+    return { wx: { ...wx, own, markers: wx.markers.map((m) => ({ ...m, b: wx.markers[0].b + (m.b - wx.markers[0].b) * by })) } };
   });
+  // The warp slice picked in the picture: the number of the marker it starts at (-1: before the
+  // first), or none.
+  let slice = null;
+  const sliceSt = (wx) => (slice < 0 ? wx.set.leadSt : wx.markers[slice]?.st) || 0;
+  const setSlice = (st) => change((wx) => {
+    if (slice === null || slice >= wx.markers.length) return null;
+    if (slice < 0) return { wx: { ...wx, set: { ...wx.set, leadSt: st } } };
+    return { wx: { ...wx, markers: wx.markers.map((m, i) => (i === slice ? { ...m, st } : m)) } };
+  });
+  const sliceAt = (d, t) => {
+    const s = d.source(clamp(t, d.t0, d.t0 + d.total));
+    let i = d.wx.markers.length - 1;
+    while (i >= 0 && d.wx.markers[i].s > s) i--;
+    return i;
+  };
   const reset = () => change((wx, span) => ({ wx: { ...wx, set: { ...Warp.DEFAULTS }, markers: [{ s: 0, b: 0 }] }, span }));
 
   // ------------------------------------------------------------------- the picture
@@ -391,6 +413,23 @@ const ClipView = (() => {
         }
       });
     }
+    // The picked slice, and the pitch of any slice that has its own.
+    if (d.wx.set.on) {
+      const marks = d.wx.markers;
+      for (let i = -1; i < marks.length; i++) {
+        const s0 = i < 0 ? 0 : marks[i].s, s1 = i + 1 < marks.length ? marks[i + 1].s : d.src[0].length;
+        const st = (i < 0 ? d.wx.set.leadSt : marks[i].st) || 0;
+        if (s1 <= s0 || (i !== slice && !st)) continue;
+        const a = X(d.at(s0), w), b = X(d.at(s1), w);
+        if (i === slice) {
+          g.fillStyle = accent;
+          g.globalAlpha = 0.18;
+          g.fillRect(a, TOP, b - a, h - TOP - SLIP);
+          g.globalAlpha = 1;
+        }
+        if (st) { g.fillStyle = text; g.fillText(`${st > 0 ? '+' : ''}${st} st`, Math.max(a, 0) + 8, TOP + 22); }
+      }
+    }
     // The window's ends, and the bar along the foot that slides the sound under it.
     const wa = X(d.from, w), wb = X(d.from + d.len, w);
     g.fillStyle = accent;
@@ -463,7 +502,11 @@ const ClipView = (() => {
       const i = markerAt(d, q), edge = windowAt(d, q);
       if (i >= 0) drag = { marker: i, d, x: q.x, moved: false };
       else if (edge) drag = { edge, d, x: q.x, clip: d.clip, track: on.track, win: null };
-      else return;
+      else {
+        // A press on the wave picks that warp slice, to pitch it on its own.
+        if (d.wx.set.on && q.y >= TOP) { slice = sliceAt(d, T(q.x, q.w)); panel(true); render(); }
+        return;
+      }
     }
     canvas.setPointerCapture(e.pointerId);
     render();
@@ -498,13 +541,15 @@ const ClipView = (() => {
       if (!drag.moved && Math.abs(q.x - drag.x) < 3) return;
       drag.moved = true;
       const t = snapped(d, T(q.x, q.w), q.w, e.shiftKey), i = drag.marker;
+      // (How far slices' pitches have moved this marker from its beat.)
+      const moved = drag.shift ??= d.at(d.wx.markers[i].s) - d.wx.markers[i].b * d.spb;
       change((wx) => {
         const marks = wx.markers.slice(), least = 1 / 64;
-        let b = t / d.spb;
+        let b = (t - moved) / d.spb;
         if (i > 0) b = Math.max(b, marks[i - 1].b + least);
         if (i < marks.length - 1) b = Math.min(b, marks[i + 1].b - least);
         if (Math.abs(b - marks[i].b) < 1e-7) return null;
-        marks[i] = { s: marks[i].s, b };
+        marks[i] = { ...marks[i], b };
         return { wx: { ...wx, markers: marks } };
       }, true);
     }
@@ -532,12 +577,19 @@ const ClipView = (() => {
     change((wx) => {
       // With warp off this turns it on.
       const base = wx.set.on ? wx : { ...wx, set: { ...wx.set, on: true }, markers: [{ s: 0, b: 0 }] };
-      const plan = planOf(base, grid().bpm), b = Warp.toOut(plan.anchors, s) / ((state.sr * 60) / grid().bpm);
+      const plan = planOf(base, grid().bpm), b = Warp.toOut(plan.anchors.base || plan.anchors, s) / ((state.sr * 60) / grid().bpm);
       if (base.markers.some((m) => Math.abs(m.s - s) < state.sr * 0.005)) return null;
-      return { wx: { ...base, markers: [...base.markers, { s, b }].sort((a, c) => a.s - c.s) } };
+      // (Both halves of a split slice keep its pitch.)
+      const into = base.markers.filter((m) => m.s <= s).pop(), st = (into ? into.st : base.set.leadSt) || 0;
+      slice = null;
+      return { wx: { ...base, markers: [...base.markers, { s, b, st }].sort((a, c) => a.s - c.s) } };
     });
   }
-  const remove = (i) => change((wx) => (wx.markers.length < 2 ? null : { wx: { ...wx, markers: wx.markers.filter((m, n) => n !== i) } }));
+  const remove = (i) => change((wx) => {
+    if (wx.markers.length < 2) return null;
+    slice = null;
+    return { wx: { ...wx, markers: wx.markers.filter((m, n) => n !== i) } };
+  });
 
   function wheel(e) {
     e.preventDefault();
@@ -568,6 +620,7 @@ const ClipView = (() => {
     return s;
   }
 
+  const semis = (v) => `${v > 0 ? '+' : ''}${v} st`;
   let drawnPanel = '';
   function panel(force) {
     const d = box && shape();
@@ -575,7 +628,7 @@ const ClipView = (() => {
     const { set, own } = d.wx;
     el('cvName').textContent = `${d.clip.name || on.track.name} · ${on.track.name}`;
     // A control being dragged isn't made again under the hand.
-    const signature = `${set.on}|${set.mode}|${set.preserve}|${set.loop}|${set.reverse}|${set.fade}|${own}|${d.clip.wave ? 1 : 0}`;
+    const signature = `${slice}|${slice === null ? '' : sliceSt(d.wx)}|${set.st}|${set.cents}|${set.tape}|${!!set.stretch}|${set.on}|${set.mode}|${set.preserve}|${set.loop}|${set.reverse}|${set.fade}|${own}|${d.clip.wave ? 1 : 0}`;
     const held = el('cvPanel').contains(document.activeElement) && document.activeElement.type === 'range';
     if (!force && (signature === drawnPanel || held || holding)) return;
     drawnPanel = signature;
@@ -604,9 +657,14 @@ const ClipView = (() => {
       make('div', { className: 'cvCol' },
         row(toggle('Reverse', 'reverse', 'Play the recording backwards'), toggle('Fade', 'fade', 'Short fades at the clip’s ends'), button('Reset', 'Warp off, markers and settings back', reset)),
         slider('cvGain', 'Gain', -24, 24, set.gain, 0.1, (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`, (v) => setting('gain', v)),
-        ...(tape ? [make('small', { textContent: 'Pitch follows the speed in Re-pitch.' })] : [
-          slider('cvSt', 'Pitch', -48, 48, set.st, 1, (v) => `${v > 0 ? '+' : ''}${v} st`, (v) => setting('st', v), 'Semitones'),
-          slider('cvCents', 'Fine', -50, 50, set.cents, 1, (v) => `${v > 0 ? '+' : ''}${v} ct`, (v) => setting('cents', v), 'Cents')]),
+        ...(tape ? [slider('cvTape', 'Pitch', -48, 48, set.tape || 0, 1, semis, (v) => setting('tape', v), 'Semitones: as tape, higher is shorter'),
+          make('small', { textContent: 'In Re-pitch, pitch always changes the length.' })] : [
+          slider('cvSt', 'Pitch', -48, 48, set.st, 1, semis, (v) => setting('st', v), 'Semitones'),
+          slider('cvCents', 'Fine', -50, 50, set.cents, 1, (v) => `${v > 0 ? '+' : ''}${v} ct`, (v) => setting('cents', v), 'Cents'),
+          ...(set.on ? [toggle('Pitch changes length', 'stretch', 'Higher is shorter and lower longer, as tape would be, still made by this warp mode')] : [])]),
+        ...(!set.on ? [make('small', { textContent: 'Warp is off: pitch changes the clip’s length.' })]
+          : slice === null || slice >= d.wx.markers.length ? [make('small', { textContent: 'Click the wave between two markers to pitch that slice alone.' })]
+          : [slider('cvSlice', 'Slice pitch', -48, 48, sliceSt(d.wx), 1, semis, setSlice, 'Semitones, for the picked warp slice only, on top of the clip’s')]),
         ...(d.clip.wave ? [make('small', { textContent: 'Drawn on: the next change here starts from the drawn sound.' })] : [])));
   }
   let holding = false;
@@ -681,7 +739,7 @@ const ClipView = (() => {
     if (!box) build();
     const same = on && on.clip === clip;
     on = { track, clip, at: clip.at };
-    if (!same) pending = null;
+    if (!same) { pending = null; slice = null; }
     show(range ? 'draw' : tab);
     if (!range && shown()) fit();
   }
@@ -708,7 +766,8 @@ const ClipView = (() => {
   return {
     opened, closed, follow, toolbar, wxOf, remade, settle, shown,
     // For the tests in the browser.
-    get shape() { return shape(); }, get view() { return view; }, setting, setOwn,
+    get shape() { return shape(); }, get view() { return view; }, setting, setOwn, setSlice,
+    pickSlice(i) { slice = i; panel(true); render(); },
   };
 })();
 window.ClipView = ClipView;

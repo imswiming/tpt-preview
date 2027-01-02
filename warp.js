@@ -12,25 +12,41 @@
 function warpKernel(root) {
   const MODES = ['beats', 'tones', 'texture', 'repitch', 'complex', 'pro'];
   const DEFAULTS = { on: false, mode: 'beats', preserve: 'transients', loop: 'forward', env: 100,
-    grain: 30, texture: 65, flux: 25, formants: 100, envelope: 128, reverse: false, fade: true, gain: 0, st: 0, cents: 0 };
+    grain: 30, texture: 65, flux: 25, formants: 100, envelope: 128, reverse: false, fade: true, gain: 0, st: 0, cents: 0,
+    // `stretch`: pitch changes length too. `tape`: the whole clip's pitch in Re-pitch. `leadSt`: the
+    // pitch of the slice before the first marker (the others carry theirs, `st`, on their marker).
+    stretch: false, tape: 0, leadSt: 0 };
   const DIVISIONS = { '1 bar': 4, '1/2': 2, '1/4': 1, '1/8': 0.5, '1/16': 0.25, '1/32': 0.125 };
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const pitchRatio = (set) => (set.on && set.mode === 'repitch' ? 1 : 2 ** (((set.st || 0) + (set.cents || 0) / 100) / 12));
+  // How far a warp slice with its own pitch of `st` semitones is pitched altogether.
+  const sliceRatio = (set, st) => 2 ** (((set.mode === 'repitch' ? set.tape || 0 : (set.st || 0) + (set.cents || 0) / 100) + (st || 0)) / 12);
+  // Whether a slice's pitch makes it longer or shorter: always as tape does, else if asked for.
+  const ripples = (set) => set.on && (set.mode === 'repitch' || !!set.stretch);
 
   // ------------------------------------------------------------------- the time map
 
   // The anchor points {s: sample of the recording, t: sample of the result}. Without warping the
-  // recording is only read faster or slower (by the pitch). `markers` are {s, b}, b in beats.
+  // recording is only read faster or slower (by the pitch). `markers` are {s, b, st}, b in beats,
+  // st the pitch of the slice that starts there. Where pitch changes length, each slice is as much
+  // shorter or longer as it is higher or lower and all after it moves along (`.base`: as it was).
   function anchors(len, set, markers, sr, bpm, own) {
     if (!set.on) return [{ s: 0, t: 0 }, { s: len, t: len / pitchRatio(set) }];
     const spb = (sr * 60) / bpm, ownSpb = (sr * 60) / own;
-    const list = markers.filter((m) => m.s >= 0 && m.s <= len).slice().sort((a, b) => a.s - b.s).map((m) => ({ s: m.s, t: m.b * spb }));
+    const list = markers.filter((m) => m.s >= 0 && m.s <= len).slice().sort((a, b) => a.s - b.s).map((m) => ({ s: m.s, t: m.b * spb, st: m.st || 0 }));
     if (!list.length) list.push({ s: 0, t: 0 });
     // Beyond the outermost markers the clip's own tempo carries on.
     const first = list[0], last = list[list.length - 1];
-    if (first.s > 0) list.unshift({ s: 0, t: first.t - (first.s / ownSpb) * spb });
-    if (last.s < len) list.push({ s: len, t: last.t + ((len - last.s) / ownSpb) * spb });
-    return list;
+    if (first.s > 0) list.unshift({ s: 0, t: first.t - (first.s / ownSpb) * spb, st: set.leadSt || 0 });
+    if (last.s < len) list.push({ s: len, t: last.t + ((len - last.s) / ownSpb) * spb, st: 0 });
+    if (!ripples(set) || list.every((p, i) => i === list.length - 1 || Math.abs(sliceRatio(set, p.st) - 1) < 1e-9)) return list;
+    let t = list[0].t;
+    const moved = list.map((p, i) => {
+      if (i) t += (p.t - list[i - 1].t) / sliceRatio(set, list[i - 1].st);
+      return { ...p, t };
+    });
+    moved.base = list;
+    return moved;
   }
   function along(list, from, to, x) {
     let i = 1;
@@ -61,9 +77,11 @@ function warpKernel(root) {
       if (set.preserve === 'transients') cuts = transients.filter((s) => s > 0 && s < len).map((s) => [s, at(s)]);
       else {
         const spb = (sr * 60) / bpm, d = (DIVISIONS[set.preserve] || 0.5) * spb;
-        for (let k = Math.ceil(t0 / d - 1e-6); k * d < t0 + total - 32; k++) {
-          const s = Math.round(toSource(list, k * d));
-          if (s > 32 && s < len - 32) cuts.push([s, Math.round(k * d - t0)]);
+        // (Counted on the beats as they were before any slice's pitch moved them.)
+        const beat = list.base || list, end = beat[beat.length - 1].t;
+        for (let k = Math.ceil(t0 / d - 1e-6); k * d < end - 32; k++) {
+          const s = Math.round(toSource(beat, k * d));
+          if (s > 32 && s < len - 32) cuts.push([s, list.base ? at(s) : Math.round(k * d - t0)]);
         }
       }
     }
@@ -72,7 +90,9 @@ function warpKernel(root) {
       const s0 = points[i], s1 = points[i + 1], a = at(s0), n = at(s1) - a;
       if (n <= 0 || s1 <= s0) continue;
       const inner = cuts.filter((c) => c[0] > s0 && c[0] < s1).map((c) => [c[0], c[1] - a]);
-      pieces.push({ s0, s1, at: a, n, cuts: inner });
+      let k = 0;
+      while (k < list.length - 2 && list[k + 1].s <= s0 + 0.5) k++;
+      pieces.push({ s0, s1, at: a, n, cuts: inner, p: set.on && set.mode !== 'repitch' ? sliceRatio(set, list[k].st) : pitchRatio(set) });
     }
     return { total, pieces, anchors: list, t0 };
   }
@@ -80,7 +100,7 @@ function warpKernel(root) {
   const keyOf = (piece, set) => {
     const mode = set.on ? set.mode : 'repitch';
     const used = { beats: ['preserve', 'loop', 'env'], tones: ['grain'], texture: ['texture', 'flux'], pro: ['formants', 'envelope'] }[mode] || [];
-    return [mode, pitchRatio(set).toFixed(6), ...used.map((k) => set[k]), piece.s0, piece.s1, piece.n, mode === 'beats' ? piece.cuts.join(';') : ''].join(' ');
+    return [mode, (piece.p || pitchRatio(set)).toFixed(6), ...used.map((k) => set[k]), piece.s0, piece.s1, piece.n, mode === 'beats' ? piece.cuts.join(';') : ''].join(' ');
   };
   const tailOf = (set, sr) => (!set.on || set.mode === 'repitch' || set.mode === 'beats' ? 0 : Math.round(0.008 * sr));
 
@@ -127,7 +147,7 @@ function warpKernel(root) {
   }
 
   function beats(src, piece, set, sr) {
-    const p = pitchRatio(set), n = piece.n, out = src.map(() => new Float32Array(n));
+    const p = piece.p || pitchRatio(set), n = piece.n, out = src.map(() => new Float32Array(n));
     const marks = [[piece.s0, 0], ...piece.cuts.filter((c, i, all) => c[1] > (i ? all[i - 1][1] : 0) + 16 && c[1] < n - 16), [piece.s1, n]];
     const edge = Math.round(0.002 * sr);
     for (let k = 0; k + 1 < marks.length; k++) {
@@ -166,7 +186,7 @@ function warpKernel(root) {
 
   // Tones (`search`) and texture (`flux`): windowed grains overlapped, then divided by the windows.
   function grains(src, piece, set, sr, n, ctx, texture) {
-    const p = pitchRatio(set), ms = texture ? clamp(set.texture, 10, 500) : clamp(set.grain, 5, 300);
+    const p = piece.p || pitchRatio(set), ms = texture ? clamp(set.texture, 10, 500) : clamp(set.grain, 5, 300);
     const size = Math.max(64, Math.round((ms / 1000) * sr)) & ~1, hop = size >> (texture ? 2 : 1);
     const rate = (piece.s1 - piece.s0) / piece.n; // recording per sample of the result
     const out = src.map(() => new Float32Array(n)), weight = new Float32Array(n);
@@ -255,7 +275,7 @@ function warpKernel(root) {
   // `piece` made `long` samples long at the same pitch.
   function vocoder(src, piece, set, sr, long, mix, pro) {
     const size = sr > 60000 ? 8192 : 4096, hop = size / 4, half = size / 2;
-    const fft = fftOf(size), p = pitchRatio(set);
+    const fft = fftOf(size), p = piece.p || pitchRatio(set);
     const window = new Float64Array(size);
     for (let i = 0; i < size; i++) window[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / size);
     const rate = (piece.s1 - piece.s0) / long;
@@ -331,7 +351,7 @@ function warpKernel(root) {
 
   // One piece of the plan: n samples, plus `tail` more to cross-fade into the next.
   function render(src, piece, set, sr, mix = mono(src)) {
-    const tail = tailOf(set, sr), n = piece.n + tail, p = pitchRatio(set);
+    const tail = tailOf(set, sr), n = piece.n + tail, p = piece.p || pitchRatio(set);
     if (!set.on || set.mode === 'repitch') return repitch(src, piece, set, sr, n);
     // Nothing to change: the recording itself.
     if (Math.abs(piece.s1 - piece.s0 - piece.n) <= 1 && Math.abs(p - 1) < 1e-6 && (set.mode !== 'texture') && (set.mode !== 'beats' || set.env >= 100)) {
@@ -340,7 +360,7 @@ function warpKernel(root) {
     if (set.mode === 'beats') return beats(src, piece, set, sr);
     if (set.mode === 'tones' || set.mode === 'texture') return grains(src, piece, set, sr, n, { mix }, set.mode === 'texture');
     const long = Math.ceil(n * p) + 4;
-    const made = vocoder(src, { s0: piece.s0, s1: piece.s0 + ((piece.s1 - piece.s0) * long) / (piece.n * p) }, set, sr, long, mix, set.mode === 'pro');
+    const made = vocoder(src, { p, s0: piece.s0, s1: piece.s0 + ((piece.s1 - piece.s0) * long) / (piece.n * p) }, set, sr, long, mix, set.mode === 'pro');
     return Math.abs(p - 1) < 1e-6 ? made.map((ch) => ch.slice(0, n)) : made.map((ch) => resample(ch, 0, p, n));
   }
 
@@ -366,7 +386,7 @@ function warpKernel(root) {
     return out;
   }
 
-  const api = { MODES, DEFAULTS, DIVISIONS, pitchRatio, anchors, toOut, toSource, plan, keyOf, tailOf, mono, render, assemble, resample };
+  const api = { MODES, DEFAULTS, DIVISIONS, pitchRatio, sliceRatio, ripples, anchors, toOut, toSource, plan, keyOf, tailOf, mono, render, assemble, resample };
   if (root) root.Warp = api;
   return api;
 }
