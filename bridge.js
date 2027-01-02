@@ -659,6 +659,7 @@
       if (hello.bridge !== 1) return;
     } catch (e) { return; } // an ordinary server: nothing to do
     await Scene.ready; // the last session is back first
+    if (Scene.broken?.()) return; // (it isn't whole: the file is not to be matched to it)
     link.on = true;
     link.busy = true;
     try {

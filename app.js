@@ -1259,7 +1259,24 @@ function drawGap() {
   marks(g, w, h, [], []);
 }
 
-function marks(g, w, h, hits = state.onsets, ignored = state.ignored) {
+// Where a lane's clip title bars are, as [left, width, height]: they are solid, so no grid line is
+// drawn over them.
+function headsOf(track, w) {
+  const ratio = window.devicePixelRatio || 1;
+  if (track.fold) return [];
+  const across = (from, to, tall) => [xOf(from, w), xOf(to, w) - xOf(from, w) - 1, tall * ratio];
+  if (track.midi) return (track.midiClips || []).map((c) => across(beatsToSample(c.start), beatsToSample(c.start + c.length), 15));
+  return clipsOf(track).map((c) => across(c.at + track.offset, c.at + c.len + track.offset, clipBar(track)));
+}
+
+function marks(g, w, h, hits = state.onsets, ignored = state.ignored, heads = []) {
+  g.save();
+  if (heads.length) {
+    g.beginPath();
+    g.rect(0, 0, w, h);
+    for (const [x, wide, tall] of heads) g.rect(x, 0, Math.max(0, wide), tall);
+    g.clip('evenodd');
+  }
   beatLines(g, w, h);
   // The loop: only its two ends, so the lanes keep their own colour (the ruler shows its length).
   if (state.loop) {
@@ -1274,6 +1291,7 @@ function marks(g, w, h, hits = state.onsets, ignored = state.ignored) {
     g.fillStyle = 'rgba(150, 160, 175, .6)';
     for (let y = 0; y < h; y += 7) g.fillRect(x, y, 1, 3);
   }
+  g.restore(); // (the playback bar does cross the title bars)
   g.fillStyle = '#46c8ff';
   g.fillRect(xOf(position(), w), 0, 1, h);
 }
@@ -1386,7 +1404,7 @@ function paintLanes() {
     if (track.midi && typeof MidiClips !== 'undefined') {
       MidiClips.paint(g, w, h, track);
       drawClips(g, w, h, track);
-      marks(g, w, h, hitsOf(track), merged(state.ignored, track.ignored));
+      marks(g, w, h, hitsOf(track), merged(state.ignored, track.ignored), headsOf(track, w));
       return;
     }
     // Only where there is sound: between the clips the lane is as empty as the space below.
@@ -1429,7 +1447,7 @@ function paintLanes() {
       for (const [a, b] of shown.spots) g.fillRect(xOf(a, w), 0, Math.max(1, xOf(b, w) - xOf(a, w)), h);
     }
     drawClips(g, w, h, track);
-    marks(g, w, h, hitsOf(track), merged(state.ignored, track.ignored));
+    marks(g, w, h, hitsOf(track), merged(state.ignored, track.ignored), headsOf(track, w));
     Replay.strip(g, w, h, track);
   });
 }

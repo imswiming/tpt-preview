@@ -5,7 +5,7 @@ if (typeof document !== 'undefined') addEventListener('DOMContentLoaded', () => 
   const GROUPS = [
     [['Add instrument', ['addSampler', 'addSpectral', 'addSlices', 'addBeat', 'addResynth', 'addNoteSynth', 'addPaint', 'addPatch', 'addGranular']]],
     [['Add effect', ['addBlocks', 'addVise', 'addRidgeline', 'addShatter']], ['Track', ['deconstruct', 'combineLayers']]],
-    [['Project', ['saveScene', 'importScene', 'exportJson', 'importJson', 'pasteJson', 'exportMix', 'exportTracks', 'forget']]],
+    [['Project', ['saveScene', 'importScene', 'exportJson', 'importJson', 'pasteJson', 'restorePrevious', 'exportMix', 'exportTracks', 'forget']]],
     [['Edit', ['undoBtn', 'redoBtn', 'macroOpen']], ['View', ['chainDevices', 'eqToggle', 'hitsToggle', 'themeToggle', 'logOpen']]],
   ];
   const el = (tag, props) => Object.assign(document.createElement(tag), props);

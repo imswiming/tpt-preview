@@ -2,6 +2,10 @@
 // their sound, every effect and setting, the master chain, the band curve edits, the view, the
 // selected tab. It is kept in this browser (IndexedDB, which can hold long recordings) and saved
 // a moment after anything changes. `?fresh` on the address, or the Forget button, starts empty.
+//
+// Nothing saved is written over, or cleared, unless the page started completely and the session came
+// back whole. A copy of it as it was (at the start of each visit, and before anything clears it) is
+// kept apart, for "Restore previous session".
 'use strict';
 
 (() => {
@@ -31,6 +35,39 @@
   const keys = (store) => run(store, 'readonly', (s) => s.getAllKeys());
   const drop = (store, key) => run(store, 'readwrite', (s) => s.delete(key));
   const wipe = async () => { await run('project', 'readwrite', (s) => s.clear()); await run('audio', 'readwrite', (s) => s.clear()); };
+
+  // The previous session, in a database of its own: nothing that saves or tidies up touches it.
+  const STORES = ['project', 'audio'];
+  const openCopy = () => new Promise((resolve, reject) => {
+    const request = indexedDB.open(`${NAME}-previous`, 1);
+    request.onupgradeneeded = () => STORES.forEach((s) => request.result.createObjectStore(s));
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  // Everything in a database: [store, key, value] for each record, read in one go.
+  const readAll = (d) => new Promise((resolve, reject) => {
+    const tx = d.transaction(STORES, 'readonly');
+    const asked = STORES.map((s) => [s, tx.objectStore(s).getAllKeys(), tx.objectStore(s).getAll()]);
+    tx.oncomplete = () => resolve(asked.flatMap(([s, k, v]) => k.result.map((key, i) => [s, key, v.result[i]])));
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  });
+  // All or nothing: if it can't be written, what was there stays.
+  const writeAll = (d, records) => new Promise((resolve, reject) => {
+    const tx = d.transaction(STORES, 'readwrite');
+    STORES.forEach((s) => tx.objectStore(s).clear());
+    for (const [s, key, value] of records) tx.objectStore(s).put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  });
+  const holdsSession = (records) => records.some(([s, key, v]) => s === 'project' && key === LAST && v?.tracks?.length);
+  // (The reload after an import or a restore leaves the copy just made as it is.)
+  const LEAVE = 'tpt-leave-previous';
+  const leaveCopy = () => sessionStorage.setItem(LEAVE, '1');
+  // Keeps the saved session as the previous one (if there is one to keep).
+  async function keepCopy() {
+    const records = await readAll(await db());
+    if (holdsSession(records)) await writeAll(await openCopy(), records);
+  }
 
   // Writing or reading a long recording in one go holds the page up (tens of milliseconds for a few
   // minutes of sound). So each is kept in pieces: `id` says where they are, one record each, and is
@@ -204,7 +241,11 @@
   async function save() {
     if (!ready || saving) return;
     if (!state.tracks.length) {
-      if (lastSignature) { lastSignature = ''; written.clear(); await wipe().catch(() => {}); }
+      if (!lastSignature) return;
+      saving = true;
+      try { await keepCopy(); await wipe(); lastSignature = ''; written.clear(); }
+      catch (e) { console.warn('Could not clear the saved session:', e); } // (better kept than lost)
+      finally { saving = false; }
       return;
     }
     const snap = snapshot(), sig = signature(snap);
@@ -248,9 +289,16 @@
   }
 
   async function restore() {
-    if (/[?&]fresh\b/.test(location.search)) { await wipe().catch(() => {}); return false; }
-    const snap = await get('project', LAST).catch(() => null);
-    if (!snap || snap.version !== 1 || !snap.tracks.length) return false;
+    if (/[?&]fresh\b/.test(location.search)) {
+      await keepCopy();
+      await wipe();
+      history.replaceState(null, '', location.pathname); // so that a reload doesn't clear again
+      return false;
+    }
+    const snap = await get('project', LAST); // (a failure to read is not "nothing there")
+    if (!snap) return false;
+    if (snap.version !== 1 || !Array.isArray(snap.tracks)) throw new Error('the saved session is of a kind this page does not know');
+    if (!snap.tracks.length) return false;
 
     // The mix devices always start switched off (their settings come back, they are just not
     // running), as a fresh page does; each one switches itself on when its controls are touched.
@@ -269,7 +317,7 @@
       delete t.waved;
       if (!t.midi) {
         const audio = await getAudio(String(saved.id));
-        if (!audio) continue; // its recording is gone: leave the track out
+        if (!audio) { problems().push(`the recording of "${saved.name}" is missing`); continue; } // left out, and nothing saved
         t.audio = audio;
         await Peaks.prepare(audio); // for its picture, a piece at a time
         // A saved file also holds the pieces the recording was cut into.
@@ -376,15 +424,17 @@
       // Put where the browser keeps the session, then load it as a reload does.
       ready = false; // nothing of the old scene is to be saved over it
       while (saving) await new Promise((done) => setTimeout(done, 50));
+      if (!broken) await keepCopy();
       await wipe();
       for (const saved of snap.tracks) {
         if (saved.audio_) await putAudio(String(saved.id), saved.audio_);
         delete saved.audio_;
       }
       await put('project', LAST, { ...snap, imported: true });
+      leaveCopy();
       location.href = location.pathname;
     } catch (e) {
-      ready = true;
+      ready = !broken;
       console.warn('Could not import the scene:', e);
       status(`Could not import: ${e.message}`);
     }
@@ -397,13 +447,60 @@
   // ------------------------------------------------------------------- go
   $('forget').onclick = async () => {
     ready = false;
-    await wipe().catch(() => {});
+    try { await keepCopy(); await wipe(); } catch (e) { status(`Could not forget the session: ${e.message}`); return; }
     location.href = location.pathname + '?fresh';
   };
+
+  async function restorePrevious() {
+    const was = ready;
+    try {
+      const records = await readAll(await openCopy());
+      if (!holdsSession(records)) { status('There is no previous session kept.'); return; }
+      if (!confirm('Go back to the previous session? The one now open is kept as the previous one.')) return;
+      ready = false;
+      while (saving) await new Promise((done) => setTimeout(done, 50));
+      const now = await readAll(await db());
+      await writeAll(await db(), records);
+      // (A session that did not load whole doesn't take the place of a good copy.)
+      if (!broken && holdsSession(now)) await writeAll(await openCopy(), now);
+      leaveCopy();
+      location.href = location.pathname;
+    } catch (e) {
+      ready = was;
+      console.warn('Could not restore the previous session:', e);
+      status(`Could not restore the previous session: ${e.message}`);
+    }
+  }
+  $('restorePrevious').onclick = restorePrevious;
+
+  // Shown, and left up, when the page or the session did not come back whole.
+  function warn(why) {
+    const button = (text, onclick) => Object.assign(document.createElement('button'), { textContent: text, onclick });
+    const box = Object.assign(document.createElement('div'), { id: 'startupWarning', role: 'alert' });
+    box.style.cssText = 'position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:1000;max-width:680px;padding:8px 12px;border-radius:6px;font:13px system-ui;color:#fff;background:#8a2432;box-shadow:0 2px 12px #000a';
+    box.append(`The page did not load completely (${why}). Your saved session has been left as it was, and nothing is being saved. `,
+      button('Reload', () => location.reload()), ' ', button('Restore previous session', restorePrevious));
+    document.body.append(box);
+  }
   setInterval(save, 2000);
   document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
   addEventListener('pagehide', save);
 
   // (bridge.js waits for this before it compares the session with its file.)
-  window.Scene.ready = restore().catch((e) => console.warn('Could not restore the project:', e)).finally(() => { ready = true; });
+  // Saving starts only once every script has run and the session is back whole.
+  let broken = false;
+  const problems = () => (window.StartupProblems ||= []);
+  const everything = new Promise((done) => (document.readyState === 'complete' ? done() : addEventListener('load', done, { once: true })));
+  window.Scene.broken = () => broken;
+  window.Scene.ready = restore()
+    .catch((e) => { console.warn('Could not restore the project:', e); problems().push(e.message || String(e)); })
+    .then(() => everything)
+    .then(async () => {
+      window.StartupOver = true;
+      if (problems().length) { broken = true; warn(problems()[0]); return; }
+      const leave = sessionStorage.getItem(LEAVE);
+      sessionStorage.removeItem(LEAVE);
+      if (!leave) await keepCopy().catch((e) => console.warn('Could not keep a copy of the session:', e));
+      ready = true;
+    });
 })();

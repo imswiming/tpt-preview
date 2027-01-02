@@ -134,6 +134,16 @@ const PANELS = ['lanes', 'curvesPanel', 'spectrumLane', 'gramLane'];
 const gap = document.createElement('div');
 gap.id = 'editorGap';
 gap.append(Object.assign(document.createElement('canvas'), { id: 'gapLines' }));
+// A click in the empty room under the tracks puts the playback bar there, as on a lane.
+gap.firstChild.addEventListener('pointerdown', (down) => {
+  if (down.button !== 0 || !state.tracks.length) return;
+  clipUi.range = null;
+  clipUi.picked.clear();
+  if (typeof MidiClips !== 'undefined') MidiClips.pick(null);
+  state.cursor = Math.min(length(), Math.max(0, snapAt(gap.firstChild, down)));
+  if (source) play(state.cursor);
+  else draw();
+});
 function placeGap() {
   [...$('editor').children].filter((el) => el.id === 'lanes' || el.id === 'curvesPanel').pop().after(gap);
 }
