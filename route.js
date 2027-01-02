@@ -12,6 +12,10 @@
 const Route = (() => {
   const index = (tracks) => new Map(tracks.map((t) => [t.id, t]));
 
+  // Whether a track is left out, with nothing routed: while any is soloed those are heard, muted or
+  // not, and the rest are not; otherwise the muted ones are left out.
+  const silenced = (t, tracks) => (tracks.some((x) => x.solo) ? !t.solo : !!t.mute);
+
   // [{ to: track or null (the Master), gain }]
   function outputs(t, tracks, by = index(tracks)) {
     const group = (t.group !== t.id && by.get(t.group)) || null;
@@ -47,7 +51,8 @@ const Route = (() => {
       }
     }
     if (!routed) return null;
-    const soloed = tracks.filter((t) => t.solo && !t.mute), down = new Set(), up = new Set(soloed);
+    // (Solo overrides mute, for the soloed track and the groups and buses it goes through.)
+    const soloed = tracks.filter((t) => t.solo), down = new Set(), up = new Set(soloed);
     const walk = (t) => { if (!down.has(t)) { down.add(t); edges.get(t).forEach((e) => e.to && walk(e.to)); } };
     soloed.forEach(walk);
     for (let grew = true; grew;) {
@@ -57,7 +62,7 @@ const Route = (() => {
     const kept = new Map();
     const open = (t) => {
       if (!kept.has(t)) {
-        kept.set(t, t.mute ? [] : edges.get(t).filter((e) => (!soloed.length || down.has(t) || (up.has(t) && !!e.to && up.has(e.to)))
+        kept.set(t, t.mute && !down.has(t) ? [] : edges.get(t).filter((e) => (!soloed.length || down.has(t) || (up.has(t) && !!e.to && up.has(e.to)))
           && (!e.to || open(e.to).length)));
       }
       return kept.get(t);
@@ -105,7 +110,7 @@ const Route = (() => {
     }
   }
 
-  return { outputs, reaches, canRoute, plan, members, arrange, removed };
+  return { outputs, silenced, reaches, canRoute, plan, members, arrange, removed };
 })();
 
 if (typeof module !== 'undefined') module.exports = Route;

@@ -35,11 +35,10 @@ function meterLevels() {
     .reduce((sum, [id, l]) => (id.split('|').pop() === String(t.id) ? most(sum, l) : sum), levels);
   if (!source) return { tracks: state.tracks.map((t) => byHand(t, [0, 0])), master: speakers };
   const at = Math.round(position()), said = source.live && source.levels;
-  const solo = state.tracks.some((t) => t.solo);
   return {
     tracks: state.tracks.map((t) => byHand(t, (() => {
       if (said && said.stems[t.id]) return said.stems[t.id];
-      if (t.mute || (solo && !t.solo) || !t.processed) return [0, 0];
+      if (Route.silenced(t, state.tracks) || !t.processed) return [0, 0];
       return peaksAt(t.processed, at, t.gain);
     })())),
     master: most(speakers, said ? said.out : made.heard ? peaksAt(made.heard, at, 1) : [0, 0]),

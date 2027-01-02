@@ -33,8 +33,7 @@ const FxMeter = (() => {
       return dry && { stamp: [dry], at: 0, make: () => dry };
     }
     if (view !== state.masterTrack) return view.audio && { stamp: [view.audio], at: view.offset || 0, make: () => view.audio };
-    const solo = state.tracks.some((t) => t.solo);
-    const heard = state.tracks.filter((t) => !t.mute && (!solo || t.solo) && (t.processed || t.audio));
+        const heard = state.tracks.filter((t) => !Route.silenced(t, state.tracks) && (t.processed || t.audio));
     if (!heard.length) return null;
     return {
       stamp: heard.map((t) => [t.processed || t.audio, t.gain, t.offset]), at: 0,

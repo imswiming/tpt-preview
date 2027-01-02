@@ -733,7 +733,7 @@
     });
   }
 
-  const STAGES = { mastered: 'the master effects', equalised: 'master equalizer', unbanded: 'mixing the tracks', heard: 'what you hear', original: 'mixing the originals' };
+  const STAGES = { processed: 'band curve edits', shifted: 'band shift', mastered: 'the master effects', equalised: 'master equalizer', unbanded: 'mixing the tracks', heard: 'what you hear', original: 'mixing the originals' };
 
   // The effects defined in the fx_*.js files.
   const More = root.MoreFx || (typeof require !== 'undefined' ? require('./morefx.js') : null);

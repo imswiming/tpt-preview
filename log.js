@@ -327,7 +327,8 @@ const AppLog = (() => {
     const why = () => {
       const list = peek(() => [...active().flatMap((t) => chainOf(t)), ...(fxNow().master || [])].filter((f) => f.on && !playableLive(f)).map((f) => f.type)) || [];
       if (playing() && !playing().live && !playing().native) return 'playing a finished mix';
-      return list.length ? `can't play as it goes: ${[...new Set(list)].join(', ')}` : 'had to be worked out first';
+      if (list.length) return `can't play as it goes: ${[...new Set(list)].join(', ')}`;
+      return peek(() => fxNow().regions.length) ? 'band curve edits had to be worked out first' : 'had to be worked out first';
     };
 
     const report = (g) => {

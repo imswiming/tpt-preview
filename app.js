@@ -318,9 +318,8 @@ async function patchAhead() {
         end = Math.min(total, Math.max(end, r.end, r.start + DSP.bandReach(r, sr)));
       }
       const onsets = songHits().map((o) => o - start);
-      const solo = tracks.some((t) => t.solo);
       const mix = [new Float32Array(end - start), new Float32Array(end - start)];
-      for (const t of tracks.filter((x) => !(x.mute || (solo && !x.solo)))) {
+      for (const t of tracks.filter((x) => !Route.silenced(x, tracks))) {
         const ducks = ducksFor(t).map((d) => ({ ...d, regions: d.regions.map(([a, b]) => [a - start, b - start]) }));
         const out = await previewEngine('chain', { track: t.processed.map((ch) => ch.slice(start, end)), sr, fx: Triggers.shift(chainOf(t), start), onsets: hitsOf(t).map((o) => o - start), ducks });
         mix.forEach((ch, c) => {
@@ -429,7 +428,8 @@ function audioChanged() {
   if (source && !source.live && liveIn.get(audioContext) && playablePlan()) play(position());
   // The pictures on the effects follow their knobs at once.
   if (typeof drawFxViews === 'function') drawFxViews();
-  patchAhead();
+  // (With every track ready for the player, nothing needs patching in ahead of the full rework.)
+  if (livePlan()?.key !== 'banded') patchAhead();
   rendering = rendering || (async () => {
     try {
       await nextTask(); // let the rest of this change happen first, and the page answer the mouse
@@ -514,7 +514,7 @@ function renderJob() {
   const tracks = active();
   busSound(tracks);
   if (!tracks.length || !tracks.every((t) => t.processed)) return null;
-  const total = length(), solo = tracks.some((t) => t.solo), routes = Route.plan(tracks);
+  const total = length(), routes = Route.plan(tracks);
   const add = [], used = new Set();
   const key = (audio) => {
     if (!audioKeys.has(audio)) audioKeys.set(audio, ++lastKey);
@@ -532,7 +532,7 @@ function renderJob() {
   // The engine keeps every track's audio and finished effects, heard or not, so that unmuting or
   // ending a solo doesn't have to work them all out again.
   tracks.forEach((t) => { key(original(t)); key(t.processed); });
-  const heardTracks = tracks.filter((t) => (routes ? routes.get(t.id).heard : !(t.mute || (solo && !t.solo))))
+  const heardTracks = tracks.filter((t) => (routes ? routes.get(t.id).heard : !Route.silenced(t, tracks)))
     .map((t) => ({ original: key(original(t)), processed: key(t.processed), gain: t.gain, fx: chainOf(t), ducks: ducksFor(t), onsets: hitsOf(t), ...routeOf(t, routes) }));
   const again = resend;
   resend = false;
@@ -665,9 +665,9 @@ function livePlan(quick = false) {
   const tracks = active();
   busSound(tracks);
   if (!tracks.length || !tracks.every((t) => t.processed) || !made.original) return null;
-  const fx = fxNow(), solo = tracks.some((t) => t.solo);
+  const fx = fxNow();
   const routes = Route.plan(tracks);
-  const heard = tracks.filter((t) => (routes ? routes.get(t.id).heard : !(t.mute || (solo && !t.solo))));
+  const heard = tracks.filter((t) => (routes ? routes.get(t.id).heard : !Route.silenced(t, tracks)));
   const fed = new Set(heard.flatMap((t) => (routes ? routes.get(t.id).sends.map((s) => s.to) : [])));
   const bands = fx.eq ? fx.eq.bands.filter((b) => b.on !== false) : [];
   // Added harmonics are shaped by the whole recording, so are made before they can be played.
@@ -699,6 +699,10 @@ function livePlan(quick = false) {
   const masterLive = !fx.master || (!(fx.quantize && fx.master.some((f) => f.type === 'transient' || f.type === 'shifter' || f.type === 'map'))
     && fx.master.every((f) => Engine.canLive(f, quick)));
   const head = !eqLive || !masterLive ? 'equalised' : !earlier && heard.every((t) => chainLive(t) || finished(t)) ? 'tracks' : 'processed';
+  // With band edits and nothing else ahead of the player, tracks already made ready (see stems.js)
+  // are added up by the player while the mix is still being reworked: mute and solo are heard at once.
+  const banded = head === 'processed' && typeof Stems !== 'undefined' ? Stems.of(fx, tracks, heard) : null;
+  if (head === 'processed' && typeof Stems !== 'undefined') Stems.later(); // (also after a load)
   const headHasEq = head === 'equalised';
 
   const key = head === 'tracks' ? 'tracks' : `${head} ${versionOf(`head ${head}`, [length(), songHits(), heard.map(hitsOf),
@@ -709,7 +713,9 @@ function livePlan(quick = false) {
   const buffers = new Map();
   const use = (audio) => { buffers.set(idOf(audio), audio); return idOf(audio); };
   const original = state.hear === 'original';
+  const exact = made.headKey === key; // (the full rework has arrived)
   const stems = original ? [{ key: use(made.original), gain: 1, fx: [] }]
+    : banded && !exact ? heard.map((t, i) => ({ key: use(banded[i]), id: t.id, gain: t.gain, fx: [] }))
     : head === 'tracks' ? heard.map((t) => {
       const ducks = ducksFor(t), done = !chainLive(t) && finished(t);
       const own = (done ? splitChain(t).tail : chainOf(t).filter((f) => f.on)).flatMap((f) => Engine.liveStages(f, quick));
@@ -731,7 +737,7 @@ function livePlan(quick = false) {
     stems, master: versioned(master, 'master'), original: use(made.original), length: length(), trim: !original && fx.keepVolume ? made.trim : 1,
     wet: Number($('wet').value), hear: state.hear, mono: $('monoCheck').checked,
   };
-  return { head, key, graph, buffers, quick };
+  return banded && !exact ? { head: 'tracks', key: 'banded', graph, buffers, quick } : { head, key, graph, buffers, quick };
 }
 
 const fresh = (plan) => !!plan && (plan.head === 'tracks' || plan.key === made.headKey || (plan.quick && plan.key === made.quickKey));
@@ -1568,6 +1574,7 @@ function buildLanes() {
       const flip = (key) => (event) => { switched(state.tracks, track, (t) => t[key], event, key === 'mute').forEach((on, i) => { state.tracks[i][key] = on; }); refresh(); };
       const muteButton = button('M', track.mute, flip('mute'), 'Mute this track (any number can be muted)');
       muteButton.classList.add('keep');
+      if (track.mute && track.solo) { muteButton.classList.add('overridden'); muteButton.title = 'Muted, but heard while soloed'; }
       if (typeof OnOff !== 'undefined') OnOff.mute(muteButton, track);
       button('S', track.solo, flip('solo'), 'Solo only this track; Shift+click for several').classList.add('keep');
     }
@@ -2237,7 +2244,7 @@ $('exportTracks').onclick = async () => {
     const feeds = (x) => routes && routes.get(x.id).sends.some((s) => s.to === t.id);
     const out = tracks.some(feeds)
       ? await engine('bus', { id: t.id, sr: state.sr, total: length(), onsets: songHits(), tracks: tracks.map((x) => ({
-        id: x.id, audio: x.processed, gain: x.mute ? 0 : x.gain, fx: unsoloed(chainOf(x)), onsets: hitsOf(x), ducks: ducksFor(x), sends: routes.get(x.id).sends })) })
+        id: x.id, audio: x.processed, gain: x.mute && !x.solo ? 0 : x.gain, fx: unsoloed(chainOf(x)), onsets: hitsOf(x), ducks: ducksFor(x), sends: routes.get(x.id).sends })) })
       : await engine('chain', { track: t.processed, sr: state.sr, fx: unsoloed(chainOf(t)), onsets: hitsOf(t), ducks: ducksFor(t) });
     save(`${baseName(t.name)}-aligned.wav`, out.map((ch) => ch.map((v) => v * made.trim)));
   }

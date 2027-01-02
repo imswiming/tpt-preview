@@ -160,9 +160,9 @@ const Playhead = (() => {
       else if (!state.tracks.includes(note.track)) pressed.delete(note);
     }
     if (beat !== null) {
-      const { bpm } = grid(), solo = state.tracks.some((t) => t.solo);
+      const { bpm } = grid();
       for (const track of active()) {
-        if (!track.midi || track.mute || (solo && !track.solo)) continue;
+        if (!track.midi || Route.silenced(track, state.tracks)) continue;
         for (const n of notesOf(track)) {
           if (n.start > beat || muted(track, n.pitch)) continue;
           // (The looping grid lights itself, and another snapshot's parts are not these.)

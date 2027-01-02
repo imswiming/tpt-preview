@@ -306,8 +306,7 @@ async function mixPiece(tracks, from, lead, length) {
 
 function fxWindow(view) {
   const { track, fx } = view, master = track === state.masterTrack, index = track.fx.indexOf(fx);
-  const solo = master && active().some((t) => t.solo);
-  const heard = master ? active().filter((t) => !(t.mute || (solo && !t.solo))) : [];
+  const heard = master ? active().filter((t) => !Route.silenced(t, active())) : [];
   if (master && (!heard.length || !heard.every((t) => t.processed))) return view.result;
   const input = master ? heard[0].processed : track.processed;
   if (!input || index < 0) return view.result;

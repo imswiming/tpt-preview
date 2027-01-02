@@ -208,8 +208,7 @@ function mapDevice() {
   const section = make('section', { className: `device map${source ? ' playing' : ''}` }, bar, holder);
   section.tabIndex = -1;
   const master = state.masterTrack;
-  const solo = state.tracks.some((t) => t.solo);
-  const heard = (t) => state.mode !== 'multi' || !(t.mute || (solo && !t.solo));
+  const heard = (t) => state.mode !== 'multi' || !Route.silenced(t, state.tracks);
   const lanes = [], blocks = [];
 
   // ----------------------------------------------- the lanes
