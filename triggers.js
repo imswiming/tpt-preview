@@ -28,6 +28,8 @@
       const p = fx.params;
       const block = (a) => a && { ...a, blocks: a.blocks.map(([from, to]) => [from - by, to - by]) };
       if (fx.onAuto) fx = { ...fx, onAuto: block(fx.onAuto) };
+      // (Curves and on/off blocks keep their places in the song.)
+      if (fx.auto) fx = { ...fx, auto: fx.auto.map((a) => (a.points ? { ...a, points: a.points.map(([at, v]) => [at - by, v]) } : a)) };
       if (fx.group && fx.group.onAuto) fx = { ...fx, group: { ...fx.group, onAuto: block(fx.group.onAuto) } };
       if (p && p.nodes) return { ...fx, params: { ...p, nodes: shift(p.nodes, by) } };
       if (fx.type !== 'transient' || !p || !(p.useHits || p.skipHits)) return fx;

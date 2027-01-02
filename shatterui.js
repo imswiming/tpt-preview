@@ -37,6 +37,7 @@ const ShatterUI = (() => {
     const out = make('output', { textContent: show_(Number(input.value)) });
     input.oninput = () => { object[p.key] = Number(input.value); out.textContent = show_(object[p.key]); changed(); };
     const row = make('label', { className: 'shatterKnob' }, p.label, input, out);
+    row.autoShow = (v) => { input.value = v; out.textContent = show_(v); };
     if (typeof autoTarget === 'function') autoTarget(row, fx, { key: path + p.key, label: p.label, min: p.min, max: p.max, step: Number(input.step) });
     return row;
   }

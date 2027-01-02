@@ -233,7 +233,7 @@ const ModRack = (() => {
 
   // The assignments to a track's instrument, or undefined.
   function drive(track, wired = null) {
-    const curves = (track.instAuto || []).filter((a) => a.points.length);
+    const curves = (track.instAuto || []).filter((a) => !a.off && a.points.length);
     if (!curves.length && !links(track).some((l) => l.where === 'inst')) return undefined;
     const targets = instTargets(track);
     const made = compiled(track, links(track).filter((l) => l.where === 'inst'), targets, (wired || wiring()).blocked, true);

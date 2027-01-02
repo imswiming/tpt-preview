@@ -83,6 +83,8 @@ document.addEventListener('contextmenu', (event) => {
       document.body.append(menu);
       Object.assign(menu.style, { left: `${Math.min(clientX, innerWidth - 220)}px`, top: `${Math.min(clientY, innerHeight - 60)}px` });
     }
+    const entry = entryOf(row);
+    if (entry && entry.off) menu.prepend(make('button', { textContent: 'Re-enable automation', onclick: () => { closeModMenu(); menu.remove(); followAgain(fx, track, entry); } }));
     menu.prepend(make('button', { textContent: 'Create automation', onclick: () => { menu.remove(); createAutomation(track, fx, spec); } }));
   }, 0);
 }, true);
@@ -92,9 +94,10 @@ function createAutomation(track, fx, spec) {
   const entry = curveFor(fx, spec, track);
   track.autoOpen = true;
   entry.folded = false;
+  track.autoPick = curveKey(fx, entry);
   lanes();
   for (const [canvas, drawn] of autoCanvases) if (canvas.isConnected && drawn.entry === entry) canvas.scrollIntoView({ block: 'nearest' });
-  status(`Automation for ${entry.label} is under ${track.name}: click the line to add points.`);
+  status(`Automation for ${entry.label} is drawn over ${track.name}: click to add points.`);
 }
 
 // The track's volume knob is automated with a Gain effect at the end of its chain.
@@ -104,69 +107,177 @@ function automateVolume(track) {
   createAutomation(track, fx, 'db');
 }
 
-// The button in a track's header that opens its curves under it.
+// ------------------------------------------------------ over the track, or in lanes
+// With a track's Auto on, one setting (its curve, or its on/off blocks) is drawn and edited over the
+// track's own lane; the header's list says which, and the others show faintly. Any of them can also
+// be given a lane of its own under the track.
+const curveKey = (fx, entry) => `c:${fx ? (fx.id = fx.id || newId()) : 'inst'}:${entry.key}`;
+const itemKey = (ref) => `o:${ref.kind}:${ref.key ?? ''}:${ref.id ?? ''}`;
+// Everything automated on a track: { key, label, curve } or { key, label, onoff }.
+const automationsOf = (track) => [
+  ...curvesOf(track).map((c) => ({ key: curveKey(c.fx, c.entry), label: `${c.name} · ${c.entry.label}`, curve: c })),
+  ...OnOff.itemsOf(track).map((it) => ({ key: itemKey(it.ref), label: `${it.name} · on/off`, onoff: it })),
+];
+const pickedOf = (track, all) => all.find((a) => a.key === track.autoPick) || all[0];
+const usableOn = (track) => track.fx.filter((fx) => automatable(track, fx) && Engine.FX[fx.type].controls.length);
+const inLane = (track, key) => (track.autoLanes || []).includes(key);
+
+// The button in a track's header that turns automation editing on and off.
 function autoToggle(track) {
-  const open = !!track.autoOpen, curves = curvesOf(track), count = curves.length + OnOff.count(track);
-  const usable = track.fx.filter((fx) => automatable(track, fx) && Engine.FX[fx.type].controls.length);
-  // (How it works is only said on hover.)
-  const how = usable.length ? 'In a curve: click to add a point, drag to move, double-click a point to remove.'
-    : 'Right-click any knob of an effect or the instrument to create its curve.';
-  const fold = make('button', { className: 'autoToggle', textContent: `${open ? '▾' : '▸'} Auto${count ? ` (${count})` : ''}`, title: `Automation: fold the curves under the track open or shut. ${how}` });
+  const open = !!track.autoOpen, count = curvesOf(track).length + OnOff.count(track);
+  const how = 'Automation is drawn over the track: click to add a point, drag to move, double-click to remove; drag clips by their title bars. Right-click any knob or switch to automate it.';
+  const fold = make('button', { className: `autoToggle${open ? ' on' : ''}`, textContent: `Auto${count ? ` (${count})` : ''}`, title: open ? 'Hide automation and edit clips again' : how });
   fold.onclick = () => {
     track.autoOpen = !track.autoOpen;
     lanes();
-    if (track.autoOpen && !usable.length && !count) status(how);
+    if (track.autoOpen && !count) status(how);
   };
-  return fold;
+  if (!open) return fold;
+  const all = automationsOf(track), chosen = pickedOf(track, all);
+  const list = make('select', { title: 'The setting drawn over the track' });
+  if (!all.length) list.add(new Option('Choose a setting…', ''));
+  for (const a of all) list.add(new Option(a.label, a.key, false, a === chosen));
+  const more = make('optgroup', { label: 'Add a curve for…' });
+  for (const fx of usableOn(track)) {
+    for (const [key, label] of Engine.FX[fx.type].controls) {
+      if (!(fx.auto || []).some((a) => a.key === key)) more.append(new Option(`${Engine.FX[fx.type].name} · ${label}`, `+${track.fx.indexOf(fx)}:${key}`));
+    }
+  }
+  if (more.children.length) list.append(more);
+  list.onchange = () => {
+    if (list.value[0] === '+') {
+      const [index, key] = list.value.slice(1).split(':');
+      const fx = track.fx[Number(index)];
+      track.autoPick = curveKey(fx, curveFor(fx, key));
+    } else track.autoPick = list.value;
+    lanes();
+  };
+  const tools = make('div', { className: 'autoTools' });
+  if (chosen) {
+    const c = chosen.curve, it = chosen.onoff;
+    if (c) {
+      const readout = make('span', { className: 'readout' });
+      tools.append(laneKnob(track, c.fx, c.entry, c.now), readout);
+      if (c.entry.off) tools.append(make('button', { className: 'reenable', textContent: '↺', title: 'Re-enable: follow the curve again', onclick: () => followAgain(c.fx, track, c.entry) }));
+    } else {
+      const a = it.get();
+      tools.append(make('button', { textContent: it.words[a.val ? 0 : 1], title: `What the switch is inside the blocks. Click to turn that round.`, onclick: () => OnOff.flip(it) }));
+      if (a.off) tools.append(make('button', { className: 'reenable', textContent: '↺', title: 'Re-enable: follow the blocks again', onclick: () => OnOff.enable(it) }));
+    }
+    tools.append(make('button', { textContent: '⧉', className: inLane(track, chosen.key) ? 'on' : '', title: 'Also show it in a lane of its own under the track', onclick: () => {
+      track.autoLanes = inLane(track, chosen.key) ? track.autoLanes.filter((k) => k !== chosen.key) : [...(track.autoLanes || []), chosen.key];
+      lanes();
+    } }), make('button', { textContent: '✕', title: 'Remove this automation', onclick: () => (it ? OnOff.remove(it) : removeCurve(track, c)) }));
+  }
+  tools.append(fold);
+  return make('div', { className: 'autoHead' }, list, tools);
 }
 
-// The curves themselves, under the track; nothing while they are shut.
-function autoPanel(track) {
-  const curves = curvesOf(track);
-  const usable = track.fx.filter((fx) => automatable(track, fx) && Engine.FX[fx.type].controls.length);
-  if (!track.autoOpen || !(usable.length || curves.length || OnOff.count(track))) return '';
-  const panel = make('div', { className: 'autoPanel' });
-  if (usable.length) {
-    const bar = make('div', { className: 'autoBar' });
-    panel.append(bar);
-    const add = make('select', { title: 'Choose a setting to move over time' });
-    add.add(new Option('＋ Add a curve for…', ''));
-    for (const fx of usable) {
-      for (const [key, label] of Engine.FX[fx.type].controls) {
-        if (!(fx.auto || []).some((a) => a.key === key)) add.add(new Option(`${Engine.FX[fx.type].name} · ${label}`, `${track.fx.indexOf(fx)}:${key}`));
-      }
-    }
-    add.onchange = () => {
-      if (!add.value) return;
-      const [index, key] = add.value.split(':');
-      curveFor(track.fx[Number(index)], key);
-      lanes();
+function removeCurve(track, { fx, entry, list }) {
+  list.splice(list.indexOf(entry), 1);
+  lanes();
+  audioChanged();
+  if (!fx) Instruments.moved(track);
+}
+
+// Lays the chosen automation over a track's lane (`base` is its picture).
+function autoOverlay(track, lane, base) {
+  if (!track.autoOpen || track.fold) return;
+  const all = automationsOf(track), chosen = pickedOf(track, all);
+  lane.classList.add('automating');
+  if (!chosen) return;
+  const canvas = make('canvas', { className: 'autoOver' });
+  canvas.dataset.auto = '1';
+  // (The clips' title bars are left clear, so that clips can still be moved by them.)
+  const bar = track !== state.masterTrack && typeof clipBar === 'function' ? clipBar(track) : 0;
+  const wrap = make('div', { className: 'autoOverWrap' }, canvas);
+  canvas.style.top = `${bar}px`;
+  canvas.style.height = `calc(100% - ${bar}px)`;
+  lane.append(wrap);
+  const others = () => all.filter((a) => a !== chosen);
+  if (chosen.curve) {
+    const { entry, now } = chosen.curve;
+    canvas.title = `${chosen.label}: click to add a point, drag to move, double-click to remove`;
+    const head = lane.querySelector('.autoHead');
+    autoCanvases.set(canvas, { track, entry, now, others, over: true, readout: head?.querySelector('.readout'), knob: head?.querySelector('input') });
+    editCurve(canvas, entry);
+  } else OnOff.attach(canvas, track, chosen.onoff, others);
+}
+
+// How tall a lane is, as a part of a track's height: dragged by its bottom edge.
+function laneHeight(row, canvas, kept) {
+  const set = () => { canvas.style.height = `calc(var(--track-h, 120px) * ${kept.size || 1})`; };
+  set();
+  const edge = make('div', { className: 'autoEdge', title: 'Drag to make this lane taller or shorter' });
+  edge.onpointerdown = (down) => {
+    if (down.button !== 0) return;
+    down.preventDefault();
+    down.stopPropagation();
+    edge.setPointerCapture(down.pointerId);
+    const from = canvas.offsetHeight, track = from / (kept.size || 1);
+    edge.onpointermove = (e) => {
+      kept.size = Math.round(Math.max(24, Math.min(1200, from + e.clientY - down.clientY)) / track * 1000) / 1000;
+      set();
+      draw();
     };
-    bar.append(add);
-  }
-  for (const { fx, entry, list, name, now } of curves) {
+    edge.onpointerup = edge.onpointercancel = () => { edge.onpointermove = edge.onpointerup = edge.onpointercancel = null; };
+  };
+  row.append(edge);
+}
+
+// The lanes of their own, under the track.
+function autoPanel(track) {
+  if (!track.autoOpen) return '';
+  const shown = automationsOf(track).filter((a) => inLane(track, a.key));
+  if (!shown.length) return '';
+  const panel = make('div', { className: 'autoPanel' });
+  for (const { key, curve, onoff } of shown) {
+    const close = make('button', { textContent: '⧉', className: 'on', title: 'Close this lane (the automation stays)', onclick: () => { track.autoLanes = track.autoLanes.filter((k) => k !== key); lanes(); } });
+    if (onoff) {
+      const row = OnOff.row(track, onoff);
+      row.querySelector('.what').append(close);
+      laneHeight(row, row.querySelector('canvas'), onoff.get());
+      panel.append(row);
+      continue;
+    }
+    const { fx, entry, name, now } = curve;
     const readout = make('span', { className: 'readout' });
-    const remove = make('button', { textContent: '✕', title: 'Remove this curve', onclick: () => {
-      list.splice(list.indexOf(entry), 1);
-      lanes();
-      audioChanged();
-      if (!fx) Instruments.moved(track);
-    } });
-    // Each curve also folds on its own, to just its name.
-    const folded = !!entry.folded;
-    const one = make('button', { textContent: folded ? '▸' : '▾', title: folded ? 'Show this curve' : 'Fold this curve away', onclick: () => { entry.folded = !folded; lanes(); } });
-    const title = make('b', {}, one, ` ${name} · ${entry.label}`);
-    if (folded) { panel.append(make('div', { className: 'autoRow folded' }, make('div', { className: 'what' }, title))); continue; }
-    const what = make('div', { className: 'what' }, title, readout, remove);
+    const again = entry.off ? make('button', { className: 'reenable', textContent: 'Re-enable', title: 'It was set by hand: follow the curve again', onclick: () => followAgain(fx, track, entry) }) : '';
+    const what = make('div', { className: 'what' }, make('b', {}, `${name} · ${entry.label}`), laneKnob(track, fx, entry, now), readout, again, close);
     const canvas = make('canvas', { title: 'Time runs along the same scale as the track above' });
     canvas.dataset.auto = '1';
-    autoCanvases.set(canvas, { track, entry, readout, now });
+    autoCanvases.set(canvas, { track, entry, readout, now, knob: what.querySelector('input') });
     editCurve(canvas, entry);
-    panel.append(make('div', { className: 'autoRow' }, what, canvas));
+    const row = make('div', { className: 'autoRow' }, what, canvas);
+    laneHeight(row, canvas, entry);
+    panel.append(row);
   }
-  panel.append(...OnOff.rows(track));
   return panel;
 }
+
+document.head.append(Object.assign(document.createElement('style'), { textContent: `
+  #lanes > .lane { position: relative; }
+  .lane.automating > .head { grid-area: 1 / 1; }
+  .lane.automating > canvas { grid-area: 1 / 2; }
+  .autoOverWrap { grid-area: 1 / 2; position: relative; min-width: 0; pointer-events: none; z-index: 2; }
+  .autoOverWrap > canvas.autoOver { position: absolute; left: 0; width: 100%; pointer-events: auto; cursor: crosshair; touch-action: none; }
+  .autoOver:focus { outline: none; }
+  .lane.automating > .autoPanel { grid-row: 2; }
+  .lane.automating > .head > small { display: none; }
+  .lane.automating > .head > .name { flex: none; }
+  .autoRow:not(.onoffRow) .what > button { align-self: flex-start; }
+  .autoHead { order: 9; margin-top: auto; display: flex; flex-direction: column; gap: 2px; flex: none; min-width: 0; }
+  .autoHead > select { width: 100%; font-size: 11px; padding: 0 2px; }
+  .autoTools { display: flex; align-items: center; gap: 3px; justify-content: flex-end; }
+  .autoTools .readout { color: var(--accent); font-size: 11px; font-variant-numeric: tabular-nums; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
+  .head .autoTools button { padding: 0 4px; font-size: 11px; }
+  .autoTools .knob svg { width: 20px; height: 20px; }
+  .lane.folded .autoHead { display: none; }
+  .autoRow { position: relative; }
+  .autoRow > canvas { min-height: 0; }
+  .autoEdge { position: absolute; left: 0; right: 0; bottom: 0; height: 5px; cursor: row-resize; z-index: 3; }
+  .autoRow button.reenable, .autoTools button.reenable { color: #ff9d2e; }
+` }));
 
 function editCurve(canvas, entry) {
   const place = (event) => {
@@ -219,31 +330,55 @@ function editCurve(canvas, entry) {
 
 function drawAuto() {
   OnOff.draw();
-  for (const [canvas, { entry, readout, now }] of autoCanvases) {
+  follow();
+  for (const [canvas, { entry, readout, now, knob, over, others }] of autoCanvases) {
     if (!canvas.isConnected) { autoCanvases.delete(canvas); continue; }
     const { g, w, h, ratio } = fit(canvas), pad = PAD * ratio;
     const yOf = (v) => h - pad - v * (h - 2 * pad), xs = (at) => xOf(at, w);
-    g.fillStyle = '#262b33';
-    for (const v of [0, 0.5, 1]) g.fillRect(0, yOf(v), w, 1);
+    const line = (points, flat) => {
+      g.beginPath();
+      if (!points.length) { g.moveTo(0, yOf(flat)); g.lineTo(w, yOf(flat)); return; }
+      g.moveTo(0, yOf(points[0][1]));
+      for (const [at, v] of points) g.lineTo(xs(at), yOf(v));
+      g.lineTo(w, yOf(points[points.length - 1][1]));
+    };
+    if (over) {
+      g.fillStyle = 'rgba(10, 12, 16, .35)'; // the clips under it, dimmed
+      g.fillRect(0, 0, w, h);
+      // The other automated settings, faintly.
+      g.globalAlpha = 0.25;
+      g.lineWidth = ratio;
+      for (const other of others()) {
+        if (other.curve) { g.strokeStyle = '#ffd08a'; line(other.curve.entry.points, normal(other.curve.entry, other.curve.now())); g.stroke(); }
+        else { g.fillStyle = '#ff9d2e'; for (const [from, to] of other.onoff.get()?.blocks || []) g.fillRect(xs(from), h - 5 * ratio, Math.max(1, xs(to) - xs(from)), 5 * ratio); }
+      }
+      g.globalAlpha = 1;
+      if (entry.points.length) {
+        g.fillStyle = entry.off ? 'rgba(107, 115, 128, .25)' : 'rgba(255, 157, 46, .25)';
+        line(entry.points, 0);
+        g.lineTo(w, h);
+        g.lineTo(0, h);
+        g.fill();
+      }
+    } else {
+      g.fillStyle = '#262b33';
+      for (const v of [0, 0.5, 1]) g.fillRect(0, yOf(v), w, 1);
+    }
     if (!entry.points.length) {
       // No curve yet: the setting as it stands, until a point is added.
-      g.strokeStyle = '#6b7380';
+      g.strokeStyle = over ? '#ff9d2e' : '#6b7380';
+      g.lineWidth = ratio;
       g.setLineDash([6, 4]);
-      g.beginPath();
-      g.moveTo(0, yOf(normal(entry, now())));
-      g.lineTo(w, yOf(normal(entry, now())));
+      line([], normal(entry, now()));
       g.stroke();
       g.setLineDash([]);
-      g.fillStyle = '#6b7380';
+      g.fillStyle = over ? '#ffd08a' : '#6b7380';
       g.font = `${11 * ratio}px system-ui`;
-      g.fillText('Click to add a point', 8 * ratio, 14 * ratio);
+      g.fillText(`Click to add a point${over ? `: ${entry.label}` : ''}`, 8 * ratio, 14 * ratio);
     } else {
-      g.strokeStyle = '#ff9d2e';
+      g.strokeStyle = entry.off ? '#6b7380' : '#ff9d2e';
       g.lineWidth = 2 * ratio;
-      g.beginPath();
-      g.moveTo(0, yOf(entry.points[0][1]));
-      for (const [at, v] of entry.points) g.lineTo(xs(at), yOf(v));
-      g.lineTo(w, yOf(entry.points[entry.points.length - 1][1]));
+      line(entry.points);
       g.stroke();
       g.lineWidth = 1;
       g.fillStyle = '#ffd08a';
@@ -257,8 +392,176 @@ function drawAuto() {
     g.fillRect(xs(source ? position() : state.cursor), 0, 1, h);
     // What the setting is at the playback bar.
     const value = DSP.autoValues([entry], source ? position() : state.cursor)[entry.key];
-    readout.textContent = `${Number(Number(value === undefined ? now() : value).toFixed(2))}${entry.unit || ''}`;
+    if (readout) readout.textContent = `${Number(Number(value === undefined ? now() : value).toFixed(2))}${entry.unit || ''}`;
+    // The lane's own knob turns with it.
+    if (knob && handOn !== knob.parentNode) {
+      const to = String(normal(entry, value === undefined ? now() : value));
+      if (knob.value !== to) knob.value = to;
+    }
   }
+}
+
+// ---------------------------------------------------------------------- follow
+// Every control with a curve shows what the curve has it at, at the playback bar. Setting one by hand
+// takes over (the curve turns grey) until it is re-enabled.
+const drawnAuto = (entry) => !!(entry && entry.points && entry.points.length);
+const entryOf = (row) => {
+  const { fx, spec, track } = row.autoSpec || {};
+  const list = fx ? fx.auto : track && track.instAuto, key = typeof spec === 'string' ? spec : spec && spec.key;
+  return (list && list.find((a) => a.key === key)) || null;
+};
+const ownerOf = (row) => row.autoSpec.track || [...state.tracks, state.masterTrack].find((t) => t.fx.includes(row.autoSpec.fx));
+const volumeCurve = (track) => {
+  for (const fx of track.fx) {
+    const entry = fx.type === 'gain' && (fx.auto || []).find((a) => a.key === 'db');
+    if (drawnAuto(entry)) return { fx, entry };
+  }
+  return null;
+};
+
+// Puts `value` on a control without setting anything.
+function showOn(row, value, entry) {
+  if (row.autoShow) return row.autoShow(value);
+  const input = row.querySelector('input[type=range], input[type=number]');
+  if (!input) return;
+  // (A slider over 0..1 for a setting with a wider range goes by ratio or in proportion.)
+  const unit = input.type === 'range' && Number(input.min) === 0 && Number(input.max) === 1 && !(entry.min === 0 && entry.max === 1);
+  const to = String(unit ? normal(entry, value) : value);
+  if (input.value !== to) input.value = to;
+  const out = row.querySelector('output');
+  if (out) out.textContent = `${Number(Number(value).toFixed(2))}${entry.unit || ''}`;
+}
+const storedOf = (row, entry) => {
+  const { fx, track } = row.autoSpec;
+  if (entry.key.startsWith('knob:')) return knobSet(fx ? fx.params.patch : track.patch, entry.key);
+  if (fx) return entry.key.split('.').reduce((o, k) => (o ? o[k] : undefined), fx.params);
+  return ModRack.ofInstrument(track).find((t) => t.key === entry.key)?.base();
+};
+
+let handOn = null; // the control the mouse is on
+const followed = new WeakSet();
+const visible = (el) => {
+  const box = el.getBoundingClientRect();
+  return box.width > 0 && box.bottom > 0 && box.top < innerHeight && box.right > 0 && box.left < innerWidth;
+};
+function follow() {
+  const at = source ? position() : state.cursor;
+  const moved = new Set(); // effects whose pictures change with it
+  for (const row of document.querySelectorAll('.autoable')) {
+    if (!row.autoSpec || row === handOn) continue;
+    const entry = entryOf(row), on = drawnAuto(entry) && !entry.off;
+    if (!on) {
+      // (The curve is gone: back to what is set. One taken over by hand already shows it.)
+      if (followed.has(row)) { followed.delete(row); if (!entry || !entry.off) { const v = storedOf(row, entry || { key: row.autoSpec.spec.key || row.autoSpec.spec }); if (v !== undefined) showOn(row, v, entry || { min: 0, max: 1 }); } }
+      continue;
+    }
+    if (!visible(row)) continue;
+    followed.add(row);
+    const value = DSP.autoValues([entry], at)[entry.key];
+    showOn(row, value, entry);
+    if (row.autoSpec.fx) moved.add(row.autoSpec.fx);
+  }
+  // The track headers' volume knobs.
+  for (const gain of document.querySelectorAll('input[data-volume]')) {
+    const track = state.tracks.find((t) => String(t.id) === gain.dataset.volume);
+    if (!track || gain.parentNode === handOn) continue;
+    const curve = volumeCurve(track), on = curve && !curve.entry.off && curve.fx.on;
+    if (!on && !gain.autoFollowed) continue;
+    gain.autoFollowed = !!on;
+    const to = String(on ? Math.min(1.5, track.gain * 10 ** (DSP.autoValues([curve.entry], at).db / 20)) : track.gain);
+    if (gain.value !== to) gain.value = to;
+  }
+  // Effects' pictures, drawn as if the settings stood where the curves have them.
+  if (moved.size && typeof fxViews !== 'undefined') {
+    for (const [canvas, view] of fxViews) {
+      if (!moved.has(view.fx) || !canvas.isConnected || !visible(canvas)) continue;
+      const kept = view.fx.params;
+      view.fx.params = DSP.withCurves(kept, view.fx.auto.filter((a) => !a.off), at);
+      try { fxViewNow(canvas, view); } finally { view.fx.params = kept; }
+    }
+  }
+}
+
+function takeOver(entry) {
+  if (!drawnAuto(entry) || entry.off) return false;
+  entry.off = true;
+  status(`${entry.label} is yours: use Re-enable in its lane, or right-click it, to follow the curve again.`);
+  return true;
+}
+function followAgain(fx, track, entry) {
+  delete entry.off;
+  lanes();
+  audioChanged();
+  if (!fx) Instruments.moved(track);
+  draw();
+}
+// (While recording, moving a control writes its curve instead.)
+const writes = (fx) => state.recording && source && fx && streamable(fx);
+let taken = false;
+document.addEventListener('input', (event) => {
+  const el = event.target;
+  if (!el.closest) return;
+  if (el.dataset.volume !== undefined) {
+    const track = state.tracks.find((t) => String(t.id) === el.dataset.volume), curve = track && volumeCurve(track);
+    if (curve && takeOver(curve.entry)) taken = true;
+    return;
+  }
+  const row = el.closest('.autoable');
+  if (row && row.autoSpec && !writes(row.autoSpec.fx) && takeOver(entryOf(row))) taken = true;
+}, true);
+// (The lanes are made again once the hand lets go, to show Re-enable.)
+const handOff = () => { handOn = null; if (taken) { taken = false; setTimeout(() => { lanes(); audioChanged(); }, 0); } };
+document.addEventListener('change', handOff);
+document.addEventListener('pointerup', handOff, true);
+document.addEventListener('pointercancel', handOff, true);
+document.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0 || !event.target.closest) return;
+  const row = event.target.closest('.autoable');
+  const knob = event.target.closest('.knob, input[type=range], .cloudKnob');
+  if (!knob) return;
+  handOn = row || knob.parentNode;
+  // (A dial with no slider behind it says nothing when turned, so touching it takes over.)
+  if (row && row.autoSpec && knob.classList.contains('cloudKnob') && takeOver(entryOf(row))) taken = true;
+}, true);
+// (Devices made again while stopped show their curves at once.)
+new MutationObserver((changes) => {
+  if (changes.some((c) => [...c.addedNodes].some((n) => n.nodeType === 1 && (n.matches('.autoable, .device') || n.querySelector('.autoable'))))) Frame.ask(follow);
+}).observe(document.body, { childList: true, subtree: true });
+
+// The knob at a lane's head: it turns with the curve, and turning it takes over.
+function laneKnob(track, fx, entry, now) {
+  const input = make('input', { type: 'range', min: 0, max: 1, step: 0.001, title: `${entry.label}: turns with the curve; drag to set it by hand` });
+  input.value = normal(entry, drawnAuto(entry) && !entry.off ? DSP.autoValues([entry], source ? position() : state.cursor)[entry.key] : now());
+  input.knobDefault = Number(input.value);
+  const rowNow = () => [...document.querySelectorAll('.autoable')].find((r) => r.autoSpec && entryOf(r) === entry);
+  input.oninput = () => {
+    takeOver(entry);
+    const u = Number(input.value);
+    let v = entry.log && entry.min > 0 ? entry.min * (entry.max / entry.min) ** u : entry.min + u * (entry.max - entry.min);
+    if (entry.step) v = Number((Math.round(v / entry.step) * entry.step).toFixed(6));
+    if (entry.key.startsWith('knob:')) {
+      const [, id, key] = entry.key.split(':'), patch = fx ? fx.params.patch : track.patch, m = patch && patch.modules.find((x) => x.id === id);
+      if (m) m.params[key] = v;
+    } else if (fx) {
+      const keys = entry.key.split('.'), last = keys.pop(), to = keys.reduce((o, k) => (o ? o[k] : undefined), fx.params);
+      if (to) to[last] = v;
+    } else {
+      // An instrument's setting is set through its own control (shown first, if it isn't).
+      if (!rowNow()) { state.selected = track; showChain(); }
+      const row = rowNow(), own = row && row.querySelector('input[type=range], input[type=number]');
+      if (own) {
+        showOn(row, v, entry);
+        own.dispatchEvent(new Event('input', { bubbles: true }));
+        own.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return;
+    }
+    const row = rowNow();
+    if (row) showOn(row, v, entry);
+    audioChanged();
+  };
+  input.onchange = () => { lanes(); if (fx) showChain(); else Instruments.moved(track); audioChanged(); };
+  return input;
 }
 
 // ---------------------------------------------------------------------- record

@@ -18,7 +18,8 @@ function sizeKey(canvas) {
 // The sizes are a style sheet, so lanes made later get them too.
 const sizes = document.head.appendChild(document.createElement('style'));
 function applySizes() {
-  const selector = (key) => (key === 'track' ? '#lanes canvas[data-index]' : key.startsWith('roll-') ? `#rollCanvas.${key}` : `#${key}`);
+  document.documentElement.style.setProperty('--track-h', `${layout.heights.track || 120}px`); // automation lanes go by it
+  const selector = (key) => (key === 'track' ? '#lanes canvas[data-index], #lanes canvas.masterBase' : key.startsWith('roll-') ? `#rollCanvas.${key}` : `#${key}`);
   sizes.textContent = Object.entries(layout.heights).filter(([key]) => !key.startsWith('roll-')).map(([key, h]) => `${selector(key)} { height: ${h}px !important; }`).join('\n')
     + (layout.dock ? `\n#dock { height: ${layout.dock}px; }` : '')
     + (layout.notes ? `\n#notesView { height: ${layout.notes}px; }` : '');

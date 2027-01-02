@@ -181,6 +181,7 @@ const DrumUI = (() => {
     input.onchange = () => { settled(track); };
     const row = make('label', { style: 'display:flex;gap:6px;align-items:center' }, make('span', { textContent: c[1], style: 'min-width:150px' }), input, out);
     const found = spot && ModRack.ofInstrument(track).find((t) => t.key === `${spot}:${c[0]}`);
+    row.autoShow = (v) => { input.value = c[7] ? Math.log(v) : v; out.textContent = fmt(v, c); };
     // (A wide setting's slider goes by ratio: the ring on its knob needs to know.)
     if (found) autoInstrument(row, track, found);
     if (found) ModRack.target(row, { ...found, holder: track, device: 'instrument', toInput: c[7] ? Math.log : null, fromInput: c[7] ? Math.exp : null });

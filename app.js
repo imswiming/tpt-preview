@@ -285,7 +285,7 @@ async function analyse(redetect) {
 // and put into what is on show, while the rest catches up behind it.
 let patching = false, patchAgain = false, renders = 0;
 async function patchAhead() {
-  if (renderMs <= 600) return;
+  if (renderMs <= 120 && length() < 30 * state.sr) return;
   if (patching) { patchAgain = true; return; }
   patching = true;
   try {
@@ -295,7 +295,7 @@ async function patchAhead() {
       const tracks = active(), fx = fxNow(), sr = state.sr, began = renders;
       // Only for what a short piece can be worked out from: the tracks' chains, the transient lab
       // and the equalizer.
-      const slow = [['Modulation curves', tracks.some((t) => t.fx.some((f) => f.auto && f.auto.some((a) => a.points.length)))], ['Beat grid & align', fx.quantize], ['De-flange', fx.deflange], ['Band shift', fx.shift], ['drawn band edits', fx.regions.length],
+      const slow = [['Beat grid & align', fx.quantize], ['De-flange', fx.deflange], ['Band shift', fx.shift], ['drawn band edits', fx.regions.length],
         ['Harmonics', fx.harm], ['Spectral limiter', fx.spectral], ['Limiter', fx.limit], ['Widener', fx.widen]].filter(([, on]) => on).map(([name]) => name);
       if (slow.length) AppLog.add(`the whole song has to be reworked before this is heard, because of: ${slow.join(', ')}`);
       if (!made.heard || state.hear !== 'processed' || Number($('wet').value) < 1 || $('monoCheck').checked
@@ -1364,6 +1364,11 @@ function paintRuler() {
 
 function paintLanes() {
   if (!state.tracks.length) return;
+  // The master's lane shows the mix under its automation.
+  document.querySelectorAll('#lanes canvas.masterBase').forEach((canvas) => {
+    const { g, w, h } = fit(canvas);
+    if (made.heard) wave(g, made.heard[0], w, h, '#6b7380');
+  });
   document.querySelectorAll('#lanes canvas[data-index]').forEach((canvas) => {
     const track = state.tracks[Number(canvas.dataset.index)];
     if (!Frame.visible(canvas, draw)) return;
@@ -1525,6 +1530,7 @@ function lanes() {
     gain.step = 0.05;
     gain.value = track.gain;
     gain.title = 'Volume';
+    gain.dataset.volume = track.id;
     gain.oninput = () => live(() => { track.gain = Number(gain.value); audioChanged(); });
     gain.onchange = () => { track.gain = Number(gain.value); audioChanged(); };
     const info = document.createElement('small');
@@ -1583,13 +1589,18 @@ function lanes() {
     head.addEventListener('pointerdown', () => select(track));
     lane.append(head, canvas);
     if (typeof BusUI !== 'undefined') BusUI.head(track, head, lane);
-    if (typeof autoPanel === 'function' && !track.fold) lane.append(autoPanel(track, index));
+    if (typeof autoPanel === 'function' && !track.fold) { autoOverlay(track, lane, canvas); lane.append(autoPanel(track, index)); }
     return lane;
   }));
   // The master has a lane of its own once it has curves.
   if (typeof autoPanel === 'function' && (curvesOf(state.masterTrack).length || OnOff.count(state.masterTrack))) {
-    const head = make('div', { className: 'head' }, make('div', { className: 'name', textContent: 'Master' }), autoToggle(state.masterTrack));
-    $('lanes').append(make('div', { className: 'lane audioLane' }, head, make('div'), autoPanel(state.masterTrack)));
+    const master = state.masterTrack;
+    const head = make('div', { className: 'head' }, make('div', { className: 'name', textContent: 'Master' }), autoToggle(master));
+    const picture = make(master.autoOpen ? 'canvas' : 'div', { className: master.autoOpen ? 'masterBase' : '' });
+    const lane = make('div', { className: 'lane audioLane' }, head, picture);
+    autoOverlay(master, lane, picture);
+    lane.append(autoPanel(master));
+    $('lanes').append(lane);
   }
   showSelected();
   draw();

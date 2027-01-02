@@ -58,6 +58,7 @@ const ViseUI = (() => {
     const out = make('output', { textContent: text(value) });
     input.oninput = () => { const v = from(Number(input.value)); out.textContent = text(v); move(v); };
     const row = make('label', { title }, label, input, out);
+    row.autoShow = (v) => { input.value = to(v); out.textContent = text(v); };
     if (key && typeof autoTarget === 'function') autoTarget(row, fx, { key, label: name, min, max, step, log: !!log && min > 0 });
     return row;
   }

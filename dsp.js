@@ -2749,7 +2749,7 @@
   function autoValues(auto, at) {
     const out = {};
     for (const a of auto || []) {
-      if (!a.points || !a.points.length) continue;
+      if (a.off || !a.points || !a.points.length) continue;
       const u = curveAt(a.points, at);
       let x = a.log && a.min > 0 ? a.min * (a.max / a.min) ** u : a.min + u * (a.max - a.min);
       if (a.step) x = Math.round(x / a.step) * a.step;

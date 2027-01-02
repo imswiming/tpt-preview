@@ -68,6 +68,7 @@ const BlockFxUI = (() => {
     const out = make('output', { textContent: text(Number(input.value)) });
     input.oninput = () => { const v = Number(input.value); out.textContent = text(v); move(v); };
     const row = make('label', { title }, label, input, out);
+    row.autoShow = (v) => { input.value = v; out.textContent = text(v); };
     if (auto && typeof autoTarget === 'function') autoTarget(row, fx, { min, max, step, ...auto });
     return row;
   }

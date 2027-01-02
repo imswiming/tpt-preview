@@ -66,6 +66,7 @@ const CloudUI = (() => {
     };
     el.ondblclick = () => { set(C.fresh().values[key] ?? NEUTRAL[key] ?? p.start); settled(); };
     box.oncontextmenu = (e) => { e.preventDefault(); modulation(key, e.clientX, e.clientY); };
+    box.autoShow = (v) => { const values = patch().values, kept = values[key]; values[key] = v; show(); values[key] = kept; };
     automate(box, key);
     dials.push(show);
     show();

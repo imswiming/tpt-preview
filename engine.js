@@ -381,7 +381,7 @@
 
   // Curves on an effect that can't be worked a block at a time: it is worked out whole (see stepped),
   // so is not played as it goes.
-  const curvedWhole = (fx) => !FX[fx.type].stream && !!fx.auto && fx.auto.some((a) => a.points && a.points.length);
+  const curvedWhole = (fx) => !FX[fx.type].stream && !!fx.auto && fx.auto.some((a) => !a.off && a.points && a.points.length);
   // Switched on and off over the song (its own switch, or its group's): worked out ahead, not live.
   const gates = (fx) => [fx.onAuto, fx.group && fx.group.onAuto].filter((a) => a && !a.off && a.blocks && a.blocks.length);
   const canLive = (fx, quick) => !!FX[fx.type].live && !gates(fx).length && !curvedWhole(fx) && FX[fx.type].live(fx.params, quick) !== null;
@@ -389,7 +389,7 @@
     if (curvedWhole(fx) || gates(fx).length) return null;
     const stages = FX[fx.type].live && FX[fx.type].live(settingsOf(fx), quick);
     if (!stages) return null;
-    const curves = (fx.auto || []).filter((a) => a.points.length);
+    const curves = (fx.auto || []).filter((a) => !a.off && a.points.length);
     const mods = [...(fx.mods || []).filter((m) => m.on !== false).map((m) => ({ ...m })), // a copy, with the follower's levels
       ...(FX[fx.type].stream ? fx.driven || [] : [])];
     const follow = FX[fx.type].stream ? { ...(curves.length ? { curves } : null), ...(mods.length ? { mods } : null) } : null;
@@ -548,7 +548,7 @@
   // An effect whose settings follow curves over time (see DSP.autoValues): worked through in short
   // blocks, each with the settings the curves give at its middle. Only the effects that can be
   // worked block by block (those with a `stream`) can be modulated.
-  const curved = (fx) => !!(FX[fx.type] && FX[fx.type].stream) && ((!!fx.auto && fx.auto.some((a) => a.points && a.points.length)) || (!!fx.mods && fx.mods.some((m) => m.on !== false)) || !!(fx.driven && fx.driven.length));
+  const curved = (fx) => !!(FX[fx.type] && FX[fx.type].stream) && ((!!fx.auto && fx.auto.some((a) => !a.off && a.points && a.points.length)) || (!!fx.mods && fx.mods.some((m) => m.on !== false)) || !!(fx.driven && fx.driven.length));
   // Curves on an effect with no `stream`: the whole input is put through it once for each of the
   // settings the curves pass through (at most 24), and these are faded between as the song goes.
   function stepped(DSP, fx, curves, input, sr, onsets) {
@@ -593,7 +593,7 @@
     });
   }
   function plainFx(DSP, fx, input, sr, onsets) {
-    if (curvedWhole(fx)) return stepped(DSP, fx, fx.auto.filter((a) => a.points.length), input, sr, onsets);
+    if (curvedWhole(fx)) return stepped(DSP, fx, fx.auto.filter((a) => !a.off && a.points.length), input, sr, onsets);
     if (!curved(fx)) return FX[fx.type].apply(DSP, input, sr, settingsOf(fx), onsets);
     // Modulators can be quicker than curves: with them, blocks as short as the player's.
     const stream = FX[fx.type].stream(DSP, sr), [l, r] = stereo(input), n = l.length, fine = DSP.quick([...(fx.mods || []), ...(fx.driven || [])]), BLOCK = fine ? DSP.HIT_BLOCK : fx.driven && fx.driven.length ? 128 : 256;

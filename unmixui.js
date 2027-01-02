@@ -238,6 +238,7 @@ const UnmixUI = (() => {
     const out = make('output', { textContent: show_(value) });
     input.oninput = () => { out.textContent = show_(Number(input.value)); apply(Number(input.value)); };
     const row = make('label', { title }, label, input, out);
+    row.autoShow = (v) => { input.value = v; out.textContent = show_(v); };
     const fx = key && effectOf(track);
     if (fx && typeof autoTarget === 'function') autoTarget(row, fx, { key, label: `${label.trim()} (${key.split('.')[1]})`, min: 0, max, step: 0.01 });
     return row;

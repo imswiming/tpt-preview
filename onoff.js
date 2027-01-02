@@ -115,11 +115,12 @@ const OnOff = (() => {
     if (made) it.put({ blocks: [], val: !it.on(), off: false });
     track.autoOpen = true;
     track.fold = false;
+    track.autoPick = itemKey(it.ref);
     lanes();
     showChain();
     for (const [canvas, drawn] of canvases) if (canvas.isConnected && drawn.track === track && drawn.name === it.name) canvas.scrollIntoView({ block: 'nearest' });
     const a = it.get();
-    status(`On/off automation for ${it.name} is under ${track === state.masterTrack ? 'Master' : track.name}: drag on the lane to draw where it is ${it.words[a.val ? 0 : 1]}.`);
+    status(`On/off automation for ${it.name} is over ${track === state.masterTrack ? 'Master' : track.name}: drag on it to draw where it is ${it.words[a.val ? 0 : 1]}.`);
   }
   function enable(it) {
     it.put({ ...it.get(), off: false });
@@ -210,6 +211,7 @@ const OnOff = (() => {
   }, true);
 
   // ------------------------------------------------------------------- the lanes
+  const HOW = 'Drag to draw a block; drag it or its ends; Ctrl+drag copies; double-click or right-click removes; Ctrl+D repeats; Shift is free of the grid';
   const canvases = new Map(); // canvas -> the switch it draws
   let picked = null; // { canvas, from }: the block the keys work on
 
@@ -222,6 +224,17 @@ const OnOff = (() => {
 
   function edit(canvas, track, ref) {
     const now = () => item(ref);
+    // A drag is heard as it goes (not more often than every 60 ms).
+    let told = 0, later = 0;
+    const hear = () => {
+      told = performance.now();
+      const it = now();
+      if (!it || !it.get()) return;
+      sync(it);
+      if (ref.kind === 'mod') ModRack.compile();
+      audioChanged();
+    };
+    const hearSoon = () => { clearTimeout(later); later = setTimeout(hear, Math.max(0, told + 60 - performance.now())); };
     const hit = (event) => {
       const it = now(), box = canvas.getBoundingClientRect(), x = event.clientX - box.left;
       for (const b of it.get().blocks) {
@@ -274,11 +287,13 @@ const OnOff = (() => {
         }
         picked.from = block[0];
         draw();
+        hearSoon();
       };
       canvas.onpointermove = move;
       canvas.onpointerup = canvas.onpointercancel = () => {
         canvas.onpointerup = canvas.onpointercancel = null;
         canvas.onpointermove = hover;
+        clearTimeout(later);
         done(blocks, block);
       };
       draw();
@@ -301,29 +316,45 @@ const OnOff = (() => {
     };
   }
 
-  // The rows under a track, for its automation panel.
-  function rows(track) {
-    return itemsOf(track).map((it) => {
-      const a = it.get(), word = it.words[a.val ? 0 : 1];
-      const which = make('button', { textContent: `Blocks: ${word}`, title: `What the switch is inside the blocks (outside them it is ${it.words[a.val ? 1 : 0]}). Click to turn that round.`,
-        onclick: () => { it.put({ ...it.get(), val: !it.get().val }); commit(it, true); } });
-      const again = a.off ? make('button', { className: 'reenable', textContent: 'Re-enable', title: 'It was switched by hand: follow the blocks again', onclick: () => enable(it) }) : '';
-      const what = make('div', { className: 'what' }, make('b', {}, `${it.name} · on/off`), which, again,
-        make('button', { textContent: '✕', title: 'Remove this automation', onclick: () => remove(it) }));
-      const canvas = make('canvas', { className: 'onoffLane', title: 'Drag to draw a block; drag it or its ends; Ctrl+drag copies; double-click or right-click removes; Ctrl+D repeats; Shift is free of the grid' });
-      canvases.set(canvas, { track, ref: it.ref, name: it.name });
-      edit(canvas, track, it.ref);
-      return make('div', { className: 'autoRow onoffRow' }, what, canvas);
-    });
+  const flip = (it) => { it.put({ ...it.get(), val: !it.get().val }); commit(it, true); };
+  // A lane of its own under the track.
+  function row(track, it) {
+    const a = it.get(), word = it.words[a.val ? 0 : 1];
+    const which = make('button', { textContent: `Blocks: ${word}`, title: `What the switch is inside the blocks (outside them it is ${it.words[a.val ? 1 : 0]}). Click to turn that round.`, onclick: () => flip(it) });
+    const again = a.off ? make('button', { className: 'reenable', textContent: 'Re-enable', title: 'It was switched by hand: follow the blocks again', onclick: () => enable(it) }) : '';
+    const what = make('div', { className: 'what' }, make('b', {}, `${it.name} · on/off`), which, again);
+    const canvas = make('canvas', { className: 'onoffLane', title: HOW });
+    canvases.set(canvas, { track, ref: it.ref, name: it.name });
+    edit(canvas, track, it.ref);
+    return make('div', { className: 'autoRow onoffRow' }, what, canvas);
+  }
+  // Over the track's own lane. `others` are what else is automated there, drawn faintly.
+  function attach(canvas, track, it, others) {
+    canvas.title = HOW;
+    canvases.set(canvas, { track, ref: it.ref, name: it.name, others });
+    edit(canvas, track, it.ref);
   }
 
   function drawLanes() {
-    for (const [canvas, { ref }] of canvases) {
+    for (const [canvas, { ref, others }] of canvases) {
       if (!canvas.isConnected) { canvases.delete(canvas); continue; }
       const it = item(ref), a = it && it.get();
       if (!a) continue;
       const { g, w, h, ratio } = fit(canvas);
-      beatLines(g, w, h);
+      if (others) {
+        g.fillStyle = 'rgba(10, 12, 16, .35)'; // the clips under it, dimmed
+        g.fillRect(0, 0, w, h);
+        g.globalAlpha = 0.25;
+        g.strokeStyle = '#ffd08a';
+        g.lineWidth = ratio;
+        for (const other of others()) {
+          if (!other.curve || !other.curve.entry.points.length) continue;
+          g.beginPath();
+          for (const [at, v] of other.curve.entry.points) g.lineTo(xOf(at, w), h - v * h);
+          g.stroke();
+        }
+        g.globalAlpha = 1;
+      } else beatLines(g, w, h);
       g.font = `${10 * ratio}px system-ui`;
       for (const [from, to] of a.blocks) {
         const x = xOf(from, w), wide = Math.max(2, xOf(to, w) - x);
@@ -352,13 +383,13 @@ const OnOff = (() => {
   }
 
   document.head.append(Object.assign(document.createElement('style'), { textContent: `
-    .autoRow.onoffRow canvas { height: 30px; min-height: 30px; touch-action: none; }
+    .autoRow.onoffRow canvas { min-height: 0; touch-action: none; }
     .autoRow.onoffRow .what { flex-direction: row; flex-wrap: wrap; align-items: center; padding: 2px 8px; }
     .onoffRow .what b { flex: 1 0 100%; }
     canvas.onoffLane:focus { outline: 1px solid #ff9d2e66; }
     .onoffRow button.reenable { color: #ff9d2e; }
     label.switched, button.switched { outline: 1px dashed #ff9d2e; outline-offset: 1px; }` }));
 
-  return { merge, retimed, fx, group, mute, mod, count, itemsOf, check, retime, rows, draw: drawAll, create };
+  return { merge, retimed, fx, group, mute, mod, count, itemsOf, check, retime, row, attach, flip, enable, remove, draw: drawAll, create };
 })();
 if (typeof module !== 'undefined') module.exports = OnOff;

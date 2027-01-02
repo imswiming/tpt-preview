@@ -1545,6 +1545,7 @@ const PatchUI = (() => {
     };
     let cell = null;
     const knob = make('label', {}, c.label, input, output);
+    knob.autoShow = (v) => { input.value = c.log ? Math.log(v / c.min) / Math.log(c.max / c.min) : v; output.textContent = c.text(v); };
     if (!Modular.knobOf(m.type, c.key) || m.type === 'loop') return knob;
     const macro = MACROS.includes(m.type);
     if (m.type !== 'snappad') knob.oncontextmenu = (e) => assignMenu(e, m.id, c.key);
