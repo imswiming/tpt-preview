@@ -39,6 +39,7 @@ const SamplerXUI = (() => {
   .sxGrid button.has { background: var(--shot); color: #000; }
   .sxGrid button.hit { position: relative; z-index: 1; justify-self: start; min-width: 6px; touch-action: none; cursor: grab; }
   .sxGrid button.hit::after { content: ''; position: absolute; right: 0; top: 0; bottom: 0; width: 6px; cursor: ew-resize; border-right: 2px solid rgba(0, 0, 0, .55); }
+  .sxGrid .sxOwn { position: absolute; left: 1px; top: 0; font-size: 11px; line-height: 13px; padding: 0 2px; border-radius: 3px; background: #000a; color: #fff; cursor: pointer; }
   .sxGrid button.sel { outline: 2px solid var(--text, #fff); outline-offset: -2px; }
   .sxGrid button.now { filter: brightness(1.7); border-color: var(--accent); }
   .sxTable { grid-column: 2; max-height: 120px; overflow: auto; font-size: 11px; border-collapse: collapse; }
@@ -332,7 +333,7 @@ const SamplerXUI = (() => {
       }
       if (p.y < TOP && !part) return;
       const from = p.x, was = l ? { at: l.at, end: l.end } : null;
-      let moved = false;
+      let moved = false, round = null;
       if (l) picked = { track: track.id, id: l.id };
       const move = (e) => {
         const q = place(e);
@@ -358,12 +359,14 @@ const SamplerXUI = (() => {
         }
         paint();
         instrumentMoved(track, LANE + l.id);
+        (round ||= looping(track, l)).play();
       };
       canvas.setPointerCapture(down.pointerId);
       canvas.onpointermove = move;
       canvas.onpointerup = canvas.onpointercancel = () => {
         canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
-        if (moved) { if (l) { changedNotes(track); hear(track, l); } }
+        round?.stop();
+        if (moved) { if (l) changedNotes(track); }
         else if (l) hear(track, l);
         else {
           // A click: the row whose range is there (the shortest; again for the next).
@@ -410,9 +413,32 @@ const SamplerXUI = (() => {
   }
 
   // A hit heard as it will play, for as long as it is held; returns what stops it.
+  let ringing = () => {}; // the hit last clicked, if it still sounds
   function sound(track, note) {
     const seconds = Math.min(12, (note.length * 60) / grid().bpm);
-    return Instruments.press(track, { ...note, start: 0, length: seconds * 2, cut: { ...note.cut, prob: 1, sure: true } }, Math.round((seconds + 0.02) * state.sr)) || (() => {});
+    const s = track.sample, shot = s.shots ? F().shotId(s, note) : undefined; // (an untagged note is the first snapshot's, as in the song)
+    ringing(0.02);
+    ringing = Instruments.press(track, { ...note, ...(shot === undefined ? {} : { shot }), start: 0, length: seconds * 2, cut: { ...note.cut, prob: 1, sure: true } }, Math.round((seconds + 0.02) * state.sr)) || (() => {});
+    return ringing;
+  }
+  // The chosen row's range played round while it is dragged: begun again, over a short fade, as the
+  // range changes. `play()` after each change, `stop()` on letting go.
+  function looping(track, l) {
+    let off = null, heard = '', last = 0, wait = 0;
+    const begin = () => {
+      wait = 0;
+      const now = [l.at, l.end, l.loopStart, l.loopEnd].join(' ');
+      if (now === heard) return;
+      heard = now;
+      last = performance.now();
+      const s = track.sample, was = off;
+      off = Instruments.press(track, { pitch: LANE + l.id, start: 0, length: 120, ...(s.shots ? { shot: s.shot } : {}), cut: { seed: 1, prob: 1, sure: true, held: true } }, Math.round(60 * state.sr));
+      was?.(0.03);
+    };
+    return {
+      play: () => { if (!wait) wait = setTimeout(begin, Math.max(0, 90 - (performance.now() - last))); },
+      stop: () => { clearTimeout(wait); wait = 0; off?.(0.03); off = null; },
+    };
   }
   let tapped = null; // the hit last clicked and when: twice quickly takes it off
   function clickCell(track, l, i, erase) {
@@ -441,7 +467,7 @@ const SamplerXUI = (() => {
     const cell = grid.querySelector('button[data-row]').getBoundingClientRect(), wide_ = cell.width, high = cell.height;
     const end = down.clientX > r.right - Math.min(9, r.width / 3);
     const was = { start: note.start, length: note.length, row: track.sample.loops.indexOf(l) };
-    // It is heard as it is pressed; a loop stops when let go, a one shot rings on for its length.
+    // It is heard as it is pressed, for as long as the song holds it.
     const again = tapped && tapped.note === note && down.timeStamp - tapped.at < 400;
     tapped = again ? null : { note, at: down.timeStamp };
     const off = again ? () => {} : sound(track, note);
@@ -473,8 +499,7 @@ const SamplerXUI = (() => {
     };
     block.onpointerup = block.onpointercancel = () => {
       block.onpointermove = block.onpointerup = block.onpointercancel = null;
-      if (l.loop) off(0.02);
-      if (again && !moved) { clickCell(track, l, i, true); return; }
+      if (again && !moved) { ringing(0.02); clickCell(track, l, i, true); return; }
       if (!moved) { picked = { track: track.id, id: l.id, step: i }; showChain(); return; }
       const now = track.sample.loops.find((x) => LANE + x.id === note.pitch);
       picked = { track: track.id, id: now.id, step: stepOf(L, note) };
@@ -564,12 +589,25 @@ const SamplerXUI = (() => {
   }
   // The chosen row's settings.
   const TWEAKS = ['semis', 'db', 'pan', 'decay', 'prob', 'rep', 'dir'];
+  // What a step has of its own that makes it sound unlike its row, said in words.
+  function differs(l, note) {
+    const cut = note.cut || {}, arrows = ['→', '←', '↔'];
+    const said = {
+      semis: (v) => v && `pitch ${v > 0 ? '+' : ''}${v}`, db: (v) => v && `level ${v > 0 ? '+' : ''}${v} dB`, pan: (v) => v && `pan ${v < 0 ? 'L' : 'R'}${Math.round(Math.abs(v) * 100)}`,
+      decay: (v) => v && v !== (l.decay || 0) && `decay ${Math.round(v * 1000)}ms`, prob: (v) => v < 1 && `chance ${Math.round(v * 100)}%`,
+      rep: (v) => v !== (l.rep ?? 1) && `repeat ×${v}`, dir: (v) => v !== (l.dir || 0) && `direction ${arrows[v]} (row ${arrows[l.dir || 0]})`,
+    };
+    return TWEAKS.map((k) => cut[k] !== undefined && said[k](cut[k])).filter(Boolean);
+  }
+  // A setting chosen for the row is its steps' too, whatever they had of their own.
+  const followRow = (track, l, key) => { for (const n of track.notes) if (n.pitch === LANE + l.id && n.cut && n.cut[key] !== undefined) { n.cut = { ...n.cut }; delete n.cut[key]; } };
+  const matchRow = (track, notes) => { for (const n of notes) { n.cut = { ...n.cut }; for (const k of TWEAKS) delete n.cut[k]; } changedNotes(track); };
   function rowKnobs(track, l, paint) {
-    const knob = (label, key, min, max, step, home, show) => kit().knob(track, label, { mod: `loop:${l.id}:${key}`, get: () => l[key] ?? home, set: (v) => { l[key] = v; paint(); }, min, max, step, home, show });
+    const knob = (label, key, min, max, step, home, show) => kit().knob(track, label, { mod: `loop:${l.id}:${key}`, get: () => l[key] ?? home, set: (v) => { l[key] = v; if (key === 'decay' || key === 'rep') followRow(track, l, key); paint(); }, min, max, step, home, show });
     const ms = (v) => `${Math.round(v * ((track.sample.data.length * 1000) / track.sample.sr))}ms`, pc = (v) => `${Math.round(v * 100)}%`;
     const name = kit().button(l.name, () => rename(track, l), false, 'Rename');
     name.style.borderLeft = `6px solid ${hue(l)}`;
-    const tweaked = track.notes.filter((n) => n.pitch === LANE + l.id && TWEAKS.some((k) => n.cut && n.cut[k] !== undefined));
+    const tweaked = track.notes.filter((n) => n.pitch === LANE + l.id && differs(l, n).length);
     return make('div', { className: 'spGroup' }, name,
       kit().button(l.loop ? '⟳ Loop' : '→ One shot', () => { l.loop = l.loop ? 0 : 1; changedNotes(track); hear(track, l); }, !!l.loop, 'One shot rings once while its step is held; Loop goes round for as long'),
       knob('Start', 'at', 0, 0.999, 0.001, 0, ms), knob('End', 'end', 0.002, 1, 0.001, 1, ms),
@@ -581,10 +619,10 @@ const SamplerXUI = (() => {
       knob('Decay', 'decay', 0, 2, 0.01, 0, (v) => (v ? `${Math.round(v * 1000)}ms` : 'off')),
       knob('Chance', 'prob', 0, 1, 0.05, 1, pc),
       knob('Repeat', 'rep', 1, 8, 1, 1, (v) => `×${v}`),
-      kit().pick('', l.dir || 0, [[0, '→'], [1, '←'], [2, '↔']], (v) => { l.dir = Number(v); changedNotes(track); }, 'Direction'),
+      kit().pick('', l.dir || 0, [[0, '→'], [1, '←'], [2, '↔']], (v) => { l.dir = Number(v); followRow(track, l, 'dir'); changedNotes(track); }, 'Direction'),
       kit().button('▶', () => hear(track, l), false, 'Play'),
       kit().button('🔒', () => { l.lock = !l.lock; changedNotes(track); }, !!l.lock, 'Randomising leaves a locked row alone'),
-      ...(tweaked.length ? [kit().button('Reset steps', () => { for (const n of tweaked) for (const k of TWEAKS) delete n.cut[k]; changedNotes(track); }, false, 'Some steps of this row have settings of their own (from randomising): take them off')] : []));
+      ...(tweaked.length ? [kit().button('Reset steps', () => matchRow(track, tweaked), false, 'Steps marked ⟲ have settings of their own: make them all sound as the row does')] : []));
   }
 
   function looper(track) {
@@ -636,7 +674,14 @@ const SamplerXUI = (() => {
         const block = put(make('button', { className: 'has hit', title: 'Click to hear it; double-click or right-click to remove it. Drag the right end to hold it longer (Shift for fine), drag the middle to move it' }), i + 2, span);
         block.style.setProperty('--shot', s.shots ? colourOf(s, F().shotId(s, note)) : hue(l));
         block.style.width = `${(Math.min(long, L.steps - i) / span) * 100}%`;
-        block.textContent = ['', '←', '↔'][note.cut?.dir || 0];
+        block.textContent = ['', '←', '↔'][note.cut?.dir ?? l.dir ?? 0];
+        const own = differs(l, note);
+        if (own.length) {
+          block.title = `Unlike its row: ${own.join(', ')}. ⟲ matches the row. ${block.title}`;
+          const match = make('span', { className: 'sxOwn', textContent: '⟲', title: `Unlike its row: ${own.join(', ')}. Click to match the row` });
+          match.onpointerdown = (e) => { e.preventDefault(); e.stopPropagation(); matchRow(track, [note]); };
+          block.prepend(match);
+        }
         if (n && note === n) block.classList.add('sel');
         block.dataset.step = i;
         block.onpointerdown = (e) => hold(track, grid, block, note, l, i, e);
@@ -671,7 +716,7 @@ const SamplerXUI = (() => {
 
   // ------------------------------------------------------------ randomise and morph
 
-  const dice = { steps: false, pitch: true, start: true, play: true, shape: true, mix: false, amount: 0.5, scale: 'minor', seed: 1 };
+  const dice = { steps: true, per: false, pitch: true, start: true, play: true, shape: true, mix: false, amount: 0.5, scale: 'minor', seed: 1 };
   let showing = false;
   function random(seed) {
     let a = (seed * 2654435761) >>> 0;
@@ -716,7 +761,8 @@ const SamplerXUI = (() => {
   function throwGrid(track, r) {
     const L = looperOf(track.sample), was = cellsOf(track, L), now = {};
     const locked = (key) => !!loopsOf(track.sample).find((l) => l.id === Number(key.split(':')[0]))?.lock;
-    for (const [key, n] of Object.entries(was)) now[key] = n.cut?.lock || locked(key) ? n : { ...n, cut: throwOne(r, n.cut || {}, L.steps) };
+    // (Single steps are varied only when asked for: otherwise every step of a row sounds as the row does.)
+    for (const [key, n] of Object.entries(was)) now[key] = n.cut?.lock || locked(key) || !dice.per ? n : { ...n, cut: throwOne(r, n.cut || {}, L.steps) };
     // New steps too, each on any slice's row, thicker on the beats.
     const list = loopsOf(track.sample);
     if (list.length && (dice.steps || !Object.keys(was).length)) {
@@ -726,7 +772,7 @@ const SamplerXUI = (() => {
         const { id, lock } = list[Math.floor(r() * list.length)], key = `${id}:${i}`;
         if (lock || now[key]) continue;
         const n = cellNote(track, L, id, i);
-        now[key] = { ...n, cut: throwOne(r, n.cut, L.steps) };
+        now[key] = dice.per ? { ...n, cut: throwOne(r, n.cut, L.steps) } : n;
       }
     }
     return { was, now };
@@ -740,7 +786,9 @@ const SamplerXUI = (() => {
     const s = track.sample, r = random(dice.seed++);
     if (what === 'grid') {
       const { was, now } = throwGrid(track, r);
-      s.morph = { what, a: F().copy(was), b: F().copy(now), t: 1, block: looperOf(s).block };
+      const rows = F().copy(s.loops || []);
+      s.loops = rows.map((l) => (l.lock ? l : throwOne(r, l, looperOf(s).steps)));
+      s.morph = { what, a: F().copy(was), b: F().copy(now), t: 1, block: looperOf(s).block, ra: rows, rb: F().copy(s.loops) };
       putCells(track, now);
       changedNotes(track);
     } else {
@@ -770,6 +818,18 @@ const SamplerXUI = (() => {
         if (now[key]?.cut) now[key].cut.dir = Math.round(now[key].cut.dir || 0);
       }
       putCells(track, now);
+      // The rows' settings go along; a row added or removed since stays as it is.
+      s.loops = s.loops.map((l) => {
+        const a = (m.ra || []).find((x) => x.id === l.id), b = (m.rb || []).find((x) => x.id === l.id);
+        if (!a || !b) return l;
+        const out = { ...l };
+        for (const k of TWEAKS) {
+          if (a[k] === undefined && b[k] === undefined) continue;
+          const home = k === 'prob' || k === 'rep' ? 1 : 0, v = (a[k] ?? home) + ((b[k] ?? home) - (a[k] ?? home)) * t;
+          out[k] = k === 'dir' || k === 'semis' || k === 'rep' ? Math.round(v) : v;
+        }
+        return out;
+      });
     } else s.per = m.a.map((a, i) => F().between(filled(a, m.b[i]), filled(m.b[i], a), t, `per${i}`));
   }
   function randomiser(track, what) {
@@ -783,7 +843,7 @@ const SamplerXUI = (() => {
       const amount = make('input', { type: 'range', min: 0.05, max: 1, step: 0.05, value: dice.amount, title: 'How much' });
       amount.dataset.plain = '';
       amount.onchange = () => { dice.amount = Number(amount.value); };
-      return [...(what === 'grid' ? [tick('steps', 'Which steps')] : []), tick('pitch', 'Pitch'), tick('play', what === 'grid' ? 'Direction' : 'Loop / direction'), tick('shape', 'Attack / decay'), tick('mix', 'Level / pan'),
+      return [...(what === 'grid' ? [tick('steps', 'Which steps'), tick('per', 'Vary single steps')] : []), tick('pitch', 'Pitch'), tick('play', what === 'grid' ? 'Direction' : 'Loop / direction'), tick('shape', 'Attack / decay'), tick('mix', 'Level / pan'),
         make('label', { className: 'inline' }, make('span', { textContent: 'Amount' }), amount),
         kit().pick('', dice.scale, Object.keys(SCALES).map((v) => [v, v]), (v) => { dice.scale = v; }, 'Pitches are kept to this scale'),
         ...(what === 'slice' ? [kit().button((s.per || [])[s.sel || 0]?.lock ? 'Slice locked' : 'Lock slice', () => { (s.per || (s.per = []))[s.sel || 0] = { ...s.per[s.sel || 0], lock: !s.per[s.sel || 0]?.lock }; again(track); }, !!(s.per || [])[s.sel || 0]?.lock, 'Randomising leaves the chosen slice alone')] : [])];

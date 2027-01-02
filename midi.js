@@ -790,6 +790,7 @@
   // the note lasts. { at, len (0 to 1), loop, dir (1 backwards, 2 there and back), semis, db, pan,
   // fade (ms), decay (s), prob, seed, rep (times within the note) }
   function cutVoice(c, at, held, n, sample, gl) {
+    if (sample.tempo) c = { ...c, bpm: sample.tempo }; // (a hit clicked: the synced LFO and curves as the song has them)
     const Fx = Sfx(), slice = (sample.loops || []).find((l) => Fx.LOOP_BASE + l.id === n.pitch);
     // A looper slice's range and way of playing are the slice's; the rest is the step's own.
     // A looper row's settings, with anything a step has of its own on top: pitch, level and pan add up.
@@ -797,6 +798,7 @@
       semis: (slice.semis || 0) + (n.cut.semis || 0), db: (slice.db || 0) + (n.cut.db || 0), pan: Math.max(-1, Math.min(1, (slice.pan || 0) + (n.cut.pan || 0))),
       decay: n.cut.decay || slice.decay || 0, prob: n.cut.sure ? 1 : (slice.prob ?? 1) * (n.cut.prob ?? 1), rep: n.cut.rep ?? slice.rep, dir: n.cut.dir ?? slice.dir } : n.cut;
     if (k.at === undefined || (slice && slice.mute && !n.cut.sure)) return null;
+    if (n.cut.held) Object.assign(k, { loop: 1, decay: 0, rep: 1 }); // a range being dragged: round and round until let go
     if (k.prob !== undefined && k.prob < 1 && Fx.chance(n.start, k.seed || 0) >= k.prob) return null;
     const from = Math.max(0, Math.min(0.999, k.at || 0)), to = Math.max(from + 16 / Math.max(32, sample.data.length), Math.min(1, from + (k.len || 0.1)));
     const per = { semis: k.semis || 0, fine: k.fine || 0, reverse: k.dir === 1 ? 1 : 0, pingpong: k.dir === 2 ? 1 : 0, loop: k.loop ? 1 : 0, loopStart: k.ls ?? 0, loopEnd: k.le ?? 1,
