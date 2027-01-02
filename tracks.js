@@ -557,8 +557,10 @@ function effectDevice(track, fx, index) {
     });
     return plus;
   };
+  const label = make('label', {}, on, def.name);
+  if (typeof OnOff !== 'undefined') OnOff.fx(label, fx);
   const title = make('div', { className: 'title' },
-    make('label', {}, on, def.name),
+    label,
     make('span', { className: 'order' },
       // On a wired chain the cables say what comes first.
       // Left of the arrows adds an effect before this one, right of them adds one after it.
@@ -1752,12 +1754,14 @@ function playNote(track, pitch, held, seconds, holding) {
 
 // The effects of its own that a sound under an instrument has on, as playback applies them.
 const ownFx = (track, note) => (subsFor(track) ? subFx(track, subKeyOf(track, note)).filter((f) => f.on && !Engine.FX[f.type]?.looks) : []);
+// (A sound tried by itself is not on the song, so nothing switches it.)
+const unswitched = ({ onAuto, group, ...f }) => f;
 
 // A sound tried by itself, put through those: by the player as it goes, where every one of them can
 // be (nothing to wait for, and the tails ring on); else worked out in the worker first. Returns what
 // lets it go early.
 function tryOut(track, note, made, loop) {
-  const fx = ownFx(track, note);
+  const fx = ownFx(track, note).map(unswitched);
   if (!fx.length) return Instruments.ring(track, made, loop) || playOnce(made, loop);
   if (fx.every(playableLive)) {
     const stop = Instruments.ring(track, made, loop, subKeyOf(track, note));

@@ -354,6 +354,7 @@ function tempoToPatches() {
 }
 
 function audioChanged() {
+  if (typeof OnOff !== 'undefined') OnOff.check(); // a switch thrown by hand takes over from its blocks
   if (typeof adoptMasterEq === 'function') adoptMasterEq();
   tempoToPatches();
   Triggers.sync();
@@ -694,7 +695,7 @@ const masterStages = (fx, list, eq, quick) => [
 ].filter(Boolean);
 
 // Whether an effect can work on sound as it goes, with nothing else to listen to.
-const playableLive = (f) => f.type !== 'duck' && f.type !== 'vst' && !!Engine.FX[f.type]?.live && Engine.FX[f.type].live(f.params, true) !== null;
+const playableLive = (f) => f.type !== 'duck' && f.type !== 'vst' && !DSP.autoLive(f.onAuto) && !DSP.autoLive(f.group?.onAuto) && !!Engine.FX[f.type]?.live && Engine.FX[f.type].live(f.params, true) !== null;
 
 // What notes played from the keyboard go through: their track's effects, then the master's. Those
 // that can't work as the sound goes are left out, as are ducking and plug-ins.
@@ -702,7 +703,7 @@ function keysGraph(ids) {
   const fx = fxNow();
   const playable = (f) => f.on && playableLive(f);
   // (Automation follows the song, which these notes are not on.)
-  const still = (f) => ({ ...f, auto: undefined });
+  const still = (f) => ({ ...f, auto: undefined, onAuto: undefined, group: undefined });
   const named = (list, where) => versioned(list.map(({ curves, ...f }) => f), where, [], () => state.sr);
   // (An id is a track's, or `sound|track` for one sound under an instrument, which goes through its
   // own effects before the track's.)
@@ -715,9 +716,9 @@ function keysGraph(ids) {
     const above = [];
     for (let at = t; (at = Route.outputs(at, state.tracks)[0].to) && !above.includes(at) && above.length < 8;) above.push(at);
     const list = [...own, ...chainOf(t), ...above.flatMap(chainOf)];
-    return [{ id, keys: true, gain: above.reduce((g, b) => g * b.gain, t.gain), fx: named(list.filter(playable).flatMap((f) => Engine.liveStages(still(f), true)), `keys track ${id}`) }];
+    return [{ id, keys: true, gain: above.reduce((g, b) => g * b.gain, t.gain), fx: named(list.filter((f) => f.type !== 'onoff').map(still).filter(playable).flatMap((f) => Engine.liveStages(f, true)), `keys track ${id}`) }];
   });
-  const master = masterStages(fx, fx.master && fx.master.filter(playable).map(still), fx.eq, true);
+  const master = masterStages(fx, fx.master && fx.master.map(still).filter(playable), fx.eq, true);
   return { stems, master: named(master, 'keys master'), original: 'silence', length: Number.MAX_SAFE_INTEGER, trim: 1, wet: 1, hear: 'processed', mono: $('monoCheck').checked };
 }
 
@@ -1443,7 +1444,9 @@ function lanes() {
     if (!multi && !track.bus) button('Use', index === state.reference, () => { state.reference = index; lanes(); changed(true); }, 'Work on this track');
     if (multi) {
       const flip = (key) => (event) => { switched(state.tracks, track, (t) => t[key], event).forEach((on, i) => { state.tracks[i][key] = on; }); refresh(); };
-      button('M', track.mute, flip('mute'), 'Mute only this track; Shift+click for several').classList.add('keep');
+      const muteButton = button('M', track.mute, flip('mute'), 'Mute only this track; Shift+click for several');
+      muteButton.classList.add('keep');
+      if (typeof OnOff !== 'undefined') OnOff.mute(muteButton, track);
       button('S', track.solo, flip('solo'), 'Solo only this track; Shift+click for several').classList.add('keep');
     }
     if (multi && !track.midi && !track.bus && index !== state.reference) {
@@ -1522,7 +1525,7 @@ function lanes() {
     return lane;
   }));
   // The master has a lane of its own once it has curves.
-  if (typeof autoPanel === 'function' && curvesOf(state.masterTrack).length) {
+  if (typeof autoPanel === 'function' && (curvesOf(state.masterTrack).length || OnOff.count(state.masterTrack))) {
     const head = make('div', { className: 'head' }, make('div', { className: 'name', textContent: 'Master' }), autoToggle(state.masterTrack));
     $('lanes').append(make('div', { className: 'lane audioLane' }, head, make('div'), autoPanel(state.masterTrack)));
   }
@@ -1734,7 +1737,8 @@ function retime() {
 }
 
 function gridChanged() {
-  const retimed = retime();
+  const was = tempoAt, retimed = retime();
+  if (typeof OnOff !== 'undefined') OnOff.retime(was, tempoAt); // on/off blocks stay on their bars
   if (!state.tracks.length) return;
   tempoMoved();
   const warped = followTempo();

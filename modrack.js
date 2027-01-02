@@ -212,6 +212,7 @@ const ModRack = (() => {
         out.set(link.key, (entry = { key: link.key, kind: 'link', lo: target.lo, hi: target.hi, log: target.log, base, min: base, max: base, parts: [] }));
       }
       let src = compileSource(holder, m, above);
+      if (DSP.autoLive(m.onAuto)) src = { ...src, gate: m.onAuto };
       // An instrument times its modulators from each note, so has no use for the list of them (and a
       // note moved would otherwise look like a change to every note).
       if (byNote && src.trig) src = { ...src, trig: [] };
@@ -796,7 +797,9 @@ const ModRack = (() => {
       const amount = knob(holder, m, 'amp', 'AMOUNT', 0, 4, 0.01, (v) => `×${v}`);
       amount.el.querySelector('input').knobDefault = 1;
       const [view, ...rest] = editor;
-      card.append(make('div', { className: 'modView' }, view), make('div', { className: 'modSet' }, ...rest, make('div', { className: 'modKnobs' }, amount.el), make('div', { className: 'modOptions' }, make('label', {}, on, 'On'), to,
+      const onLabel = make('label', {}, on, 'On');
+      if (typeof OnOff !== 'undefined') OnOff.mod(onLabel, holder, m);
+      card.append(make('div', { className: 'modView' }, view), make('div', { className: 'modSet' }, ...rest, make('div', { className: 'modKnobs' }, amount.el), make('div', { className: 'modOptions' }, onLabel, to,
         make('button', { textContent: 'Remove', title: `Remove ${nameOf(holder, m)} and its assignments`, onclick: () => remove(holder, m) })), assignments(holder, m)));
     }
     requestAnimationFrame(() => pictures.forEach((p) => p.canvas.isConnected && p.paint()));

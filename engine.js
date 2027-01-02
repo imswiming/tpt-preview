@@ -382,9 +382,11 @@
   // Curves on an effect that can't be worked a block at a time: it is worked out whole (see stepped),
   // so is not played as it goes.
   const curvedWhole = (fx) => !FX[fx.type].stream && !!fx.auto && fx.auto.some((a) => a.points && a.points.length);
-  const canLive = (fx, quick) => !!FX[fx.type].live && !curvedWhole(fx) && FX[fx.type].live(fx.params, quick) !== null;
+  // Switched on and off over the song (its own switch, or its group's): worked out ahead, not live.
+  const gates = (fx) => [fx.onAuto, fx.group && fx.group.onAuto].filter((a) => a && !a.off && a.blocks && a.blocks.length);
+  const canLive = (fx, quick) => !!FX[fx.type].live && !gates(fx).length && !curvedWhole(fx) && FX[fx.type].live(fx.params, quick) !== null;
   function liveStages(fx, quick) {
-    if (curvedWhole(fx)) return null;
+    if (curvedWhole(fx) || gates(fx).length) return null;
     const stages = FX[fx.type].live && FX[fx.type].live(settingsOf(fx), quick);
     if (!stages) return null;
     const curves = (fx.auto || []).filter((a) => a.points.length);
@@ -526,6 +528,9 @@
     },
   };
 
+  // A track's mute, switched over the song: put at the end of its chain (see chainOf).
+  FX.onoff = { name: 'Mute automation', hidden: true, controls: [], params: () => ({}), apply: (DSP, t) => t };
+
   // The wait on the way round a feedback loop.
   FX.delay = {
     name: 'Delay', hidden: true, controls: [],
@@ -570,7 +575,24 @@
       return out;
     });
   }
+  // An effect switched over the song is fed only while it is on, so its echoes ring out after; while
+  // it is off the sound goes past it. ('onoff' is a track's mute: nothing goes past.)
   function applyFx(DSP, fx, input, sr, onsets) {
+    const autos = gates(fx);
+    if (!autos.length) return plainFx(DSP, fx, input, sr, onsets);
+    const env = DSP.onEnvelope(autos, input[0].length, sr);
+    if (env.every((v) => v === 1)) return plainFx(DSP, fx, input, sr, onsets);
+    const fed = input.map((ch) => { const out = new Float32Array(ch.length); for (let i = 0; i < ch.length; i++) out[i] = ch[i] * env[i]; return out; });
+    if (fx.type === 'onoff') return fed;
+    if (env.every((v) => v === 0)) return input;
+    const wet = plainFx(DSP, fx, fed, sr, onsets);
+    return Array.from({ length: Math.max(wet.length, input.length) }, (_, c) => {
+      const w = wet[c] || wet[0], d = input[c] || input[0], out = new Float32Array(w.length);
+      for (let i = 0; i < w.length; i++) out[i] = w[i] + (i < d.length ? d[i] * (1 - env[i]) : 0);
+      return out;
+    });
+  }
+  function plainFx(DSP, fx, input, sr, onsets) {
     if (curvedWhole(fx)) return stepped(DSP, fx, fx.auto.filter((a) => a.points.length), input, sr, onsets);
     if (!curved(fx)) return FX[fx.type].apply(DSP, input, sr, settingsOf(fx), onsets);
     // Modulators can be quicker than curves: with them, blocks as short as the player's.
@@ -679,7 +701,7 @@
     // Effects that can't be played as they go come first in a chain; those after the last of them
     // can, so the page plays them live over the first part's result. That first part is worked out
     // (and kept) on its own, so moving a live effect's knob doesn't work it out again.
-    const splitAt = (fx) => { let cut = 0; fx.forEach((f, i) => { if (!(FX[f.type] && FX[f.type].live && FX[f.type].live(f.params) !== null)) cut = i + 1; }); return cut; };
+    const splitAt = (fx) => { let cut = 0; fx.forEach((f, i) => { if (gates(f).length || !(FX[f.type] && FX[f.type].live && FX[f.type].live(f.params) !== null)) cut = i + 1; }); return cut; };
     const through = (t, sr, onsets) => {
       const fx = (t.fx || []).filter((f) => f.on);
       if (!fx.length) return t.processed;

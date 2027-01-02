@@ -58,7 +58,8 @@
   const levelOf = (link, sr, voice) => eased((i) => link.parts.reduce((g, p) => {
     const u = Dsp().windowed(p.from, Dsp().sourceValue(p.src, voice.start + i, sr, voice));
     const by = Math.max(0, p.depth >= 0 ? 1 + p.depth * (u - 1) : 1 + p.depth * u);
-    return g * (1 + (by - 1) * Dsp().lfoFade(p.src, voice.start + i, sr, voice));
+    const on = p.src.gate ? Dsp().onAt(p.src.gate, voice.start + i, sr) : 1;
+    return g * (1 + (by - 1) * on * Dsp().lfoFade(p.src, voice.start + i, sr, voice));
   }, 1), Dsp().fastLink(link));
   // A setting taken once for a whole note: an envelope as it is at the top of its attack and hold (or
   // as far as it has got when the note ends), the others as they are when the note starts.

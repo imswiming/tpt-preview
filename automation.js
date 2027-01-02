@@ -106,16 +106,16 @@ function automateVolume(track) {
 
 // The button in a track's header that opens its curves under it.
 function autoToggle(track) {
-  const open = !!track.autoOpen, curves = curvesOf(track);
+  const open = !!track.autoOpen, curves = curvesOf(track), count = curves.length + OnOff.count(track);
   const usable = track.fx.filter((fx) => automatable(track, fx) && Engine.FX[fx.type].controls.length);
   // (How it works is only said on hover.)
   const how = usable.length ? 'In a curve: click to add a point, drag to move, double-click a point to remove.'
     : 'Right-click any knob of an effect or the instrument to create its curve.';
-  const fold = make('button', { className: 'autoToggle', textContent: `${open ? '▾' : '▸'} Auto${curves.length ? ` (${curves.length})` : ''}`, title: `Automation: fold the curves under the track open or shut. ${how}` });
+  const fold = make('button', { className: 'autoToggle', textContent: `${open ? '▾' : '▸'} Auto${count ? ` (${count})` : ''}`, title: `Automation: fold the curves under the track open or shut. ${how}` });
   fold.onclick = () => {
     track.autoOpen = !track.autoOpen;
     lanes();
-    if (track.autoOpen && !usable.length && !curves.length) status(how);
+    if (track.autoOpen && !usable.length && !count) status(how);
   };
   return fold;
 }
@@ -124,7 +124,7 @@ function autoToggle(track) {
 function autoPanel(track) {
   const curves = curvesOf(track);
   const usable = track.fx.filter((fx) => automatable(track, fx) && Engine.FX[fx.type].controls.length);
-  if (!track.autoOpen || !(usable.length || curves.length)) return '';
+  if (!track.autoOpen || !(usable.length || curves.length || OnOff.count(track))) return '';
   const panel = make('div', { className: 'autoPanel' });
   if (usable.length) {
     const bar = make('div', { className: 'autoBar' });
@@ -164,6 +164,7 @@ function autoPanel(track) {
     editCurve(canvas, entry);
     panel.append(make('div', { className: 'autoRow' }, what, canvas));
   }
+  panel.append(...OnOff.rows(track));
   return panel;
 }
 
@@ -217,6 +218,7 @@ function editCurve(canvas, entry) {
 }
 
 function drawAuto() {
+  OnOff.draw();
   for (const [canvas, { entry, readout, now }] of autoCanvases) {
     if (!canvas.isConnected) { autoCanvases.delete(canvas); continue; }
     const { g, w, h, ratio } = fit(canvas), pad = PAD * ratio;

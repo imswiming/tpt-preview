@@ -598,7 +598,7 @@ const SimplerUI = (() => {
   function device(track, sound, rest) {
     const s = track.sample;
     const head = make('div', { className: 'title' },
-      make('button', { className: `power${track.mute ? '' : ' on'}`, textContent: '⏻', title: 'Turn the instrument off or on (mutes the track)', onclick: () => { track.mute = !track.mute; notesChanged(track); lanes(); showChain(); } }),
+      OnOff.mute(make('button', { className: `power${track.mute ? '' : ' on'}`, textContent: '⏻', title: 'Turn the instrument off or on (mutes the track)', onclick: () => { track.mute = !track.mute; notesChanged(track); lanes(); showChain(); } }), track),
       button('▶', () => s && audition(track, pitchOf(track)), false, 'Play'),
       make('span', { className: 'spName', textContent: `Sampler${s && s.name ? ` · ${s.name}` : ''}` }),
       SamplerXUI.shots(track),

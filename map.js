@@ -45,9 +45,14 @@ function tidyWires(track) {
 
 // What the audio code is given: the effects in line, or all of them wired up as one.
 function chainOf(track) {
-  if (!track.wires) return track.fx;
-  tidyWires(track);
-  return [{ type: 'map', on: true, params: { nodes: track.fx, wires: track.wires } }];
+  let chain = track.fx;
+  if (track.wires) {
+    tidyWires(track);
+    chain = [{ type: 'map', on: true, params: { nodes: track.fx, wires: track.wires } }];
+  }
+  // (A mute that follows the song is worked at the end of the chain.)
+  const mute = track.muteAuto;
+  return DSP.autoLive(mute) ? [...chain, { type: 'onoff', on: true, params: {}, onAuto: mute }] : chain;
 }
 
 // The first time on the map, the chain is wired as it was: one after another.

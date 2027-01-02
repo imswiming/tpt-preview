@@ -134,7 +134,9 @@ const FxGroup = (() => {
     const all = members(list, id), g = all[0].group;
     const on = el('input', { type: 'checkbox', checked: !g.off });
     on.onchange = () => { switchGroup(list, id, on.checked); chainChanged(); };
-    const title = el('div', { className: 'title' }, el('label', {}, on, `${g.name}${g.folded ? ` (${all.length})` : ''}`),
+    const label = el('label', {}, on, `${g.name}${g.folded ? ` (${all.length})` : ''}`);
+    if (typeof OnOff !== 'undefined') OnOff.group(label, list, id);
+    const title = el('div', { className: 'title' }, label,
       el('button', { className: 'foldBtn', textContent: g.folded ? '▸' : '▾', title: g.folded ? 'Unfold the group' : 'Fold the group to this strip', onclick: () => { change(list, id, { folded: !g.folded }); showChain(); } }),
       el('button', { textContent: '⋯', title: 'Rename, colour, ungroup', onclick: (e) => { e.stopPropagation(); popup(e, groupItems(list, id)); } }));
     title.addEventListener('click', (e) => { if (e.target.closest('label') && e.target.tagName !== 'INPUT') e.preventDefault(); });

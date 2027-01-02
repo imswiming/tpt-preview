@@ -26,6 +26,9 @@
     const moved = (a) => a && a.map((o) => o - by);
     return list.map((fx) => {
       const p = fx.params;
+      const block = (a) => a && { ...a, blocks: a.blocks.map(([from, to]) => [from - by, to - by]) };
+      if (fx.onAuto) fx = { ...fx, onAuto: block(fx.onAuto) };
+      if (fx.group && fx.group.onAuto) fx = { ...fx, group: { ...fx.group, onAuto: block(fx.group.onAuto) } };
       if (p && p.nodes) return { ...fx, params: { ...p, nodes: shift(p.nodes, by) } };
       if (fx.type !== 'transient' || !p || !(p.useHits || p.skipHits)) return fx;
       return { ...fx, params: { ...p, ...(p.useHits && { useHits: moved(p.useHits) }), ...(p.skipHits && { skipHits: moved(p.skipHits) }) } };
