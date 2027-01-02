@@ -1425,15 +1425,23 @@ function addMidiTrack() {
 function drawFolded(g, w, h, track) {
   const { rows, notes } = Midi.foldRows(track.notes, named(track));
   const each = (h - 2) / rows;
-  g.fillStyle = '#4cc2ff';
+  g.fillStyle = '#ff9d2e';
+  g.save();
   for (const [start, length, row, velocity] of notes) {
     const x = xOf(beatsToSample(start), w), end = xOf(beatsToSample(start + length), w);
     if (end < 0 || x > w) continue;
     g.globalAlpha = 0.45 + 0.55 * velocity;
-    g.fillRect(x, 1 + row * each, Math.max(2, end - x - 1), Math.max(2, each - 1));
+    glow(g, '#ff9d2e');
+    g.fillRect(x, 1 + row * each, Math.max(2, end - x - 1), Math.max(2, Math.min(each - 1, 14 * (window.devicePixelRatio || 1))));
   }
-  g.globalAlpha = 1;
+  g.restore();
 }
+
+// Notes glow on the dark screen; on the light one they are left flat.
+const glow = (g, colour) => {
+  g.shadowColor = colour;
+  g.shadowBlur = typeof Theme !== 'undefined' && Theme.name === 'dark' ? 7 * (window.devicePixelRatio || 1) : 0;
+};
 
 // ------------------------------------------------------------------ piano roll
 
@@ -1545,7 +1553,16 @@ function drawRoll() {
     const x = rollX(beatsToSample(note.start), w), wide = (note.length * beatSamples() * w) / rollView().length;
     g.fillStyle = rollPicked.has(note) ? '#ffe0ad' : '#ff9d2e';
     g.globalAlpha = 0.4 + 0.6 * (note.velocity ?? 1); // a softer note is fainter
+    g.save();
+    glow(g, '#ff9d2e');
+    if (!rollPicked.has(note) && typeof Theme !== 'undefined' && Theme.name === 'light') {
+      const shade = g.createLinearGradient(x, 0, x + Math.max(2, wide), 0);
+      shade.addColorStop(0, '#ff7a3d');
+      shade.addColorStop(1, '#ffb347');
+      g.fillStyle = shade;
+    }
     g.fillRect(x, row * rh + 1, Math.max(2, wide - 1), rh - 2);
+    g.restore();
     g.globalAlpha = 1;
     if (rollPicked.has(note)) {
       g.strokeStyle = '#fff';

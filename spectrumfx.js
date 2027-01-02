@@ -228,6 +228,7 @@ const SpectrumFx = (() => {
     const canvas = document.createElement('canvas'), readout = document.createElement('output');
     canvas.className = 'spectrumFx';
     const gram = fx.type === 'spectrogram';
+    if (gram) canvas.dataset.theme = 'keep'; // its picture is dark in either look
     canvas.title = gram ? 'The sound at this place in the chain: time across, pitch up, brighter is louder. Click to freeze.'
       : 'The spectrum of the sound at this place in the chain. Click to clear the held peaks.';
     canvas.spectrum = { track, fx };

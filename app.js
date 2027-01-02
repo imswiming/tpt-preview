@@ -1267,6 +1267,13 @@ function paintLanes() {
       marks(g, w, h, []);
       return;
     }
+    // An instrument track shows its notes, not the sound made from them.
+    if (track.midi && track.notes.length) {
+      drawFolded(g, w, h, track);
+      drawClips(g, w, h, track);
+      marks(g, w, h, hitsOf(track));
+      return;
+    }
     g.fillStyle = '#30353e';
     g.fillRect(0, h / 2, w, 1);
     // Grey is the original; blue is what you hear in Processed; pink is the difference.
