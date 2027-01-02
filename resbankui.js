@@ -69,8 +69,8 @@ const ResBankUI = (() => {
       g.lineWidth = 1.5;
       list.forEach((b, n) => {
         const x = X(b.freq), y = Y(b.gain || 0), colour = b.on === false ? '#555' : colours[n % 8];
-        // How hard it is ringing just now, as a glow round it.
-        if (levels[n] > 0.01) { g.globalAlpha = 0.35; g.fillStyle = colour; g.beginPath(); g.arc(x, y, 5 + 16 * Math.min(1, levels[n]), 0, 2 * Math.PI); g.fill(); g.globalAlpha = 1; }
+        // How hard it is ringing just now, as a ring round it.
+        if (levels[n] > 0.01) { g.strokeStyle = colour; g.beginPath(); g.arc(x, y, 7 + 14 * Math.min(1, levels[n]), 0, 2 * Math.PI); g.stroke(); }
         g.fillStyle = colour;
         g.beginPath();
         g.arc(x, y, 6, 0, 2 * Math.PI);

@@ -165,10 +165,10 @@ const Playhead = (() => {
   const style = document.createElement('style');
   style.textContent = `
   .playMark { position: absolute; pointer-events: none; box-sizing: border-box; z-index: 2; background: rgba(255, 255, 255, .16); }
-  .playLine { position: absolute; pointer-events: none; width: 2px; margin-left: -1px; z-index: 3; background: #fff; box-shadow: 0 0 5px #fff; }
-  .device .pads .pad.sounding, #beatPanel .beatCh.sounding button.name { background: #fff; color: #000; box-shadow: 0 0 8px #fff; }
+  .playLine { position: absolute; pointer-events: none; width: 2px; margin-left: -1px; z-index: 3; background: #fff; }
+  .device .pads .pad.sounding, #beatPanel .beatCh.sounding button.name { background: #fff; color: #000; outline: 2px solid var(--accent); }
   #beatPanel .beatLine.sounding .beatRow span { color: #fff; font-weight: 700; }
-  #beatPanel .beatLine.sounding .beatRow button.now.on { background: #fff; box-shadow: 0 0 8px #fff; }
+  #beatPanel .beatLine.sounding .beatRow button.now.on { background: #fff; outline: 2px solid var(--accent); }
   #beatPanel .letters button.sounding { box-shadow: inset 0 -3px 0 #fff; }`;
   document.head.append(style);
 

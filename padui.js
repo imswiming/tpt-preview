@@ -20,7 +20,7 @@ const PadUI = (() => {
     .stack .wave.on { border-color: #ff9d2e; }
     .stack .wave canvas { height: 34px; }
     .stack .wave.total canvas { height: 46px; }
-    .stack .wave span { position: absolute; left: 4px; top: 1px; max-width: 80%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: #ddd; text-shadow: 0 0 3px #000, 0 0 3px #000; pointer-events: none; }
+    .stack .wave span { position: absolute; left: 4px; top: 1px; max-width: 80%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: #ddd; background: #000a; padding: 0 3px; border-radius: 3px; pointer-events: none; }
     .stack canvas.env { height: 90px; cursor: crosshair; touch-action: none; }
     .stack .layer { border-top: 1px solid var(--line); padding-top: 4px; display: flex; flex-direction: column; gap: 3px; }
     .stack .row { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: 12px; }

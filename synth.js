@@ -432,11 +432,8 @@
     g.fillRect(0, 0, w, h);
     const w4 = weights(dot.x, dot.y), colours = ['255,157,46', '76,194,255', '126,226,138', '176,140,255'];
     [[0, 0], [w, 0], [0, h], [w, h]].forEach(([cx, cy], i) => {
-      const r = g.createRadialGradient(cx, cy, 0, cx, cy, w * 0.9);
-      r.addColorStop(0, `rgba(${colours[i]}, ${0.1 + 0.5 * w4[i]})`);
-      r.addColorStop(1, `rgba(${colours[i]}, 0)`);
-      g.fillStyle = r;
-      g.fillRect(0, 0, w, h);
+      g.fillStyle = `rgba(${colours[i]}, ${0.04 + 0.3 * w4[i]})`;
+      g.fillRect(cx ? w / 2 : 0, cy ? h / 2 : 0, w / 2, h / 2);
     });
     // The 4 by 4 grid.
     g.strokeStyle = 'rgba(255,255,255,.14)';
@@ -460,10 +457,10 @@
     g.beginPath();
     g.arc(dot.x * w, dot.y * h, 9, 0, Math.PI * 2);
     g.fillStyle = '#fff';
-    g.shadowColor = '#ff9d2e';
-    g.shadowBlur = 14;
+    g.strokeStyle = '#ff9d2e';
+    g.lineWidth = 2.5;
     g.fill();
-    g.shadowBlur = 0;
+    g.stroke();
     $('synthReadout').textContent = [0, 1, 2, 3].map((i) => `${$(corners[i]).value} ${Math.round(w4[i] * 100)}%`).join('  ·  ');
     drawSpectrumView();
   }

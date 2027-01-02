@@ -316,7 +316,6 @@ const MidiClips = (() => {
     for (const c of clipsOn(track)) box(c, 1, picked && picked.track === track && picked.id === c.id);
     const rows = high - low + 1, room = Math.max(1, h - bar - 4 * ratio), each = room / rows;
     g.save();
-    if (typeof glow === 'function') glow(g, '#ff9d2e');
     for (const n of track.notes) {
       const left = x(n.start), wide = x(n.start + n.length) - left;
       if (left > w || left + wide < 0) continue;

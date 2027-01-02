@@ -126,7 +126,7 @@
   .device > .title { display: flex; align-items: center; gap: 7px; background: #31363f; padding: 3px 8px; font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--text); }
   .device > .title label { display: flex; grid-template-columns: none; color: var(--text); gap: 7px; font-weight: 600; }
   .device > .title input[type=checkbox] { appearance: none; width: 12px; height: 12px; margin: 0; border-radius: 2px; background: #555b65; border: 1px solid #000; cursor: pointer; }
-  .device > .title input[type=checkbox]:checked { background: var(--accent); box-shadow: 0 0 6px rgba(255, 157, 46, .6); }
+  .device > .title input[type=checkbox]:checked { background: var(--accent); }
   .device > .body { padding: 8px 10px; display: grid; grid-template-columns: 1fr; gap: 6px 18px; align-content: start; overflow-y: auto; }
   .device.wide > .body { grid-template-columns: 1fr 1fr; }
   .device label { display: grid; grid-template-columns: 82px 1fr 54px; gap: 6px; align-items: center; font-size: 12px; }
@@ -174,7 +174,7 @@
   /* A pinned Spectrum stands at the right-hand end of the dock and stays there as it scrolls. */
   #chain:has(> .pinned) { display: contents; }
   .device.spectrumDevice { width: 320px; }
-  .device.pinned:not(.mapModule) { order: 999; position: sticky; right: 0; z-index: 5; box-shadow: -6px 0 12px #000a; }
+  .device.pinned:not(.mapModule) { order: 999; position: sticky; right: 0; z-index: 5; border-left: 2px solid var(--accent); }
   .spectrumFx { width: 100%; height: 96px; background: #15171b; border-radius: var(--radius-s); cursor: crosshair; }
   .spectrumRead { font-size: 11px; color: var(--accent); min-height: 14px; }
   .spectrumRow { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
@@ -231,7 +231,7 @@
   .modRack label.modChip { border: 1px dashed var(--line); border-radius: 10px; padding: 1px 8px; font-size: 11px; cursor: context-menu; }
   .modChip.modded, .modTarget.modded > span.knob { border-color: var(--mod); }
   .modChip.modded { border-style: solid; color: var(--mod); }
-  .modTarget.modded > .knob { filter: drop-shadow(0 0 3px var(--mod)); }
+  .modTarget.modded > .knob { border-radius: 50%; outline: 2px solid var(--mod); }
   .modOver { outline: 2px dashed var(--accent); outline-offset: 2px; border-radius: var(--radius-s); }
   .modGhost { position: fixed; z-index: 60; pointer-events: none; background: #22262d; border: 1px solid; border-radius: var(--radius-s); padding: 2px 8px; font-size: 12px; }
   .knob .linkRange { fill: none; stroke: var(--mod, #4cc2ff); stroke-width: 2.4; }
@@ -286,7 +286,7 @@
   .patchModule .port[data-port$=":lr"] i { box-shadow: 0 0 0 2px #15171b, 0 0 0 3px var(--hue); }
   #patchCables path.over { stroke-width: 7; opacity: 1; }
   #patchCables path.grip { stroke-width: 20; opacity: 1; cursor: grab; touch-action: none; }
-  #patchCables path.chosen { stroke-width: 7; opacity: 1; filter: drop-shadow(0 0 4px #fff); }
+  #patchCables path.chosen { stroke-width: 6; opacity: 1; }
   .patchModule.wavetable { width: 320px; }
   .patchModule.wavetable .modPicture { height: 130px; }
   .patchModule.wavetable .params { grid-template-columns: repeat(4, 1fr); }
@@ -620,10 +620,10 @@
   .mapBoard .wire { --cable: var(--hue, var(--accent)); cursor: pointer; }
   .mapBoard .wire.mute { opacity: .35; }
   .mapBoard .hit { stroke: transparent; stroke-width: 14; }
-  .mapBoard .glow { stroke: var(--cable); stroke-width: 7; opacity: 0; }
-  .mapBoard .wire:hover .glow { opacity: .35; }
-  .mapBoard .wire.picked .glow { opacity: 1; filter: drop-shadow(0 0 4px #fff); }
+  .mapBoard .glow { display: none; }
   .mapBoard .cable { stroke: var(--cable); stroke-width: 2.5; opacity: .85; }
+  .mapBoard .wire:hover .cable { stroke-width: 4; opacity: 1; }
+  .mapBoard .wire.picked .cable { stroke-width: 6; opacity: 1; }
   .mapBoard .back .cable { stroke-width: 4; stroke-dasharray: 14 3 3 3; }
   .mapBoard .loose { stroke: var(--accent); stroke-dasharray: 5 5; pointer-events: none; }
   .mapBoard .wire text { fill: var(--cable); paint-order: stroke; stroke: #15181d; stroke-width: 3; }
