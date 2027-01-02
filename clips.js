@@ -137,7 +137,11 @@ function drawClips(g, w, h, track) {
     if (chosen) {
       g.strokeStyle = '#ff9d2e';
       g.lineWidth = 2 * ratio;
-      g.strokeRect(x + ratio, ratio, Math.max(1, width - 3 * ratio), h - 2 * ratio);
+      // Rounded as the title bar is, and drawn over it.
+      g.beginPath();
+      const r = Math.max(0, round - ratio);
+      g.roundRect(x + ratio, ratio, Math.max(1, width - 1 - 2 * ratio), Math.max(1, h - 2 * ratio), [r, r, 0, 0]);
+      g.stroke();
     }
     if (width > 40 * ratio && !track.fold) {
       g.fillStyle = '#d1d2d3';
@@ -325,7 +329,7 @@ function clipDown(canvas, track, down) {
       } else {
         clipUi.picked = new Set(found.clip && found.bar ? [found.clip] : []);
         clipUi.range = null;
-        state.cursor = Math.max(0, snapAt(canvas, down));
+        state.cursor = Math.min(length(), Math.max(0, snapAt(canvas, down)));
         if (source) play(state.cursor);
       }
       return draw();

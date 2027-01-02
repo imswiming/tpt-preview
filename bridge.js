@@ -446,7 +446,7 @@
     if (!tracks.length) { if (had) stop(); state.onsets = []; state.findings = []; }
     lanes();
     if (tracks.length) {
-      if (!state.view.length) state.view = { start: 0, length: length() };
+      if (!state.view.length) state.view = wholeView();
       setView(state.view.start, state.view.length);
       if (retimed) gridChanged();
       if (analyse || gone || reordered || moded || !had) changed(newAudio || !had);

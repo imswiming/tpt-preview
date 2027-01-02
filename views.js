@@ -1093,7 +1093,7 @@ $('gramOn').onchange = () => {
   draw();
 };
 $('gram').onpointerdown = (event) => {
-  state.cursor = Math.max(0, snapAt($('gram'), event));
+  state.cursor = Math.min(length(), Math.max(0, snapAt($('gram'), event)));
   if (source) play(state.cursor);
   else draw();
 };

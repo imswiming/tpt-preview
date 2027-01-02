@@ -97,7 +97,7 @@ function beatLines(g, w, h) {
   const beat = beatSamples(), first = grid().offset * state.sr;
   let step = 1;
   while ((step * beat * w) / state.view.length < 10 && step < 128) step *= 2;
-  const from = Math.ceil((state.view.start - first) / (beat * step)), to = Math.floor((state.view.start + state.view.length - first) / (beat * step));
+  const from = Math.ceil((Math.max(0, state.view.start) - first) / (beat * step)), to = Math.floor((state.view.start + state.view.length - first) / (beat * step));
   for (let i = from; i <= to; i++) {
     const bar = (i * step) % 4 === 0;
     g.fillStyle = bar ? 'rgba(120, 160, 255, .28)' : 'rgba(120, 160, 255, .12)';
@@ -1007,7 +1007,7 @@ function play(from = state.cursor, waited = false) {
   fade.gain.setValueAtTime(0, audioContext.currentTime);
   fade.gain.linearRampToValueAtTime(1, audioContext.currentTime + 0.015);
   fade.connect(audioContext.destination);
-  const [first, last] = state.loop || [state.view.start, state.view.start + state.view.length];
+  const [first, last] = state.loop || [Math.max(0, state.view.start), state.view.start + state.view.length];
   playRange = [Math.min(first, data[0].length - 1), Math.min(last, data[0].length)];
   if (from >= data[0].length) from = 0;
   // Started past the loop's end, it plays straight on; anywhere before, into the loop and round.
@@ -1106,21 +1106,31 @@ $('bpmTop').onchange = () => {
 
 const sampleAt = (canvas, event) => {
   const box = canvas.getBoundingClientRect();
-  return Math.round(state.view.start + ((event.clientX - box.left) / box.width) * state.view.length);
+  // (Nothing goes before the start: a press in the margin there is a press at 0.)
+  return Math.max(0, Math.round(state.view.start + ((event.clientX - box.left) / box.width) * state.view.length));
 };
 
+// There is a little empty time to see before the start and after the end, so that what sits
+// at either can be taken hold of. Both margins are parts of what is in view.
+const viewStarts = (size) => { // the least and most a view of this size can start at
+  const from = -Math.round(size * 0.04);
+  return [from, Math.max(from, length() + Math.round(size * 0.25) - size)];
+};
+const widestView = () => Math.round(length() * 1.3);
+const wholeView = () => ({ start: -Math.round(length() * 0.03), length: Math.round(length() * 1.06) }); // all of it
+
 function setView(start, size) {
-  const total = length();
-  size = Math.max(256, Math.min(total, Math.round(size)));
-  start = Math.max(0, Math.min(total - size, Math.round(start)));
+  size = Math.max(256, Math.min(widestView(), Math.round(size)));
+  const [from, to] = viewStarts(size);
+  start = Math.max(from, Math.min(to, Math.round(start)));
   state.view = { start, length: size };
-  $('scroll').value = total > size ? start / (total - size) : 0;
+  $('scroll').value = to > from ? (start - from) / (to - from) : 0;
   draw();
 }
 
 function zoom(factor, around = state.view.start + state.view.length / 2) {
   const keep = (around - state.view.start) / state.view.length;
-  const size = Math.max(256, Math.min(length(), state.view.length * factor));
+  const size = Math.max(256, Math.min(widestView(), state.view.length * factor));
   setView(around - keep * size, size);
 }
 
@@ -1298,7 +1308,7 @@ function paintRuler() {
   ruler.g.font = `${11 * ruler.ratio}px system-ui`;
   // Beat numbers instead of seconds: bar.beat, with quarters of a beat when zoomed in.
   const step = rulerStep(ruler.w), beat = beatSamples(), first = grid().offset * state.sr;
-  const lo = Math.ceil((state.view.start - first) / (beat * step)), hi = Math.floor((state.view.start + state.view.length - first) / (beat * step));
+  const lo = Math.ceil((Math.max(0, state.view.start) - first) / (beat * step)), hi = Math.floor((state.view.start + state.view.length - first) / (beat * step));
   for (let i = lo; i <= hi; i++) {
     const at = first + i * beat * step, x = xOf(at, ruler.w);
     ruler.g.fillStyle = '#4a5568';
@@ -1323,6 +1333,7 @@ function paintLanes() {
     // A folded instrument track shows its notes instead of its sound.
     if (track.fold && track.midi) {
       drawFolded(g, w, h, track);
+      if (typeof MidiClips !== 'undefined') MidiClips.outline(g, w, h, track);
       drawClips(g, w, h, track);
       marks(g, w, h, []);
       return;
@@ -1497,7 +1508,7 @@ function lanes() {
       if (track.midi && !track.fold && MidiClips.down(canvas, track, event)) return;
       if (event.button === 2) return clipMenu(canvas, track, event);
       if (event.button === 0) return clipDown(canvas, track, event);
-      state.cursor = Math.max(0, snapAt(canvas, event));
+      state.cursor = Math.min(length(), Math.max(0, snapAt(canvas, event)));
       if (source) play(state.cursor);
       else draw();
     };
@@ -1664,7 +1675,7 @@ function loaded() {
   if (!state.tracks.length) return;
   state.tracks.filter((t) => t.midi).forEach(renderMidi);
   forgetCurves();
-  state.view = { start: 0, length: length() };
+  state.view = wholeView();
   state.cursor = 0;
   state.loop = null;
   state.gridAuto = true; // set the tempo from the hits once they are found
@@ -2043,8 +2054,11 @@ showSpectral();
 $('loop').onchange = () => { if (source) play(position()); };
 $('zoomIn').onclick = () => zoom(0.5);
 $('zoomOut').onclick = () => zoom(2);
-$('zoomAll').onclick = () => setView(0, length());
-$('scroll').oninput = () => setView(Number($('scroll').value) * (length() - state.view.length), state.view.length);
+$('zoomAll').onclick = () => setView(wholeView().start, wholeView().length);
+$('scroll').oninput = () => {
+  const [from, to] = viewStarts(state.view.length);
+  setView(from + Number($('scroll').value) * (to - from), state.view.length);
+};
 // An export is of the sound itself, whatever is soloed for listening.
 const unsoloed = (v) => {
   if (Array.isArray(v)) return v.map(unsoloed);
@@ -2132,7 +2146,7 @@ $('ruler').onpointerdown = (down) => {
     if (moved) setLoop(range);
     else if (down.altKey) toggleHit(down);
     else {
-      state.cursor = Math.max(0, snapAt(ruler, down));
+      state.cursor = Math.min(length(), Math.max(0, snapAt(ruler, down)));
       if (source) play(state.cursor);
       else draw();
     }
@@ -2173,7 +2187,14 @@ onTimeViews('pointerdown', (down) => {
 
 // The wheel scrolls the page; with Ctrl (or a pinch on a touch pad) it zooms the timeline.
 onTimeViews('wheel', (event) => {
-  if (!(event.ctrlKey || event.metaKey)) return;
+  if (!(event.ctrlKey || event.metaKey)) {
+    // Sideways (or with Shift) it moves along the song.
+    if (!(event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) || !state.tracks.length) return;
+    event.preventDefault();
+    const wide = event.target.clientWidth || 1000;
+    setView(state.view.start + ((event.deltaX || event.deltaY) / wide) * state.view.length, state.view.length);
+    return;
+  }
   event.preventDefault(); // or the whole page would be zoomed
   const canvas = event.target instanceof HTMLCanvasElement ? event.target : null;
   zoom(event.deltaY > 0 ? 1.25 : 0.8, canvas && panable(canvas) ? sampleAt(canvas, event) : undefined);

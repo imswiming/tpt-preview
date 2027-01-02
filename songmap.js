@@ -72,8 +72,9 @@
     });
     g.strokeStyle = colour('--nv-cursor', '#fff');
     g.lineWidth = 2;
-    const left = (start / total) * w;
-    g.strokeRect(Math.min(w - 5, left + 1), 1, Math.max(4, (span / total) * w - 2), h - 2);
+    // (The view may reach a little past either end; the box stays on the map.)
+    const left = Math.max(0, (start / total) * w), right = Math.min(w, ((start + span) / total) * w);
+    g.strokeRect(Math.min(w - 5, left + 1), 1, Math.max(4, right - left - 2), h - 2);
   }
 
   // The box's two edges, in pixels of the page.

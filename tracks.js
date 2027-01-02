@@ -1474,8 +1474,7 @@ function notesChanged(track) {
 
 // Shows and plays what the tracks are now.
 function heard() {
-  const total = length();
-  if (state.view.length > total || !state.view.length) state.view = { start: 0, length: total };
+  if (state.view.length > widestView() || !state.view.length) state.view = wholeView();
   drawRoll();
   draw();
   audioChanged();
@@ -1493,7 +1492,7 @@ function addAudioTrack() {
   state.stale = false;
   if (state.mode !== 'multi') setMode('multi');
   else { lanes(); changed(false); }
-  if (first) state.view = { start: 0, length: length() };
+  if (first) state.view = wholeView();
   select(track);
 }
 
@@ -1508,7 +1507,7 @@ function addMidiTrack() {
   // MIDI plays along with the other tracks, which only multi-track mode does.
   if (state.mode !== 'multi') setMode('multi');
   else { lanes(); changed(false); }
-  if (first) state.view = { start: 0, length: length() };
+  if (first) state.view = wholeView();
   select(track);
 }
 

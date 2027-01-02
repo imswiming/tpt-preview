@@ -312,7 +312,7 @@ const MidiClips = (() => {
     const ratio = window.devicePixelRatio || 1, bar = TITLE * ratio;
     const pitches = track.notes.map((n) => n.pitch), low = Math.min(...pitches), high = Math.max(...pitches, low + 11);
     const x = (beat) => xOf(beatsToSample(beat), w);
-    const box = (c, alpha, on) => {
+    const box = (c, alpha) => {
       const left = x(c.start), width = x(end(c)) - left;
       if (left > w || left + width < 0) return;
       const round = Math.min(5 * ratio, Math.max(0, width / 2));
@@ -321,8 +321,8 @@ const MidiClips = (() => {
       g.beginPath();
       g.roundRect(left, 0, Math.max(1, width - 1), h - 1, round);
       g.fill();
-      g.strokeStyle = on ? '#ff9d2e' : '#4b4c4d';
-      g.lineWidth = on ? 2 * ratio : ratio;
+      g.strokeStyle = '#4b4c4d';
+      g.lineWidth = ratio;
       g.stroke();
       g.fillStyle = '#343536';
       g.beginPath();
@@ -339,7 +339,7 @@ const MidiClips = (() => {
       g.restore();
       g.globalAlpha = 1;
     };
-    for (const c of clipsOn(track)) box(c, 1, picked && picked.track === track && picked.id === c.id);
+    for (const c of clipsOn(track)) box(c, 1);
     const rows = high - low + 1, room = Math.max(1, h - bar - 4 * ratio), each = room / rows;
     g.save();
     for (const n of track.notes) {
@@ -349,7 +349,24 @@ const MidiClips = (() => {
       g.fillRect(left, bar + 2 * ratio + (high - n.pitch) * each, Math.max(ratio, wide - ratio), Math.max(ratio, Math.min(6 * ratio, each)));
     }
     g.restore();
-    if (ghost && ghost.track === track) box(ghost, 0.75, true);
+    if (ghost && ghost.track === track) box(ghost, 0.75);
+    outline(g, w, h, track);
+  }
+
+  // The picked clip's ring, drawn last so the title bar and notes do not cover it.
+  function outline(g, w, h, track) {
+    const ratio = window.devicePixelRatio || 1;
+    const chosen = clipsOn(track).filter((c) => picked && picked.track === track && picked.id === c.id);
+    if (ghost && ghost.track === track) chosen.push(ghost);
+    for (const c of chosen) {
+      const left = xOf(beatsToSample(c.start), w), width = xOf(beatsToSample(end(c)), w) - left;
+      if (left > w || left + width < 0) continue;
+      g.strokeStyle = '#ff9d2e';
+      g.lineWidth = 2 * ratio;
+      g.beginPath();
+      g.roundRect(left + ratio, ratio, Math.max(1, width - 1 - 2 * ratio), Math.max(1, h - 1 - 2 * ratio), Math.max(0, Math.min(4 * ratio, width / 2 - ratio)));
+      g.stroke();
+    }
   }
 
   // ------------------------------------------------------------------- pointer
@@ -502,7 +519,7 @@ const MidiClips = (() => {
     if (used) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
 
-  return { ensure, paint, down, edgeAt, open, find, create, span, remove, copy, paste, duplicate, split, loop, move, cut, setStart, setEnd, clear, end, inside,
+  return { ensure, paint, outline, down, edgeAt, open, find, create, span, remove, copy, paste, duplicate, split, loop, move, cut, setStart, setEnd, clear, end, inside,
     pick: (track, id) => { picked = id ? { track, id } : null; }, picked: () => picked };
 })();
 

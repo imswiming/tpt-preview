@@ -375,7 +375,7 @@ const Replay = (() => {
   // The loop playback goes round (or would), within the song.
   const loopNow = (length) => {
     if (!$('loop').checked) return null;
-    const [a, b] = source && source.live && source.loop ? playRange : state.loop || [state.view.start, state.view.start + state.view.length];
+    const [a, b] = source && source.live && source.loop ? playRange : state.loop || [Math.max(0, state.view.start), state.view.start + state.view.length];
     return b > a && a < length ? [a, Math.min(b, length)] : null;
   };
 

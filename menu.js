@@ -6,7 +6,7 @@ if (typeof document !== 'undefined') addEventListener('DOMContentLoaded', () => 
     [['Add instrument', ['addSampler', 'addSpectral', 'addSlices', 'addBeat', 'addResynth', 'addNoteSynth', 'addPaint', 'addPatch', 'addGranular']]],
     [['Add effect', ['addBlocks', 'addVise', 'addRidgeline', 'addShatter']], ['Track', ['deconstruct', 'combineLayers']]],
     [['Project', ['saveScene', 'importScene', 'exportJson', 'importJson', 'exportMix', 'exportTracks', 'forget']]],
-    [['Edit', ['undoBtn', 'redoBtn', 'macroOpen']], ['View', ['chainDevices', 'eqToggle', 'hitsToggle', 'themeToggle', 'fullScreen', 'logOpen']]],
+    [['Edit', ['undoBtn', 'redoBtn', 'macroOpen']], ['View', ['chainDevices', 'eqToggle', 'hitsToggle', 'themeToggle', 'logOpen']]],
   ];
   const el = (tag, props) => Object.assign(document.createElement(tag), props);
   const first = document.getElementById('addSampler');

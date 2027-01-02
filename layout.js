@@ -196,11 +196,19 @@ applyOrder();
 
 // The whole screen for the app, and back (Esc also leaves).
 (() => {
-  const button = make('button', { id: 'fullScreen', textContent: 'Full screen', title: 'Fill the whole screen; press again, or Esc, to leave' });
+  const button = make('button', { id: 'fullScreen', textContent: '⛶' });
+  const label = () => {
+    button.title = document.fullscreenElement ? 'Exit full screen (or Esc)' : 'Full screen';
+    button.setAttribute('aria-label', button.title);
+    button.className = document.fullscreenElement ? 'on' : '';
+  };
+  label();
+  // (The app's own window cannot be asked from the page, nor can a browser that does not allow it.)
+  button.hidden = !document.fullscreenEnabled || !!(window.chrome && window.chrome.webview);
   button.onclick = () => {
     const done = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
     if (done) done.catch(() => status('This browser would not go full screen.'));
   };
-  document.addEventListener('fullscreenchange', () => { button.textContent = document.fullscreenElement ? 'Exit full screen' : 'Full screen'; });
+  document.addEventListener('fullscreenchange', label);
   $('status').before(button);
 })();

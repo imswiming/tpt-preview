@@ -6,6 +6,8 @@ if (typeof document !== 'undefined') addEventListener('DOMContentLoaded', () => 
   const panel = document.getElementById('menuPanel');
   if (!header || !menu || !panel) return;
   header.append(menu); // last, at the right
+  const full = document.getElementById('fullScreen');
+  if (full) menu.before(full); // (full screen stays out, beside the Menu)
 
   const q = (s) => header.querySelector(s);
   // The short name shows in the bar; in the Menu the whole one comes back.
