@@ -309,6 +309,7 @@
   .autoPanel { grid-column: 1 / -1; background: #15181d; border-top: 1px solid #000; }
   .autoBar { display: flex; align-items: center; gap: 8px; padding: 1px 6px; font-size: 11px; }
   .autoBar button { padding: 0 6px; font-size: 11px; }
+  .head button.autoToggle { padding: 0 4px; font-size: 11px; white-space: nowrap; align-self: center; }
   .autoBar select { width: auto; max-width: 260px; font-size: 11px; }
   .autoRow { display: grid; grid-template-columns: 210px 1fr; border-top: 1px solid #0b0d10; }
   .autoRow .what { padding: 4px 8px; font-size: 11px; display: flex; flex-direction: column; gap: 3px; background: #1b1e24; }
@@ -769,7 +770,7 @@
   /* The little maps below stand in for these scroll bars (the wheel still scrolls). */
   #dockTabs ~ #dock, #nvTime { scrollbar-width: none; }
   /* A track's row is as tall as its picture: the header is laid out to fit, not to stretch it. */
-  #lanes > .lane:not(.folded) > .head:first-child { flex-direction: row; flex-wrap: wrap; align-content: flex-start; align-items: center; gap: 2px 6px; padding-top: 3px; padding-bottom: 3px; }
+  #lanes > .lane:not(.folded) > .head:first-child { flex-direction: row; flex-wrap: wrap; align-content: flex-start; align-items: center; gap: 2px 3px; padding-top: 3px; padding-bottom: 3px; }
   #lanes > .lane:has(> canvas) > .head { contain: size; overflow: hidden; min-height: 0; }
   #lanes > .lane:not(.folded) > .head > .name, #lanes > .lane:not(.folded) > .head > .row { flex: 0 0 100%; }
   #lanes > .lane:not(.folded) > .head > small { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }

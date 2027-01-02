@@ -104,19 +104,31 @@ function automateVolume(track) {
   createAutomation(track, fx, 'db');
 }
 
-function autoPanel(track) {
+// The button in a track's header that opens its curves under it.
+function autoToggle(track) {
   const open = !!track.autoOpen, curves = curvesOf(track);
-  const panel = make('div', { className: 'autoPanel' });
   const usable = track.fx.filter((fx) => automatable(track, fx) && Engine.FX[fx.type].controls.length);
   // (How it works is only said on hover.)
   const how = usable.length ? 'In a curve: click to add a point, drag to move, double-click a point to remove.'
     : 'Right-click any knob of an effect or the instrument to create its curve.';
-  const fold = make('button', { textContent: `${open ? '▾' : '▸'} Automation${curves.length ? ` (${curves.length})` : ''}`, title: `Fold the automation curves open or shut. ${how}` });
-  fold.onclick = () => { track.autoOpen = !track.autoOpen; lanes(); };
-  const bar = make('div', { className: 'autoBar' }, fold);
-  panel.append(bar);
-  if (!open) return panel;
+  const fold = make('button', { className: 'autoToggle', textContent: `${open ? '▾' : '▸'} Auto${curves.length ? ` (${curves.length})` : ''}`, title: `Automation: fold the curves under the track open or shut. ${how}` });
+  fold.onclick = () => {
+    track.autoOpen = !track.autoOpen;
+    lanes();
+    if (track.autoOpen && !usable.length && !curves.length) status(how);
+  };
+  return fold;
+}
+
+// The curves themselves, under the track; nothing while they are shut.
+function autoPanel(track) {
+  const curves = curvesOf(track);
+  const usable = track.fx.filter((fx) => automatable(track, fx) && Engine.FX[fx.type].controls.length);
+  if (!track.autoOpen || !(usable.length || curves.length)) return '';
+  const panel = make('div', { className: 'autoPanel' });
   if (usable.length) {
+    const bar = make('div', { className: 'autoBar' });
+    panel.append(bar);
     const add = make('select', { title: 'Choose a setting to move over time' });
     add.add(new Option('＋ Add a curve for…', ''));
     for (const fx of usable) {
