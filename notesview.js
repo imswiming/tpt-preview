@@ -548,16 +548,6 @@ const NotesView = (() => {
     window.addEventListener('pointercancel', end);
   }
   for (const id of ['ovNotes', 'ovChain']) el(id).addEventListener('pointerdown', (e) => ovDown(id, e));
-  // With no scroll bar, the wheel moves along the devices (unless what is under it scrolls itself).
-  el('dock').addEventListener('wheel', (e) => {
-    const dock = el('dock');
-    if (e.defaultPrevented || e.ctrlKey || e.shiftKey || !e.deltaY || dock.scrollWidth <= dock.clientWidth) return;
-    for (let n = e.target; n && n !== dock; n = n.parentElement) {
-      if (n.scrollHeight > n.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(n).overflowY)) return;
-    }
-    e.preventDefault();
-    dock.scrollLeft += e.deltaY;
-  }, { passive: false });
   setInterval(() => { if (state.tracks.length) overviews(); }, 150);
 
   // ------------------------------------------------------------------- wiring

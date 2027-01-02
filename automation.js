@@ -107,16 +107,14 @@ function automateVolume(track) {
 function autoPanel(track) {
   const open = !!track.autoOpen, curves = curvesOf(track);
   const panel = make('div', { className: 'autoPanel' });
-  const usable = track.fx.filter((fx) => automatable(track, fx) && Engine.FX[fx.type].controls.length);
-  // (How it works is only said on hover.)
-  const how = usable.length ? 'In a curve: click to add a point, drag to move, double-click a point to remove.'
-    : 'Right-click any knob of an effect or the instrument to create its curve.';
-  const fold = make('button', { textContent: `${open ? '▾' : '▸'} Automation${curves.length ? ` (${curves.length})` : ''}`, title: `Fold the automation curves open or shut. ${how}` });
+  const fold = make('button', { textContent: `${open ? '▾' : '▸'} Automation${curves.length ? ` (${curves.length})` : ''}`, title: 'Fold the automation curves open or shut' });
   fold.onclick = () => { track.autoOpen = !track.autoOpen; lanes(); };
   const bar = make('div', { className: 'autoBar' }, fold);
   panel.append(bar);
   if (!open) return panel;
-  if (usable.length) {
+  const usable = track.fx.filter((fx) => automatable(track, fx) && Engine.FX[fx.type].controls.length);
+  if (!usable.length) bar.append(make('small', { textContent: 'Right-click any knob of an effect or the instrument to create its curve.' }));
+  else {
     const add = make('select', { title: 'Choose a setting to move over time' });
     add.add(new Option('＋ Add a curve for…', ''));
     for (const fx of usable) {
@@ -130,7 +128,7 @@ function autoPanel(track) {
       curveFor(track.fx[Number(index)], key);
       lanes();
     };
-    bar.append(add);
+    bar.append(add, make('small', { textContent: 'Click to add a point, drag to move, double-click a point to remove.' }));
   }
   for (const { fx, entry, list, name, now } of curves) {
     const readout = make('span', { className: 'readout' });
