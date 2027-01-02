@@ -62,7 +62,7 @@ document.addEventListener('wheel', (event) => {
   event.stopPropagation();
   const lane = head.closest('.lane'), canvas = lane.querySelector('canvas[data-index]');
   const pixels = event.deltaY * (event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 400 : 1);
-  const by = Math.exp(-Math.max(-240, Math.min(240, pixels)) * PER_PIXEL);
+  const by = Math.exp(Math.max(-240, Math.min(240, pixels)) * PER_PIXEL); // (down: taller)
   const grown = (h, least = SHORTEST) => Math.min(2000, Math.max(least, h * by));
   // From where it is on its way to, so that quick turns add up.
   const aim = (key, now, least) => {

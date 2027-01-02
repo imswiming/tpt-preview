@@ -1083,7 +1083,7 @@ const WaveView = (() => {
       mode.onchange = () => set({ ...l, mode: mode.value });
       const level = make('input', { type: 'range', min: 0, max: 100, value: Math.round(l.level * 100), title: 'Level' });
       level.onchange = () => set({ ...l, level: level.value / 100 });
-      kids.push(make('label', {}, heard, ' Heard'), mode, make('label', {}, 'Level ', level));
+      kids.push(make('label', {}, heard, ' Heard'), mode, make('label', {}, 'Level ', level), resetButton(wave, l, i));
     }
     kids.push(button('Done', 'Stop drawing here (Esc)', close));
     row.replaceChildren(...kids);
@@ -1104,6 +1104,22 @@ const WaveView = (() => {
 
   const button = (textContent, title, onclick, className = '') => make('button', { textContent, title, onclick, className });
 
+  // A layer as it was made: nothing drawn, no lines, heard in full, going on as a new one would.
+  const usualMode = (i) => (i ? 'add' : 'replace');
+  const pristine = (l, i) => l.mode === usualMode(i) && l.level === 1 && !l.mute && !(l.shapes && l.shapes.length)
+    && !Object.keys(l.env || {}).length && !l.ch.some((c) => c.spans.length);
+  function resetButton(wave, l, i) {
+    const b = button('↺', 'Reset this layer: clear its drawing and lines, and put its mode and level back', () => {
+      picked = null;
+      lineLayer = -1; // (its lines are made again, with nothing picked on them)
+      give({ ...wave, layers: wave.layers.map((x) => (x === l ? E.layer(l.name, wave.src.length, usualMode(i)) : x)) });
+      shapeBar();
+    });
+    b.disabled = pristine(l, i);
+    b.className = 'wvReset';
+    return b;
+  }
+
   function layerRow(wave, l, i) {
     const set = (next) => give({ ...wave, layers: wave.layers.map((x) => (x === l ? next : x)) });
     const move = (by) => {
@@ -1121,7 +1137,7 @@ const WaveView = (() => {
     const heard = make('input', { type: 'checkbox', checked: !l.mute, title: 'Heard' });
     heard.onchange = () => set({ ...l, mute: !heard.checked });
     const name = button(l.name, 'Draw on this layer', () => { chosen = i; panel(); render(); }, i === clamp(chosen, 0, wave.layers.length - 1) ? 'on' : '');
-    return make('div', { className: 'wvLayer' }, make('div', {}, heard, name, button('↑', 'Move up (applied later)', () => move(1)), button('↓', 'Move down (applied earlier)', () => move(-1)),
+    return make('div', { className: 'wvLayer' }, make('div', {}, heard, name, button('↑', 'Move up (applied later)', () => move(1)), button('↓', 'Move down (applied earlier)', () => move(-1)), resetButton(wave, l, i),
       button('✕', 'Delete this layer', () => { chosen = Math.max(0, i - 1); give({ ...wave, layers: wave.layers.filter((x) => x !== l) }); })), make('div', {}, mode, level));
   }
 
@@ -1138,7 +1154,10 @@ const WaveView = (() => {
     heard.onchange = () => set({ mute: !heard.checked });
     const level = make('input', { type: 'range', min: 0, max: 100, value: Math.round(own.level * 100), title: `Level ${Math.round(own.level * 100)}%` });
     level.onchange = () => set({ level: level.value / 100 });
-    return make('div', { className: 'wvLayer' }, make('div', {}, heard, make('span', { textContent: 'Original', title: 'The recording. What is drawn goes on layers above it.' })), make('div', {}, level));
+    const reset = button('↺', 'Reset the recording: heard, at full level', () => set({ level: 1, mute: false }));
+    reset.disabled = !wave.original;
+    reset.className = 'wvReset';
+    return make('div', { className: 'wvLayer' }, make('div', {}, heard, make('span', { textContent: 'Original', title: 'The recording. What is drawn goes on layers above it.' }), reset), make('div', {}, level));
   }
 
   function panel() {
@@ -1158,7 +1177,7 @@ const WaveView = (() => {
     el('wvLayers').replaceChildren(make('small', { textContent: 'Layers, applied from the bottom up' }), button('+ Layer', 'A new layer on top, to draw on', add),
       ...wave.layers.map((l, i) => layerRow(wave, l, i)).reverse(), originalRow(wave),
       button('Flatten', 'Make the layers into one', () => { chosen = 0; give(E.flattened(wave, state.sr)); }),
-      button('Restore original', 'Take all the layers off: the recording as it was', () => { chosen = 0; give({ src: wave.src, layers: [] }); }));
+      button('Restore original', 'Reset all: take every layer off and put the recording back as it was', () => { chosen = 0; give({ src: wave.src, layers: [] }); }));
     for (const b of document.querySelectorAll('#wvTools [data-tool]')) b.className = b.dataset.tool === tool ? 'on' : '';
     el('wvSel').textContent = sel ? `On the selection (${((sel[1] - sel[0]) / state.sr).toFixed(3)} s)` : 'Buttons work on the clip';
     el('wvName').textContent = `${clip.name || on.track.name} · ${on.track.name}`;
