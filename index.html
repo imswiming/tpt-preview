@@ -939,9 +939,11 @@
 <style>
   /* Picked tracks, groups and buses (busui.js). */
   #lanes > .lane.picked > .head { background: color-mix(in srgb, var(--accent) 22%, var(--panel)) !important; }
-  #lanes > .lane.shutAway { display: none; }
-  /* (A group's name is in its colour; the names of the tracks in it are set in, under it.) */
-  #lanes > .lane.inGroup > .head > .name { padding-left: calc(var(--depth) * 10px); }
+  /* A group has its colour down its edge, on its name and faintly over the headers; its tracks are set in. */
+  #lanes > .lane.inGroup > .head { margin-left: calc(var(--depth) * 12px); }
+  #lanes > .lane.inGroup > .head, #lanes > .lane.groupLane > .head {
+    box-shadow: inset 4px 0 0 var(--group); background-image: linear-gradient(color-mix(in srgb, var(--group) 13%, transparent), color-mix(in srgb, var(--group) 13%, transparent)); }
+  #lanes > .lane.inGroup { background: color-mix(in srgb, var(--group) 30%, var(--panel)); }
   #lanes > .lane.groupLane > .head > .name { color: var(--group); }
   #lanes > .lane > .head > select.outSel { font-size: 11px; padding: 0 2px; max-width: 96px; height: 18px; }
   #lanes > .lane.folded > .head > select.outSel { display: none; }

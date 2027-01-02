@@ -41,6 +41,8 @@ const BusUI = (() => {
     let made;
     change(() => {
       made = newBus('Group', true);
+      // A colour no other group has yet.
+      made.colour = COLOURS.find((c) => !state.tracks.some((t) => t.isGroup && t.colour === c)) || made.colour;
       if (top.every((t) => t.group === top[0].group) && top[0].group) made.group = top[0].group;
       state.tracks.splice(state.tracks.indexOf(top[0]), 0, made);
       for (const t of top) { t.group = made.id; delete t.out; delete t.send; }
@@ -56,6 +58,7 @@ const BusUI = (() => {
     if (!groups.length) return;
     change(() => {
       for (const g of groups) {
+        if (g.fold) fold(g); // (its tracks come out as they were)
         Route.removed(g, state.tracks);
         state.tracks.splice(state.tracks.indexOf(g), 1);
       }
@@ -83,6 +86,35 @@ const BusUI = (() => {
 
   const targets = (list) => state.tracks.filter((to) => list.every((t) => Route.canRoute(t, to, state.tracks)));
   const usual = (t) => byId(t.group)?.name || 'Master';
+
+  // Folding a group folds its own row and its tracks' to a line each; unfolding puts each back as it was.
+  function fold(group) {
+    const to = !group.fold;
+    for (const t of Route.members(group, state.tracks)) {
+      if (to) t.foldWas = { ...t.foldWas, [group.id]: !!t.fold };
+      t.fold = to || !!t.foldWas?.[group.id];
+      if (!to && t.foldWas) delete t.foldWas[group.id];
+    }
+    group.fold = to;
+    lanes();
+  }
+
+  // What is fed to a group or bus, summed, for its lane. Worked out again only when that changes.
+  const sums = new WeakMap(); // bus -> { parts, data }
+  function paint(g, w, h, bus) {
+    g.fillStyle = '#30353e';
+    g.fillRect(0, h / 2, w, 1);
+    const parts = state.tracks.filter((t) => t !== bus && !t.bus && !t.mute && t.processed && Route.reaches(t, bus, state.tracks))
+      .map((t) => [t.processed[0], t.gain]);
+    if (!parts.length) return;
+    let kept = sums.get(bus);
+    if (!kept || kept.parts.length !== parts.length || kept.parts.some(([data, gain], i) => data !== parts[i][0] || gain !== parts[i][1])) {
+      const data = new Float32Array(length());
+      for (const [from, gain] of parts) for (let i = 0, n = Math.min(data.length, from.length); i < n; i++) data[i] += from[i] * gain;
+      sums.set(bus, (kept = { parts, data }));
+    }
+    wave(g, kept.data, w, h, bus.colour || '#4fb3d9');
+  }
 
   // ---------------------------------------------------------------- the menu
   function items(track) {
@@ -147,15 +179,11 @@ const BusUI = (() => {
       lane.classList.add('inGroup');
       lane.style.setProperty('--group', parents[0].colour || COLOURS[0]);
       lane.style.setProperty('--depth', parents.length);
-      if (parents.some((g) => g.shut)) lane.classList.add('shutAway');
     }
     if (track.isGroup) {
       lane.classList.add('groupLane');
       lane.style.setProperty('--group', track.colour || COLOURS[0]);
-      const fold = headEl.querySelector('.foldBtn');
-      fold.textContent = track.shut ? '▸' : '▾';
-      fold.title = track.shut ? 'Show the tracks in this group' : 'Hide the tracks in this group';
-      fold.onclick = () => { track.shut = !track.shut; lanes(); };
+      headEl.querySelector('.foldBtn').title = `${track.fold ? 'Unfold this group and its tracks' : 'Fold this group and its tracks to a line each'} (Alt: all tracks)`;
     }
     if (track.bus) {
       const from = state.tracks.filter((t) => t !== track && Route.outputs(t, state.tracks).some((e) => e.to === track));
@@ -237,7 +265,7 @@ const BusUI = (() => {
       if (how === 'dropInto') at += Route.members(t, rest).length;
       const above = rest[at - 1], below = rest[at];
       for (const x of top) {
-        const to = how === 'dropInto' ? t.id : above?.isGroup && !above.shut ? above.id
+        const to = how === 'dropInto' ? t.id : above?.isGroup ? above.id
           : below?.group || (above?.group && x.group === above.group ? above.group : undefined);
         const g = rest.find((y) => y.id === to);
         if (!to) delete x.group;
@@ -284,7 +312,7 @@ const BusUI = (() => {
     else group(list);
   }, true);
 
-  return { head, items, picked, chosen };
+  return { head, items, picked, chosen, fold, paint };
 })();
 
 window.BusUI = BusUI;

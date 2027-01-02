@@ -941,7 +941,8 @@ const deflangeSettings = () => ({
 const position = () => {
   if (!source) return state.cursor;
   let at = startedAt + Math.round((audioContext.currentTime - source.began) * state.sr);
-  if (source.loop) at = playRange[0] + ((at - playRange[0]) % (playRange[1] - playRange[0]));
+  // (Before the loop it hasn't gone round yet: it plays into it.)
+  if (source.loop && at >= playRange[1]) at = playRange[0] + ((at - playRange[0]) % (playRange[1] - playRange[0]));
   return Math.min(at, length());
 };
 
@@ -1006,12 +1007,11 @@ function play(from = state.cursor, waited = false) {
   fade.gain.setValueAtTime(0, audioContext.currentTime);
   fade.gain.linearRampToValueAtTime(1, audioContext.currentTime + 0.015);
   fade.connect(audioContext.destination);
-  const loop = $('loop').checked;
   const [first, last] = state.loop || [state.view.start, state.view.start + state.view.length];
   playRange = [Math.min(first, data[0].length - 1), Math.min(last, data[0].length)];
-  if (loop) {
-    if (from < playRange[0] || from >= playRange[1]) from = playRange[0];
-  } else if (from >= data[0].length) from = 0;
+  if (from >= data[0].length) from = 0;
+  // Started past the loop's end, it plays straight on; anywhere before, into the loop and round.
+  const loop = $('loop').checked && from < playRange[1];
   let node;
   // The sample rate has to be the sound card's to process live; otherwise the mix is played as made.
   if (plan) {
@@ -1077,7 +1077,7 @@ function bookClicks() {
     // Where the playhead will be then, and how far it can run before the loop jumps back.
     let at = startedAt + (clickedTo - source.began) * state.sr, end = Infinity;
     if (source.loop) {
-      at = playRange[0] + ((at - playRange[0]) % (playRange[1] - playRange[0]));
+      if (at >= playRange[1]) at = playRange[0] + ((at - playRange[0]) % (playRange[1] - playRange[0]));
       end = playRange[1];
     }
     const span = Math.max(1, Math.min(end - at, (until - clickedTo) * state.sr));
@@ -1314,6 +1314,12 @@ function paintLanes() {
     const track = state.tracks[Number(canvas.dataset.index)];
     if (!Frame.visible(canvas, draw)) return;
     const { g, w, h } = fit(canvas);
+    // A group or bus shows what is fed to it.
+    if (track.bus) {
+      BusUI.paint(g, w, h, track);
+      marks(g, w, h, []);
+      return;
+    }
     // A folded instrument track shows its notes instead of its sound.
     if (track.fold && track.midi) {
       drawFolded(g, w, h, track);
@@ -1414,6 +1420,7 @@ function lanes() {
     };
     // Folding: this track, or with Alt all of them, as this one goes.
     const fold = (all) => {
+      if (track.isGroup && !all) return BusUI.fold(track); // (a group folds with its tracks)
       const to = !track.fold;
       for (const t of all ? state.tracks : [track]) t.fold = to;
       lanes();
@@ -1704,8 +1711,14 @@ function retime() {
     if (bound) setView(moved(view.start), Math.round((view.length * was) / grid().bpm));
     const from = heardAt;
     heardAt = null;
-    if (source && (bound ? from : state.loop)) play(bound ? moved(position(), from) : position());
-    else draw();
+    if (source && (bound ? from : state.loop)) {
+      let at = bound ? moved(position(), from) : position();
+      // Sound that keeps its speed can be left behind as the loop moves: if it was going round, it
+      // still does.
+      const round = !bound && source.loop && position() >= playRange[0];
+      if (round && state.loop && (at < state.loop[0] || at >= state.loop[1])) at = state.loop[0];
+      play(at);
+    } else draw();
   };
 }
 
@@ -2082,7 +2095,7 @@ function setLoop(range) {
   state.loop = range;
   if (range) $('loop').checked = true;
   draw();
-  if (source) play(range && (position() < range[0] || position() >= range[1]) ? range[0] : position());
+  if (source) play(position()); // the playhead stays where it is, in the new loop or not
 }
 
 // Which end of the loop is under the pointer: 0, 1 or -1.
