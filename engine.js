@@ -397,8 +397,8 @@
     const kept = tables.get(fx);
     if (kept && kept.version === version) return kept.stages;
     const D = root.DSP || require('./dsp.js');
-    const level = (at) => curves.map((c) => Math.round(D.curveAt(c.points, at, c.per, c.bpm) * LEVELS));
-    const drawn = curves.some((c) => c.points.some((p) => p.length > 2));
+    const level = (at) => curves.map((c) => Math.round(D.entryAt(c, at) * LEVELS));
+    const drawn = curves.some((c) => c.layers?.length || c.points.some((p) => p.length > 2));
     let stages = [].concat(make(base, quick) || []);
     const sets = stages.map(() => ({}));
     const seen = new Set();
@@ -413,7 +413,7 @@
       made.forEach((s, i) => { sets[i][key] = s; });
       return true;
     };
-    const marks = [...new Set(curves.flatMap((c) => c.points.map((p) => p[0])))].sort((a, b) => a - b);
+    const marks = [...new Set(curves.flatMap((c) => [c.points, ...(c.layers || []).map((l) => l.points)].flatMap((points) => points.map((p) => p[0]))))].sort((a, b) => a - b);
     let ok = stages.length > 0 && !stages.some((s) => s.type === 'map') && add(level(marks[0]));
     // Bends and LFOs go where the points don't: a lone curve gets every level, several are looked at
     // all along (and for a while past their ends).
@@ -427,7 +427,7 @@
       const steps = Math.max(1, 2 * Math.max(...from.map((v, i) => Math.abs(to[i] - v))));
       for (let k = 1; ok && k <= steps; k++) ok = add(level(a + ((b - a) * k) / steps));
     }
-    stages = ok ? stages.map((s, i) => ({ ...s, table: { curves: curves.map((c) => ({ points: c.points.map((p) => p.slice()), per: c.per, bpm: c.bpm })), levels: LEVELS, sets: sets[i] } })) : null;
+    stages = ok ? stages.map((s, i) => ({ ...s, table: { curves: curves.map((c) => ({ points: c.points.map((p) => p.slice()), layers: c.layers && c.layers.map((l) => ({ ...l, points: l.points.map((p) => p.slice()) })), per: c.per, bpm: c.bpm })), levels: LEVELS, sets: sets[i] } })) : null;
     tables.set(fx, { version, stages });
     return stages;
   }
@@ -599,12 +599,12 @@
   // Curves on an effect with no `stream`: the whole input is put through it once for each of the
   // settings the curves pass through (at most 24), and these are faded between as the song goes.
   function stepped(DSP, fx, curves, input, sr, onsets) {
-    const n = input[0].length, BLOCK = curves.some((c) => c.points.some((p) => p.length > 2)) ? 512 : Math.max(256, Math.round(sr * 0.05));
+    const n = input[0].length, BLOCK = curves.some((c) => c.layers?.length || c.points.some((p) => p.length > 2)) ? 512 : Math.max(256, Math.round(sr * 0.05));
     let at = [], sets = new Map();
     for (let steps = 24; steps >= 1; steps = Math.floor(steps / 2)) {
       at = []; sets = new Map();
       for (let i = 0; i <= Math.ceil(n / BLOCK); i++) {
-        const flat = curves.map((a) => ({ ...a, points: [[0, Math.round(DSP.curveAt(a.points, i * BLOCK, a.per, a.bpm) * steps) / steps]] }));
+        const flat = curves.map((a) => ({ ...a, points: [[0, Math.round(DSP.entryAt(a, i * BLOCK) * steps) / steps]] }));
         const key = flat.map((a) => a.points[0][1]).join();
         if (!sets.has(key)) sets.set(key, flat);
         at.push(key);

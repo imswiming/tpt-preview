@@ -2731,6 +2731,18 @@
     }
     return points[points.length - 1][1];
   }
+  // A curve with its layers, each a curve about nothing (-1..1) that is added to it, taken from it or
+  // multiplied on, by its amount. (The curve itself is the base: with no points of its own, nothing.)
+  function entryAt(a, at) {
+    let v = curveAt(a.points, at, a.per, a.bpm);
+    if (v === null || !a.layers) return v;
+    for (const l of a.layers) {
+      if (l.mute || !l.points.length) continue;
+      const d = Math.max(-1, Math.min(1, curves.at(l.points, at, a.bpm || 120, undefined, a.per || 1000 / 48000))) * (l.amount ?? 1);
+      v = l.mode === 'mul' ? v * (1 + d) : l.mode === 'sub' ? v - d : v + d;
+    }
+    return Math.max(0, Math.min(1, v));
+  }
   // The settings the curves give at `at`: { key: value } for each curve that has points. A curve
   // carries the range of its setting ({ key, min, max, step, log, points }). A key may be a path into
   // the settings, such as "bands.1.hz" (see withCurves).
@@ -2762,7 +2774,7 @@
     const out = {};
     for (const a of auto || []) {
       if (a.off || !a.points || !a.points.length) continue;
-      let u = curveAt(a.points, at, a.per, a.bpm);
+      let u = entryAt(a, at);
       // (The curve may be given only a part of the setting's range to move over.)
       if (a.lo !== undefined || a.hi !== undefined) u = (a.lo ?? 0) + u * ((a.hi ?? 1) - (a.lo ?? 0));
       let x = a.log && a.min > 0 ? a.min * (a.max / a.min) ** u : a.min + u * (a.max - a.min);
@@ -3265,7 +3277,7 @@
     }
     // An automation curve drawn for the setting says where it stands; modulators add to that.
     if (link.curve) {
-      let u = curveAt(link.curve, at, link.per, link.bpm);
+      let u = entryAt({ points: link.curve, layers: link.layers, per: link.per, bpm: link.bpm }, at);
       if (link.span) u = link.span[0] + u * (link.span[1] - link.span[0]);
       base = back(link, u);
     }
@@ -4660,7 +4672,7 @@
     return v.buffer;
   }
 
-  const api = { autoLive, onAt, onEnvelope, curves, bankSections, bankLevels, seqAt, seqHits, windowed, partValue, modSignal, noteSteps, pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, transientDrive, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, REVERB_MODES, REVERB_PRESETS, REVERB_START, reverbUpgrade, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, withCurves, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, fastLink, fadeGain, lfoFade, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, moved, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, shiftTones, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
+  const api = { autoLive, onAt, onEnvelope, curves, bankSections, bankLevels, seqAt, seqHits, windowed, partValue, modSignal, noteSteps, pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, transientDrive, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, REVERB_MODES, REVERB_PRESETS, REVERB_START, reverbUpgrade, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, withCurves, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, fastLink, fadeGain, lfoFade, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, moved, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, entryAt, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, shiftTones, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
   api.source = String(dspModule); // for the background worker
   if (typeof module !== 'undefined') module.exports = api;
   else root.DSP = api;

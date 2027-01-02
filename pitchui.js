@@ -343,7 +343,11 @@ const PitchUI = (() => {
         const put = () => {
           const drawn = stroke.slice().sort((a, b) => a[0] - b[0]).map(([ms, st]) => [round(clamp(ms, 0, longest())), neat(st), 0]);
           const lo = drawn[0][0], hi = drawn[drawn.length - 1][0];
-          const points = [...before.filter((q) => q[0] < lo), ...drawn, ...before.filter((q) => q[0] > hi)];
+          const ahead = before.filter((q) => q[0] < lo), after = before.filter((q) => q[0] > hi);
+          // (With a value it rests at: the stroke starts and ends there, where nothing else is drawn.)
+          const from = opts.rest !== undefined && lo > 1 && (!ahead.length || ahead[ahead.length - 1][1] === opts.rest) ? [[lo - 1, opts.rest, 0]] : [];
+          const to = opts.rest !== undefined && !after.length ? [[hi + 1, opts.rest, 0]] : [];
+          const points = [...ahead, ...from, ...drawn, ...to, ...after];
           if (points[0][0] > 0 && !opts.wrap && !opts.free) points.unshift([0, points[0][1], 0]);
           if (opts.pin && points[points.length - 1][0] < opts.end()) points.push([opts.end(), points[points.length - 1][1], 0]);
           if (opts.wrap && points.length < 2) points.push([Math.min(longest(), points[0][0] + 1), points[0][1], 0]);

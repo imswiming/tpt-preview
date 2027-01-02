@@ -1470,7 +1470,7 @@
         // Curves on an effect that takes only whole settings: the ones worked out for this level.
         if (base.table) {
           const { curves, levels, sets } = base.table;
-          const key = curves.map((c) => Math.round(DSP.curveAt(c.points, middle, c.per, c.bpm) * levels)).join();
+          const key = curves.map((c) => Math.round(DSP.entryAt(c, middle) * levels)).join();
           if ((key !== level || moved) && sets[key]) {
             stage.set(sets[key], level !== null); // faded over, but for the first
             level = key;

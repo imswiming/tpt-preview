@@ -244,7 +244,7 @@ const ModRack = (() => {
       let entry = made.find((x) => x.key === a.key);
       if (!entry) made.push((entry = { key: a.key, kind: 'link', lo: t.lo, hi: t.hi, log: t.log, base: t.base(), parts: [] }));
       entry.curve = a.points.map((p) => p.slice());
-      Object.assign(entry, { per: a.per, bpm: a.bpm, span: a.lo === undefined && a.hi === undefined ? undefined : [a.lo ?? 0, a.hi ?? 1] });
+      Object.assign(entry, { per: a.per, bpm: a.bpm, layers: a.layers, span: a.lo === undefined && a.hi === undefined ? undefined : [a.lo ?? 0, a.hi ?? 1] });
       entry.min = t.lo;
       entry.max = t.hi;
     }

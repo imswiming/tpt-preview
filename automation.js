@@ -37,7 +37,7 @@ const PAD = 6;
 function stampCurves() {
   for (const track of [...state.tracks, state.masterTrack]) {
     for (const entry of [...track.fx.flatMap((f) => f.auto || []), ...(track.instAuto || [])]) {
-      if (entry.points.some((p) => p.length > 2)) Object.assign(entry, { per: 1000 / state.sr, bpm: Number($('bpm').value) || 120 });
+      if (entry.layers?.length || entry.points.some((p) => p.length > 2)) Object.assign(entry, { per: 1000 / state.sr, bpm: Number($('bpm').value) || 120 });
     }
   }
 }
@@ -281,9 +281,26 @@ function removeCurve(track, { fx, entry, list }) {
   if (!fx) Instruments.moved(track);
 }
 
+// The tools of one track's automation stand in a strip above the devices: the track last drawn on,
+// else the selected one.
+const bars = new WeakMap(); // track -> its editor's tools, as last made
+let focused = null;
+function placeStrip() {
+  const all = [...state.tracks, state.masterTrack].filter((t) => t.autoOpen && !t.fold && bars.get(t));
+  const track = all.includes(focused) ? focused : all.includes(state.selected) ? state.selected : all[0];
+  const bar = track && bars.get(track);
+  let strip = $('autoStrip');
+  if (!bar) { strip?.remove(); return; }
+  if (!strip) {
+    strip = make('div', { id: 'autoStrip' });
+    $('dock').before(strip);
+  }
+  if (strip.firstChild !== bar) strip.replaceChildren(bar);
+}
+
 // Lays the chosen automation over a track's lane (`base` is its picture).
 function autoOverlay(track, lane, base) {
-  if (!track.autoOpen || track.fold) return;
+  if (!track.autoOpen || track.fold) { bars.delete(track); queueMicrotask(placeStrip); return; }
   const all = automationsOf(track), chosen = pickedOf(track, all);
   lane.classList.add('automating');
   if (!chosen) return;
@@ -306,7 +323,9 @@ function autoOverlay(track, lane, base) {
     const bar = drawn.editor.querySelector('.bar');
     bar.prepend(make('b', { textContent: chosen.label }), rangeDots(entry));
     drawn.editor.classList.add('autoBar');
-    lane.append(drawn.editor);
+    bars.set(track, drawn.editor);
+    queueMicrotask(placeStrip);
+    canvas.addEventListener('pointerdown', () => { if (focused !== track) { focused = track; placeStrip(); } }, true);
   } else OnOff.attach(canvas, track, chosen.onoff, others);
 }
 
@@ -369,8 +388,10 @@ document.head.append(Object.assign(document.createElement('style'), { textConten
   .autoOverWrap { grid-area: 1 / 2; position: relative; min-width: 0; pointer-events: none; z-index: 2; }
   .autoOverWrap > canvas.autoOver { position: absolute; left: 0; width: 100%; pointer-events: auto; cursor: crosshair; touch-action: none; }
   .autoOver:focus { outline: none; }
-  .lane.automating > .autoBar { grid-row: 2; grid-column: 2; min-width: 0; margin: 0; padding: 2px 4px; font-size: 11px; }
-  .lane.automating > .autoPanel { grid-row: 3; }
+  .lane.automating > .autoPanel { grid-row: 2; }
+  #autoStrip { flex: none; max-height: 30vh; overflow: auto; padding: 3px 4px; background: var(--panel); border-top: 1px solid var(--line); }
+  #autoStrip .autoBar { margin: 0; padding: 0; font-size: 11px; display: flex; flex-direction: column; gap: 3px; }
+  .autoBar > .bar.autoLayers { min-height: 0; }
   .autoBar > .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin: 0; }
   .autoBar button, .autoBar select { font-size: 11px; padding: 0 5px; }
   .autoBar label { display: inline-flex; align-items: center; gap: 3px; }
@@ -400,10 +421,14 @@ document.head.append(Object.assign(document.createElement('style'), { textConten
 // where there are any, a bend and an LFO.
 const picked = new WeakMap(); // curve -> the stretch picked with shift, ms
 let copied = null; // points, from the start of what they were copied from
+const layerOn = new WeakMap(); // curve -> the layer being drawn on (none: the base)
+const layerOf = (entry) => { const i = layerOn.get(entry) ?? -1; return entry.layers && i < entry.layers.length ? i : -1; };
 function editCurve(canvas, drawn) {
   const { entry, now } = drawn, C = DSP.curves;
   const per = () => 1000 / state.sr, view = () => ({ from: state.view.start * per(), span: state.view.length * per() });
-  const read = () => (entry.points.length ? entry.points.map(([at, v, bend, lfo]) => [at * per(), v, bend || 0, ...(lfo ? [lfo] : [])]) : [[0, curveHeight(entry, now()), 0]]);
+  // The base curve, or the layer being drawn on (which swings about nothing, -1..1).
+  const at = layerOf(entry), layer = at >= 0 ? entry.layers[at] : null, holder = layer || entry;
+  const read = () => (holder.points.length ? holder.points.map(([s, v, bend, lfo]) => [s * per(), v, bend || 0, ...(lfo ? [lfo] : [])]) : [[0, layer ? 0 : curveHeight(entry, now()), 0]]);
   let asked = false;
   const heard = () => { // (once a frame, however fast the pointer goes)
     if (asked) return;
@@ -411,7 +436,7 @@ function editCurve(canvas, drawn) {
     requestAnimationFrame(() => { asked = false; audioChanged(); draw(); });
   };
   const write = (points) => {
-    entry.points = points.map(([ms, v, bend, lfo]) => {
+    holder.points = points.map(([ms, v, bend, lfo]) => {
       const at = Math.max(0, Math.round(ms / per()));
       return lfo ? [at, v, bend || 0, lfo] : bend ? [at, v, bend] : [at, v];
     }).sort((a, b) => a[0] - b[0]);
@@ -436,12 +461,14 @@ function editCurve(canvas, drawn) {
   const SHAPES = {
     'Ramp up': [[0, 0], [1, 1]], 'Ramp down': [[0, 1], [1, 0]], 'Flat, full': [[0, 1], [1, 1]], 'Flat, middle': [[0, 0.5], [1, 0.5]],
     Triangle: [[0, 0], [0.5, 1], [1, 0]], Square: [[0, 1], [0.4999, 1], [0.5, 0], [1, 0]],
+    Sine: Array.from({ length: 25 }, (_, i) => [i / 24, 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / 24)]), Noise: null,
   };
   const shapes = make('select', { title: 'Put a shape on the picked stretch (Shift and drag picks one; else what is on screen)' }, new Option('Shape…', ''), ...Object.keys(SHAPES).map((k) => new Option(k, k)));
   shapes.onchange = () => {
-    const [a, b] = span(), shape = SHAPES[shapes.value];
+    const [a, b] = span(), name = shapes.value;
+    const shape = name === 'Noise' ? Array.from({ length: 65 }, (_, i) => [i / 64, Math.random()]) : SHAPES[name];
     shapes.value = '';
-    if (shape) replace(a, b, shape.map(([t, v]) => [a + t * (b - a), v, 0]));
+    if (shape) replace(a, b, shape.map(([t, v]) => [a + t * (b - a), layer ? 2 * v - 1 : v, 0])); // (a layer swings about nothing)
   };
   const button = (textContent, title, onclick) => make('button', { textContent, title, onclick });
   const extra = [shapes,
@@ -461,7 +488,7 @@ function editCurve(canvas, drawn) {
       selection.set(null);
       el.refresh();
     })];
-  const target = { name: entry.label, unit: '', min: 0, most: 1, reach: 1, depth: 0.25, swing: 1, step: 0.001,
+  const target = layer ? { name: layer.name, unit: '', min: -1, most: 1, reach: 1, depth: 0.25, swing: 1, step: 0.001, show: (u) => `${Math.round(u * 100)}%`, swingShow: (d) => `${Math.round(d * 100)}%` } : { name: entry.label, unit: '', min: 0, most: 1, reach: 1, depth: 0.25, swing: 1, step: 0.001,
     show: (u) => settingText(entry, settingAt(entry, u)), swingShow: (d) => `${Math.round(d * 100)}%` };
   const el = PitchUI.editor({
     key: 'automation', get: read, set: write, target, canvas, view, bare: true, free: true, selection, title: '', compact: true, extra,
@@ -469,18 +496,61 @@ function editCurve(canvas, drawn) {
     bpm: () => Number($('bpm').value) || 120,
     longest: Math.max(1, length() * per()),
     snap: (ms, e) => snapAt(canvas, e) * per(),
-    reset: () => { entry.points = []; },
-    resetTitle: 'Take the curve away',
-    color: () => (entry.off ? { line: '#6b7380', fill: drawn.over ? 'rgba(107, 115, 128, .25)' : null } : { line: '#ff9d2e', fill: drawn.over ? 'rgba(255, 157, 46, .25)' : null }),
-    underlay: (g, w, h) => underCurve(g, w, h, drawn),
+    reset: () => { holder.points = []; },
+    resetTitle: layer ? 'Take what is drawn on this layer away' : 'Take the curve away',
+    ...(layer ? { rest: 0 } : null),
+    color: () => (layer ? { line: '#6fd3c1' } : entry.layers?.length ? { line: 'rgba(255, 157, 46, .45)' } : entry.off ? { line: '#6b7380', fill: drawn.over ? 'rgba(107, 115, 128, .25)' : null } : { line: '#ff9d2e', fill: drawn.over ? 'rgba(255, 157, 46, .25)' : null }),
+    underlay: (g, w, h) => underCurve(g, w, h, drawn, layer),
     mark: () => (source ? position() : state.cursor) * per(),
   });
+  el.querySelector('.bar').after(layerBar(entry, now));
   canvas.title = `${entry.label}: double-click adds or removes a point; drag points and lines; right-click a line for an LFO; Shift and drag picks a stretch`;
   return el;
 }
 
+// The layers over a curve: which is drawn on, how it goes on and how strongly.
+function layerBar(entry, now) {
+  const at = layerOf(entry), layer = at >= 0 ? entry.layers[at] : null, list = entry.layers || [];
+  const made = () => { stampCurves(); lanes(); audioChanged(); draw(); };
+  const button = (textContent, title, onclick, off) => make('button', { textContent, title, onclick, disabled: !!off });
+  const which = make('select', { title: 'What is drawn on: the base curve, or a layer over it' }, ...list.map((l, i) => new Option(l.name, i)).reverse(), new Option('Base', -1));
+  which.value = at;
+  which.onchange = () => { layerOn.set(entry, Number(which.value)); lanes(); draw(); };
+  const add = button('+ Layer', 'A new layer on top, added to the curve', () => {
+    if (!entry.points.length) entry.points = [[0, curveHeight(entry, now())]];
+    const number = 1 + Math.max(0, ...list.map((l) => Number((/^Layer (\d+)$/.exec(l.name) || [])[1]) || 0));
+    entry.layers = [...list, { name: `Layer ${number}`, mode: 'add', amount: 1, points: [] }];
+    layerOn.set(entry, entry.layers.length - 1);
+    made();
+  });
+  const row = make('div', { className: 'bar autoLayers' }, which, add);
+  if (!layer) return row;
+  const mode = make('select', { title: 'How the layer goes on' }, new Option('Add', 'add'), new Option('Subtract', 'sub'), new Option('Multiply', 'mul'));
+  mode.value = layer.mode;
+  mode.onchange = () => { layer.mode = mode.value; made(); };
+  const amount = make('input', { type: 'range', min: 0, max: 1, step: 0.01, value: layer.amount ?? 1, title: 'How strongly' });
+  amount.oninput = () => { layer.amount = Number(amount.value); audioChanged(); draw(); };
+  const heard = make('input', { type: 'checkbox', checked: !layer.mute });
+  heard.onchange = () => { if (heard.checked) delete layer.mute; else layer.mute = true; made(); };
+  const move = (by) => () => {
+    const next = list.slice();
+    [next[at], next[at + by]] = [next[at + by], next[at]];
+    entry.layers = next;
+    layerOn.set(entry, at + by);
+    made();
+  };
+  row.append(mode, make('label', {}, 'Amount ', amount), make('label', {}, heard, ' Heard'), button('▲', 'Apply later (on top)', move(1), at === list.length - 1), button('▼', 'Apply sooner', move(-1), at === 0),
+    button('✕', 'Delete this layer', () => {
+      entry.layers = list.filter((l) => l !== layer);
+      if (!entry.layers.length) delete entry.layers;
+      layerOn.delete(entry);
+      made();
+    }));
+  return row;
+}
+
 // What is behind a curve: the clips dimmed and the other curves faintly, or a lane's guides.
-function underCurve(g, w, h, { entry, now, others, over }) {
+function underCurve(g, w, h, { entry, now, others, over }, layer) {
   const yOf = (v) => h - PAD - v * (h - 2 * PAD), xs = (at) => xOf(at, w);
   const line = (points) => {
     g.beginPath();
@@ -503,6 +573,16 @@ function underCurve(g, w, h, { entry, now, others, over }) {
   } else {
     g.fillStyle = '#262b33';
     for (const v of [0, 0.5, 1]) g.fillRect(0, yOf(v), w, 1);
+  }
+  // With layers: the base faintly (the editor's own line when it is the base), the sum of it all bright.
+  if (entry.layers?.length && entry.points.length) {
+    if (layer) { g.strokeStyle = 'rgba(255, 157, 46, .45)'; g.lineWidth = 1; line(entry.points); }
+    g.strokeStyle = entry.off ? '#6b7380' : '#ffd08a';
+    g.lineWidth = 2;
+    g.beginPath();
+    for (let x = 0; x <= w; x++) g[x ? 'lineTo' : 'moveTo'](x, yOf(DSP.entryAt(entry, state.view.start + (x / w) * state.view.length)));
+    g.stroke();
+    if (layer) { g.fillStyle = 'rgba(111, 211, 193, .35)'; g.fillRect(0, h / 2, w, 1); } // where a layer adds nothing
   }
   if (!entry.points.length) {
     g.fillStyle = over ? '#ffd08a' : '#6b7380';
