@@ -139,7 +139,7 @@
   const states = (sample) => [sample, ...(sample.shots || []).map((s) => s.state).filter(Boolean)];
   const anyLimited = (sample) => !!sample && states(sample).some((s) => s.voices > 0 || s.retrig);
   const stereo = (sample, notes = []) => states(sample).some((s) => (s.lfo && s.lfo.on && s.lfo.pan) || (s.slices && (s.per || []).some((p) => p && p.pan)) || curvedPan(s))
-    || notes.some((n) => n.cut && n.cut.pan);
+    || states(sample).some((s) => (s.loops || []).some((l) => l.pan)) || notes.some((n) => n.cut && n.cut.pan);
 
   // A number from 0 to 1 that is the same for the same two numbers.
   const chance = (a, b) => (hash(Math.round(a * 960) ^ Math.imul(b | 0, 2654435761)) + 1) / 2;

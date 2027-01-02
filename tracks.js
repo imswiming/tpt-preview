@@ -1778,7 +1778,7 @@ function audition(track, pitch, note) {
   }
   // (A step of a sampler's grid is heard as itself, whatever its chance.)
   if (note && note.cut) { // (a looper slice or step)
-    const off = Instruments.press(track, { ...note, start: 0, length: 1.2, cut: { ...note.cut, prob: 1 } }, state.sr * 2);
+    const off = Instruments.press(track, { ...note, start: 0, length: 1.2, cut: { ...note.cut, prob: 1, sure: true } }, state.sr * 2);
     if (off) setTimeout(() => off(0.02), 700);
     return;
   }

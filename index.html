@@ -747,6 +747,16 @@
   #nvTime { overflow-x: scroll; overflow-y: hidden; }
   #nvTime > div { height: 1px; }
   /* The two little maps at the bottom right of the dock. */
+  /* The little maps below stand in for these scroll bars (the wheel still scrolls). */
+  #dockTabs ~ #dock, #nvTime { scrollbar-width: none; }
+  /* A track's row is as tall as its picture: the header is laid out to fit, not to stretch it. */
+  #lanes > .lane:not(.folded) > .head:first-child { flex-direction: row; flex-wrap: wrap; align-content: flex-start; align-items: center; gap: 2px 6px; padding-top: 3px; padding-bottom: 3px; }
+  #lanes > .lane:has(> canvas) > .head { contain: size; overflow: hidden; min-height: 0; }
+  #lanes > .lane:not(.folded) > .head > .name, #lanes > .lane:not(.folded) > .head > .row { flex: 0 0 100%; }
+  #lanes > .lane:not(.folded) > .head > small { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
+  #lanes > .lane:not(.folded) > .head > label { font-size: 11px; white-space: nowrap; }
+  #lanes > .lane:not(.folded) > .head > .row { gap: 2px; }
+  #lanes > .lane:not(.folded) > .head > .row > button { padding: 1px 5px; min-width: 22px; }
   #dockFoot { flex: none; display: flex; justify-content: flex-end; gap: 6px; padding: 3px 8px; background: var(--panel); border-top: 1px solid #000; }
   #dockFoot canvas { height: 24px; width: min(240px, 40vw); background: #15181d; border: 1px solid #000; border-radius: 3px; cursor: pointer; touch-action: none; }
   #dockFoot canvas[hidden] { display: none; }
