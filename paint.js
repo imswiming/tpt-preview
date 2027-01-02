@@ -179,7 +179,8 @@
   }));
   const withSpans = (layer, sr, spans) => ({ ...layer, sr, spans: spans.sort((a, b) => a.at - b.at) });
   // `values` drawn on a layer from sample `at` on.
-  function write(layer, sr, at, values) {
+  // (`limit`, here and below: how far a sample may go; the waveform editor draws past full scale.)
+  function write(layer, sr, at, values, limit = 1) {
     if (at < 0) { values = values.subarray(Math.min(values.length, -at)); at = 0; }
     const old = spansAt(layer, sr), end = at + values.length;
     if (!values.length) return withSpans(layer, sr, old.slice());
@@ -187,7 +188,7 @@
     const from = Math.min(at, ...joins.map((s) => s.at)), to = Math.max(end, ...joins.map((s) => s.at + s.data.length));
     const data = new Float32Array(to - from);
     for (const s of joins) data.set(s.data, s.at - from);
-    for (let i = 0; i < values.length; i++) data[at - from + i] = clamp(values[i], -1, 1);
+    for (let i = 0; i < values.length; i++) data[at - from + i] = clamp(values[i], -limit, limit);
     return withSpans(layer, sr, [...old.filter((s) => !joins.includes(s)), { at: from, data }]);
   }
   // A layer with nothing from sample `from` up to (not including) `to`.
@@ -203,9 +204,9 @@
   }
   // What a layer holds from `from` to `to`; where it has nothing, what `under` has (else silence).
   // `under` is the sound as heard, so it is brought back to the layer's own level.
-  function content(layer, sr, from, to, under) {
+  function content(layer, sr, from, to, under, limit = 1) {
     const out = new Float32Array(Math.max(0, to - from)), k = layer.level > 0.01 ? 1 / layer.level : 1;
-    if (under) for (let i = 0; i < out.length; i++) out[i] = clamp((under[from + i] || 0) * k, -1, 1);
+    if (under) for (let i = 0; i < out.length; i++) out[i] = clamp((under[from + i] || 0) * k, -limit, limit);
     for (const s of spansAt(layer, sr)) {
       const a = Math.max(from, s.at), b = Math.min(to, s.at + s.data.length);
       if (b > a) out.set(s.data.subarray(a - s.at, b - s.at), a - from);
@@ -216,7 +217,7 @@
   const mixWave = (old, x, mode) => (mode === 'replace' ? x : x.map((v, i) => clamp((old[i] || 0) + (mode === 'subtract' ? -v : v), -1, 1)));
   // A brush swept from sample a to b: `values` (starting at sample `lo`) moved `strength` of the way to
   // `target`, fading out over the edge `radius` samples each side.
-  function brushWave(values, lo, a, b, radius, hardness, strength, target) {
+  function brushWave(values, lo, a, b, radius, hardness, strength, target, limit = 1) {
     const from = Math.min(a, b), to = Math.max(a, b), out = values.slice();
     for (let k = 0; k < out.length; k++) {
       const i = lo + k, far = i < from ? from - i : i > to ? i - to : 0;
@@ -226,7 +227,7 @@
         if (d >= 1) continue;
         if (d > hardness) { const t = (1 - d) / (1 - hardness); w = t * t * (3 - 2 * t); }
       }
-      out[k] = clamp(out[k] + (target(i) - out[k]) * strength * w, -1, 1);
+      out[k] = clamp(out[k] + (target(i) - out[k]) * strength * w, -limit, limit);
     }
     return out;
   }
@@ -247,9 +248,9 @@
   const along = (env, t) => { const at = clamp(t, 0, 1) * (env.length - 1), j = at | 0; return env[j] + (env[Math.min(env.length - 1, j + 1)] - env[j]) * (at - j); };
   const reverse = (x) => x.slice().reverse();
   // (Plain loops: these run over whole songs, where `map` is several times slower.)
-  const gain = (x, by) => {
+  const gain = (x, by, limit = 1) => {
     const out = new Float32Array(x.length);
-    for (let i = 0; i < x.length; i++) { const v = x[i] * by; out[i] = v > 1 ? 1 : v < -1 ? -1 : v; }
+    for (let i = 0; i < x.length; i++) { const v = x[i] * by; out[i] = v > limit ? limit : v < -limit ? -limit : v; }
     return out;
   };
   const volume = (x, env) => x.map((v, i) => clamp(v * along(env, i / Math.max(1, x.length - 1)), -1, 1));
@@ -264,7 +265,7 @@
     for (let i = 0; i < x.length; i++) { const a = Math.max(0, i - half), b = Math.min(x.length, i + half + 1); out[i] = (sum[b] - sum[a]) / (b - a); }
     return out;
   }
-  const sharpenWave = (x, half) => { const soft = smoothWave(x, half); return x.map((v, i) => clamp(v + (v - soft[i]) * 0.8, -1, 1)); };
+  const sharpenWave = (x, half, limit = 1) => { const soft = smoothWave(x, half); return x.map((v, i) => clamp(v + (v - soft[i]) * 0.8, -limit, limit)); };
   // Pitch moved without changing length; `semis` may be an envelope.
   function pitchWave(x, semis, sr) {
     const n = x.length, shifted = shifter(x, typeof semis === 'number' ? 2 ** (semis / 12) : (i) => 2 ** (along(semis, i / Math.max(1, n - 1)) / 12), sr);

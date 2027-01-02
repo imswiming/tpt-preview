@@ -152,6 +152,6 @@
   const make = (id, text, title, run) => Object.assign(document.createElement('button'), { id, textContent: text, title, disabled: true, onclick: run });
   const anchor = document.getElementById('macroOpen') || document.getElementById('status');
   anchor.before(make('undoBtn', 'Undo', 'Undo the last change (Ctrl+Z)', undo), make('redoBtn', 'Redo', 'Redo (Ctrl+Shift+Z)', redo));
-  setInterval(() => { if (!clipUi.drag && !(typeof SamplerXUI !== 'undefined' && SamplerXUI.recording?.())) poll(); }, POLL); // (a take being recorded is one step)
+  setInterval(() => { if (!clipUi.drag && !state.previewing && !(typeof SamplerXUI !== 'undefined' && SamplerXUI.recording?.())) poll(); }, POLL); // (a take being recorded is one step)
   window.Undo = { undo, redo, poll, step: () => poll(true) };
 })();

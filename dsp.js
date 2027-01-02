@@ -2666,17 +2666,26 @@
     // where the run starts and out to where it ends (`end`, where the last stretch has no end).
     function swing(points, i, t, bpm = 120, end = undefined, per = 1) {
       const l = points[i][3];
-      if (!l || !l.depth) return 0; // (no swing, whatever else it says)
+      if (!l || (!l.depth && !l.depthTo)) return 0; // (no swing, whatever else it says)
       const [first, last] = run(points, i);
       let cycles = (((t - points[i][0]) * per) / 1000) * hz(l, bpm);
       for (let j = first; j < i; j++) cycles += (((points[j + 1][0] - points[j][0]) * per) / 1000) * hz(points[j][3], bpm);
       const head = points[first][3], tail = points[last][3], unit = (k) => (k.fadeBeats ? 60000 / bpm : 1) / per;
+      // A sweep: the rate (`rateTo`, Hz) or the swing (`depthTo`) glides to it over the whole run.
+      let depth = l.depth;
+      if (head.rateTo > 0 || head.depthTo !== undefined) {
+        const until = points[last + 1] ? points[last + 1][0] : end !== undefined ? end : points[last][0];
+        const long = Math.max(1e-6, ((until - points[first][0]) * per) / 1000), x = ((t - points[first][0]) * per) / 1000;
+        const from = hz(head, bpm), k = head.rateTo > 0 && from > 0 ? Math.log(head.rateTo / from) : 0;
+        if (Math.abs(k) > 1e-6) cycles = ((from * long) / k) * Math.expm1((k * x) / long);
+        if (head.depthTo !== undefined) depth = head.depth + (head.depthTo - head.depth) * Math.max(0, Math.min(1, x / long));
+      }
       cycles += (head.phase || 0) / 360; // where in its shape the run starts
       let gain = 1;
       if (head.fadeIn > 0) gain = Math.min(1, (t - points[first][0]) / (head.fadeIn * unit(head)));
       const stop = points[last + 1] ? points[last + 1][0] : end;
       if (tail.fadeOut > 0 && stop !== undefined) gain *= Math.max(0, Math.min(1, (stop - t) / (tail.fadeOut * unit(tail))));
-      return l.depth * gain * wave(l.shape, cycles);
+      return depth * gain * wave(l.shape, cycles);
     }
     // The stretch `t` is on.
     function stretch(points, t) {

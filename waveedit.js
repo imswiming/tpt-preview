@@ -26,7 +26,9 @@
   const tempo = () => (typeof grid === 'function' ? grid().bpm : 120);
   // The samples a shape covers: [first, past the last].
   const extent = (shape, sr) => [Math.max(0, Math.floor((shape.pts[0][0] * sr) / 1000)), Math.ceil((shape.pts[shape.pts.length - 1][0] * sr) / 1000) + 1];
-  const valueAt = (shape, ms, bpm = tempo()) => clamp(C().at(shape.pts, ms, bpm, shape.pts[shape.pts.length - 1][0]), -1, 1);
+  // (Drawn waves may go past full scale: only a value that has run away is held back.)
+  const LOUDEST = 64;
+  const valueAt = (shape, ms, bpm = tempo()) => clamp(C().at(shape.pts, ms, bpm, shape.pts[shape.pts.length - 1][0]), -LOUDEST, LOUDEST);
   // The layer with its shapes put into its strokes: what is heard.
   const made = new WeakMap();
   function effective(l, sr, length) {
@@ -40,7 +42,7 @@
       if (b <= a) continue;
       const data = new Float32Array(b - a);
       for (let i = a; i < b; i++) data[i - a] = valueAt(shape, (i * 1000) / sr, bpm);
-      ch = ch.map((c) => P.write(c, sr, a, data));
+      ch = ch.map((c) => P.write(c, sr, a, data, LOUDEST));
     }
     kept = { bpm, sr, layer: { ...l, ch, shapes: undefined } };
     made.set(l, kept);
