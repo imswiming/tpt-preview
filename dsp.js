@@ -2664,12 +2664,13 @@
     const hz = (l, bpm) => (l.beats ? bpm / (60 * l.beats) : l.rate);
     // An LFO's swing at `t`, on stretch `i`: its phase adds up over its run, and it fades in from
     // where the run starts and out to where it ends (`end`, where the last stretch has no end).
-    function swing(points, i, t, bpm = 120, end = undefined, per = 1) {
+    // (`warp`: the LFO's own time, where something else speeds it up and slows it down.)
+    function swing(points, i, t, bpm = 120, end = undefined, per = 1, warp = (x) => x) {
       const l = points[i][3];
       if (!l || (!l.depth && !l.depthTo)) return 0; // (no swing, whatever else it says)
       const [first, last] = run(points, i);
-      let cycles = (((t - points[i][0]) * per) / 1000) * hz(l, bpm);
-      for (let j = first; j < i; j++) cycles += (((points[j + 1][0] - points[j][0]) * per) / 1000) * hz(points[j][3], bpm);
+      let cycles = (((warp(t) - warp(points[i][0])) * per) / 1000) * hz(l, bpm);
+      for (let j = first; j < i; j++) cycles += (((warp(points[j + 1][0]) - warp(points[j][0])) * per) / 1000) * hz(points[j][3], bpm);
       const head = points[first][3], tail = points[last][3], unit = (k) => (k.fadeBeats ? 60000 / bpm : 1) / per;
       // A sweep: the rate (`rateTo`, Hz) or the swing (`depthTo`) glides to it over the whole run.
       let depth = l.depth;
@@ -2677,7 +2678,10 @@
         const until = points[last + 1] ? points[last + 1][0] : end !== undefined ? end : points[last][0];
         const long = Math.max(1e-6, ((until - points[first][0]) * per) / 1000), x = ((t - points[first][0]) * per) / 1000;
         const from = hz(head, bpm), k = head.rateTo > 0 && from > 0 ? Math.log(head.rateTo / from) : 0;
-        if (Math.abs(k) > 1e-6) cycles = ((from * long) / k) * Math.expm1((k * x) / long);
+        if (Math.abs(k) > 1e-6) {
+          const wide = Math.max(1e-6, ((warp(until) - warp(points[first][0])) * per) / 1000);
+          cycles = ((from * wide) / k) * Math.expm1((k * (((warp(t) - warp(points[first][0])) * per) / 1000)) / wide);
+        }
         if (head.depthTo !== undefined) depth = head.depth + (head.depthTo - head.depth) * Math.max(0, Math.min(1, x / long));
       }
       cycles += (head.phase || 0) / 360; // where in its shape the run starts
@@ -2701,12 +2705,12 @@
       if (!b || t <= a[0]) return a[1];
       return a[1] + (b[1] - a[1]) * bend((t - a[0]) / Math.max(1e-6, b[0] - a[0]), a[2]);
     }
-    function at(points, t, bpm = 120, end = undefined, per = 1, wrap = 0) {
+    function at(points, t, bpm = 120, end = undefined, per = 1, wrap = 0, warp = undefined) {
       // (Before the first point of a cycle is the far end of the stretch that runs round from the last.)
       if (wrap && t < points[0][0]) t += wrap;
       const i = stretch(points, t), a = points[i];
       let v = line(points, i, t, wrap);
-      if (a[3] && t >= a[0]) v += swing(points, i, t, bpm, end === undefined && wrap ? wrap : end, per);
+      if (a[3] && t >= a[0]) v += swing(points, i, t, bpm, end === undefined && wrap ? wrap : end, per, warp);
       return v;
     }
     const drawn = (points) => !!points && points.some((p) => p[3]);

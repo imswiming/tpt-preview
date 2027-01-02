@@ -108,13 +108,127 @@ const WaveView = (() => {
     setShape(d, i, shape);
     give(d.wave, d.src);
   }
+  // ------------------------------------------------------------------- the layer's lines
+  // Each drawing layer's own volume, pitch and other lines, over the recording's time, edited with
+  // the envelope editor of the drum machine laid over the picture. They shape what is drawn there.
+  const LINES = {
+    volume: { name: 'Volume', colour: '#ffb454', target: { name: 'Volume', unit: 'dB', reach: 24, most: 60, depth: 6 } },
+    pitch: { name: 'Pitch', colour: '#7ee081', target: { name: 'Pitch', unit: 'st', reach: 24, most: 96, depth: 7, swing: 48 } },
+    pan: { name: 'Pan', colour: '#d98cff', target: { name: 'Pan', unit: '', reach: 1, most: 1, depth: 0.7 } },
+    cutoff: { name: 'Filter cutoff', colour: '#ff7b9c', target: { name: 'Filter cutoff', unit: 'oct', reach: 8, most: 12, depth: 1 } },
+    res: { name: 'Resonance', colour: '#f2e266', target: { name: 'Resonance', unit: 'oct', reach: 4, most: 5, depth: 1 } },
+    noise: { name: 'Noise', colour: '#aab4c4', target: { name: 'Noise', unit: '', min: 0, most: 1, reach: 1, depth: 0.25, swing: 0.5, step: 0.01, show: (v) => `${Math.round(v * 100)}%` } },
+  };
+  let line = 'draw', lineEditor = null, lineCanvas = null, sliding = null, lineLayer = 0;
+  const flatLine = (kind) => [[0, E.LINE_REST[kind], 0], [toMs(total()), E.LINE_REST[kind], 0]];
+  const lineWave = () => (sliding ? sliding.wave : waveOf(find()));
+  const lineOf = (wave, kind) => (wave.layers.length && current(wave).env && current(wave).env[kind]) || null;
+  const withLine = (wave, kind, points) => {
+    const l = current(wave), env = { ...l.env };
+    if (points) env[kind] = points; else delete env[kind];
+    return { ...wave, layers: wave.layers.map((x) => (x === l ? { ...x, env } : x)) };
+  };
+  function setLine(kind, points) {
+    if (!find()) return;
+    if (!sliding) { sliding = begin(); draft = sliding; }
+    const d = sliding;
+    d.wave = withLine(d.base, kind, points);
+    // Only where something is drawn on the layer can the sound differ.
+    const l = current(d.base), spans = [...l.ch.flatMap((c) => c.spans.map((s) => [s.at, s.at + s.data.length])), ...(l.shapes || []).map((s) => E.extent(s, state.sr))];
+    if (spans.length) refresh(d, Math.min(...spans.map((s) => s[0])), Math.max(...spans.map((s) => s[1])));
+    else status('Draw something on this layer first: its lines shape what is drawn.');
+    render();
+    preview(d);
+  }
+  function lineDone() {
+    const d = sliding;
+    if (!d) return;
+    sliding = null;
+    draft = null;
+    give(d.wave, d.src);
+  }
+  function dropLines() {
+    lineCanvas?.remove();
+    lineCanvas = lineEditor = null;
+    el('wvEnv')?.replaceChildren();
+  }
+  // The tabs, and the editor of the line picked laid over the picture.
+  function showLines() {
+    if (!box) return;
+    const tab = (id, name, title) => button(name, title, () => {
+      if (pending) { pending = null; endPreview(); draft = null; }
+      picked = null;
+      line = id;
+      shapeBar();
+      showLines();
+      panel();
+      render();
+    }, id === line ? 'on' : '');
+    el('wvLines').replaceChildren(make('small', { textContent: 'Lines' }), tab('draw', 'Drawing', 'Draw the sound itself'),
+      ...Object.entries(LINES).map(([id, x]) => tab(id, x.name, `This layer’s ${x.name.toLowerCase()} over time`)));
+    dropLines();
+    if (line === 'draw' || !find()) return;
+    const kind = line, what = LINES[kind];
+    // (A layer to carry the line.)
+    if (!waveOf(find()).layers.length) give(layered(waveOf(find())));
+    lineCanvas = make('canvas', { className: 'wvOver wvLine', title: 'Double-click: add or remove a point. Click a line or point to pick it (Shift adds), drag to move it. Alt-drag a line to bend it; right-click it for an LFO. Delete and arrows work on what is picked.' });
+    lineLayer = chosen;
+    lineEditor = PitchUI.editor({
+      picks: { nodes: new Set(), segs: new Set() },
+      get: () => lineOf(lineWave(), kind) || flatLine(kind),
+      set: (points) => setLine(kind, points),
+      done: lineDone,
+      reset: () => { sliding = null; draft = null; endPreview(); give(withLine(waveOf(find()), kind, null)); },
+      bpm: () => grid().bpm, key: `wave-${kind}`, target: what.target, title: what.name.toUpperCase(),
+      end: () => toMs(total()), pin: true, rest: E.LINE_REST[kind], bare: true, canvas: lineCanvas,
+      view: () => ({ from: toMs(view[0]), span: toMs(view[1] - view[0]) }), color: () => ({ line: what.colour }),
+    });
+    el('wvEnv').replaceChildren(lineEditor);
+    lineCanvas.addEventListener('wheel', (e) => {
+      if (e.ctrlKey && what.target.min === undefined) return; // (the editor's own: up and down)
+      if (!arr) return wheel(e);
+      e.preventDefault();
+      e.stopPropagation();
+      canvas.closest('.lane')?.querySelector('canvas[data-index]')?.dispatchEvent(new WheelEvent('wheel', e));
+    }, { passive: false });
+    lineCanvas.addEventListener('pointerdown', (e) => { if (e.button === 1) down(e); });
+    placeLines();
+    requestAnimationFrame(() => lineEditor?.repaint());
+  }
+  function placeLines() {
+    if (!lineCanvas) return;
+    if (arr) { lineCanvas.style.top = arr.canvas.style.top; lineCanvas.style.height = arr.canvas.style.height; }
+    canvas.after(lineCanvas);
+  }
+  // The other lines of the layer, faintly.
+  function faintLines(g, wave, w, h, ratio) {
+    for (const [kind, what] of Object.entries(LINES)) {
+      const points = kind !== line && lineOf(wave, kind);
+      if (!points) continue;
+      const pad = 6 * ratio, t = what.target;
+      g.strokeStyle = what.colour;
+      g.globalAlpha = 0.45;
+      g.lineWidth = ratio;
+      g.beginPath();
+      for (let x = 0; x <= w; x += 2) {
+        const ms = toMs(view[0] + (x / w) * (view[1] - view[0]));
+        if (ms < 0 || ms > toMs(total())) continue;
+        const v = DSP.curves.at(points, ms, grid().bpm, toMs(total()));
+        g.lineTo(x, t.min !== undefined ? h - pad - clamp(v / t.most, 0, 1) * (h - 2 * pad) : h / 2 - clamp(v / t.reach, -1, 1) * (h / 2 - pad));
+      }
+      g.stroke();
+      g.globalAlpha = 1;
+    }
+  }
+
   // Brushes work on samples: a shape they touch becomes strokes first.
   function settle(d, a, b) {
     const list = shapesOf(d.wave);
     const touched = list.filter((x) => { const [from, to] = E.extent(x, state.sr); return from < b && to > a; });
     if (!touched.length) return;
-    const l = current(d.wave), flat = E.effective({ ...l, shapes: touched }, state.sr, d.src[0].length);
-    const rest = { ...flat, shapes: list.filter((x) => !touched.includes(x)) };
+    // (The layer's lines stay lines: they are not worked into the strokes.)
+    const l = current(d.wave), flat = E.effective({ ...l, shapes: touched, env: undefined }, state.sr, d.src[0].length);
+    const rest = { ...flat, env: l.env, shapes: list.filter((x) => !touched.includes(x)) };
     d.wave = { ...d.wave, layers: d.wave.layers.map((x) => (x === l ? rest : x)) };
     picked = null;
   }
@@ -826,6 +940,8 @@ const WaveView = (() => {
       for (const s of l.ch[0].spans) if (s.at < view[1] && s.at + s.data.length > view[0]) trace(g, s.data, s.at, w, h, 'rgba(255,157,46,.85)', ratio);
     }
     drawShapes(g, wave, w, h, ratio);
+    faintLines(g, wave, w, h, ratio);
+    lineEditor?.repaint();
     if (draft && draft.gains) {
       g.strokeStyle = '#ffe066';
       g.lineWidth = 2 * ratio;
@@ -869,6 +985,8 @@ const WaveView = (() => {
     if (sel) { g.fillStyle = 'rgba(255,190,70,.2)'; g.fillRect(X(sel[0]), 0, X(sel[1]) - X(sel[0]), h); }
     const wave = draft ? draft.wave : waveOf(clip);
     drawShapes(g, wave, w, h, ratio);
+    faintLines(g, wave, w, h, ratio);
+    lineEditor?.repaint();
   }
 
   // Draws on `track`'s clip (`layer`: its number, or 'new') in the arrangement.
@@ -879,9 +997,11 @@ const WaveView = (() => {
     sel = null; picked = null; pending = draft = null; tall = 1;
     const over2 = make('canvas', { className: 'wvOver', title: 'Drawing on this clip’s layer. Esc or Done to finish; clips still move by their title bars.' });
     const tools = el('wvTools'), shapeRow = el('wvShape'), brushRow = shapeRow.nextElementSibling;
-    const strip2 = make('div', { id: 'layerStrip' }, make('div', { id: 'wvArr', className: 'wvRow' }), tools, shapeRow, brushRow);
+    const linesRow = el('wvLines'), envRow = el('wvEnv');
+    const strip2 = make('div', { id: 'layerStrip' }, make('div', { id: 'wvArr', className: 'wvRow' }), linesRow, envRow, tools, shapeRow, brushRow);
     ($('dock') || box).before(strip2);
-    arr = { canvas: over2, strip: strip2, main: canvas, moved: [tools, shapeRow, brushRow] };
+    dropLines();
+    arr = { canvas: over2, strip: strip2, main: canvas, moved: [linesRow, envRow, tools, shapeRow, brushRow] };
     canvas = over2;
     over2.addEventListener('pointerdown', down);
     over2.addEventListener('dblclick', twice);
@@ -905,6 +1025,7 @@ const WaveView = (() => {
     } else chosen = layer;
     lanes();
     shapeBar();
+    showLines();
     panel();
     render();
   }
@@ -916,6 +1037,7 @@ const WaveView = (() => {
     arr.canvas.style.height = `calc(100% - ${bar}px)`;
     lane.classList.add('automating');
     lane.append(make('div', { className: 'autoOverWrap wvOverWrap' }, arr.canvas));
+    placeLines();
     requestAnimationFrame(render);
   }
   // The arrangement was painted again (scrolled, zoomed): the overlay goes along.
@@ -934,6 +1056,8 @@ const WaveView = (() => {
     canvas = main;
     arr = null;
     inside = false;
+    sliding = null;
+    showLines();
     lanes();
   }
 
@@ -1022,6 +1146,9 @@ const WaveView = (() => {
     if (!clip) return;
     const wave = waveOf(clip);
     if (arr) arrBar(wave);
+    // (Another layer's line is another line: nothing stays picked on it.)
+    if (lineEditor && lineLayer !== chosen) showLines();
+    else lineEditor?.refresh();
     // The newest on top, as it is applied: from the bottom up, starting at the recording.
     const add = () => {
       const number = 1 + Math.max(0, ...wave.layers.map((l) => Number((/^Layer (\d+)$/.exec(l.name) || [])[1]) || 0));
@@ -1059,8 +1186,10 @@ const WaveView = (() => {
     box = make('div', { id: 'waveView', hidden: true },
       make('div', { id: 'wvLayers' }),
       make('div', { className: 'wvMain' },
+        make('div', { id: 'wvLines', className: 'wvRow' }),
+        make('div', { id: 'wvEnv', className: 'wvRow' }),
         make('div', { id: 'wvTools', className: 'wvRow' }, ...TOOLS.map(([id, text, title]) => {
-          const b = button(text, title, () => { tool = id; if (pending) { pending = null; endPreview(); draft = null; } picked = null; shapeBar(); panel(); render(); });
+          const b = button(text, title, () => { tool = id; if (pending) { pending = null; endPreview(); draft = null; } picked = null; if (line !== 'draw') { line = 'draw'; showLines(); } shapeBar(); panel(); render(); });
           b.dataset.tool = id;
           return b;
         })),
@@ -1117,6 +1246,8 @@ const WaveView = (() => {
     inside = true;
     seen = '';
     NotesView.selected(); // hides the devices and the notes
+    sliding = null;
+    showLines();
     if (fresh && !sel) { const n = clip.src[0].length, len = Math.min(n, clip.len * 1.08), from = clamp(clip.from - clip.len * 0.04, 0, n - len); view = [from, from + len]; }
     panel();
     render();
@@ -1186,7 +1317,8 @@ const WaveView = (() => {
       if (pending) { pending = null; endPreview(); draft = null; render(); }
       else if (sel) { sel = null; panel(); render(); }
       else close();
-    } else if ((key === 'delete' || key === 'backspace') && inside) { if (!deletePicked()) operate('erase'); }
+    } else if (line !== 'draw') { if (!inside || !lineEditor?.key?.(e)) return; }
+    else if ((key === 'delete' || key === 'backspace') && inside) { if (!deletePicked()) operate('erase'); }
     else return;
     e.preventDefault();
     e.stopPropagation();
