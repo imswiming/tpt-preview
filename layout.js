@@ -26,23 +26,57 @@ function applySizes() {
 }
 
 // The wheel over a track's header (or the Master's) makes every track taller or shorter, down to one
-// line; with Ctrl, only that track. Over the lanes themselves it scrolls, as ever.
-const SHORTEST = 40;
+// line; with Ctrl, only that track. By as much as the wheel turned, eased over a few frames. Over
+// the lanes themselves it scrolls, as ever.
+const SHORTEST = 40, PER_PIXEL = 0.0012;
+const sizing = new Map(); // what is on its way to a new height: 'track', 'output' or a track -> px
+let sizingFrame = 0;
+const heightNow = (key) => (typeof key === 'string' ? layout.heights[key] : key.height);
+function setHeight(key, px) {
+  if (typeof key === 'string') layout.heights[key] = px;
+  else key.height = px;
+}
+function easeSizes() {
+  sizingFrame = 0;
+  for (const [key, to] of [...sizing]) {
+    const from = heightNow(key), next = Math.abs(to - from) <= 1.5 ? to : from + (to - from) * 0.35;
+    setHeight(key, Math.round(next));
+    if (next === to) sizing.delete(key);
+  }
+  applySizes();
+  for (const canvas of document.querySelectorAll('#lanes canvas[data-index]')) {
+    const track = state.tracks[Number(canvas.dataset.index)];
+    if (!track || !track.height || track.fold) continue;
+    canvas.style.setProperty('height', `${track.height}px`, 'important');
+    canvas.closest('.lane').style.setProperty('--track-h', `${track.height}px`);
+  }
+  paintTimeline(); // (in this same frame, so nothing is seen stretched or blank)
+  if (sizing.size) sizingFrame = requestAnimationFrame(easeSizes);
+  else { keepLayout(); lanes(); redraw(); }
+}
 document.addEventListener('wheel', (event) => {
   // (Knobs and menus in a header don't take the wheel: scrolling to size the tracks must not stop on one.)
   const head = event.target instanceof Element && event.target.closest('#lanes .head, #outputLane .head, #lanes .autoHead, #outputLane .autoHead');
   if (!head || !event.deltaY) return;
   event.preventDefault();
   event.stopPropagation();
-  const lane = head.closest('.lane'), canvas = lane.querySelector('canvas[data-index]'), by = event.deltaY < 0 ? 1.12 : 1 / 1.12;
-  const grown = (h) => Math.round(Math.min(2000, Math.max(SHORTEST, h * by)));
+  const lane = head.closest('.lane'), canvas = lane.querySelector('canvas[data-index]');
+  const pixels = event.deltaY * (event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 400 : 1);
+  const by = Math.exp(-Math.max(-240, Math.min(240, pixels)) * PER_PIXEL);
+  const grown = (h, least = SHORTEST) => Math.min(2000, Math.max(least, h * by));
+  // From where it is on its way to, so that quick turns add up.
+  const aim = (key, now, least) => {
+    if (heightNow(key) === undefined) setHeight(key, Math.round(now));
+    sizing.set(key, grown(sizing.get(key) ?? now, least));
+  };
+  let folded = false; // folding and unfolding make the lanes again
   if (event.ctrlKey || event.metaKey) {
     const track = canvas && state.tracks[Number(canvas.dataset.index)];
     if (!track) return;
     const now = track.height || canvas.getBoundingClientRect().height;
-    if (track.fold) { if (by < 1) return; track.fold = false; track.height = SHORTEST + 10; }
-    else if (now * by < SHORTEST) track.fold = true;
-    else track.height = grown(now);
+    if (track.fold) { if (by < 1) return; track.fold = false; track.height = SHORTEST + 10; folded = true; }
+    else if ((sizing.get(track) ?? now) * by < SHORTEST) { track.fold = true; sizing.delete(track); folded = true; }
+    else aim(track, now);
   } else {
     const open = state.tracks.filter((t) => !t.fold);
     const now = layout.heights.track || 120;
@@ -50,18 +84,21 @@ document.addEventListener('wheel', (event) => {
       if (by < 1) return;
       for (const t of state.tracks) { t.fold = false; delete t.height; }
       layout.heights.track = SHORTEST + 10;
-    } else if (now * by < SHORTEST) for (const t of state.tracks) t.fold = true;
-    else {
-      layout.heights.track = grown(now);
-      for (const t of open) if (t.height) t.height = grown(t.height);
+      sizing.clear();
+      folded = true;
+    } else if ((sizing.get('track') ?? now) * by < SHORTEST) {
+      for (const t of state.tracks) t.fold = true;
+      sizing.clear();
+      folded = true;
+    } else {
+      aim('track', now);
+      for (const t of open) if (t.height) aim(t, t.height);
     }
     const master = layout.heights.output || $('output').getBoundingClientRect().height;
-    if (master) layout.heights.output = Math.round(Math.min(2000, Math.max(50, master * by)));
-    keepLayout();
+    if (master) aim('output', master, 50);
   }
-  applySizes();
-  lanes();
-  redraw();
+  if (folded) { keepLayout(); applySizes(); lanes(); redraw(); }
+  if (sizing.size && !sizingFrame) sizingFrame = requestAnimationFrame(easeSizes);
 }, { capture: true, passive: false });
 
 // The graph whose bottom border is under the pointer.
