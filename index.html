@@ -84,7 +84,6 @@
   #findings td.bad { color: #ff6b6b; font-weight: 700; }
   #findings td:first-child, #findings th:first-child { text-align: left; }
   #findHelp { color: var(--dim); }
-  p.help { color: var(--dim); padding: 0 12px; }
 
   /* Ableton-style: transport on top, tracks in the middle, a dock of device panels below. */
   header { flex: none; padding: 6px 10px; gap: 6px 14px; }
@@ -646,7 +645,6 @@
   .lane > canvas { align-self: start; }
   #rollCanvas { touch-action: none; cursor: crosshair; }
   #empty { padding: 60px 12px; }
-  p.help { margin: 0; padding: 8px 12px; font-size: 12px; }
   #patchMenu .menuFind { width: 100%; min-width: 180px; box-sizing: border-box; margin: 4px 0; }
   #patchMenu button.first { background: #343a45; }
   .macroPad.physics { height: auto; aspect-ratio: 1; min-width: 180px; }
@@ -751,6 +749,19 @@
   #menuMore #status, #menuMore #cpu { text-align: left; }
   html[data-theme="light"] .paintReal::after { color: var(--text); background: var(--panel); }
   .lane > canvas { background: var(--panel); }
+  /* Master sits on the dock: the tracks scroll in the room above it, and spare room is over it. */
+  #main { display: flex; flex-direction: column; }
+  #main > * { flex: none; }
+  #main > #editor { flex: 1 0 auto; display: flex; flex-direction: column; }
+  #main > #editor[hidden] { display: none; }
+  #editor > * { flex: none; }
+  #editor > #editorGap { flex: 1 0 0; }
+  #dockFoot #ovSong { flex: 1; min-width: 120px; width: auto; height: 34px; }
+  #dockFoot { align-items: center; }
+  #main > #outputLane { position: sticky; bottom: 0; z-index: 19; background: var(--bg); border-bottom: 0; }
+  #main > #editor[hidden] + #outputLane { display: none; }
+  #outputLane > .head { overflow: hidden; min-height: 0; contain: size; }
+  #outputLane #output { max-height: 24vh; }
 </style>
 <script src="theme.js"></script>
 <script src="coi.js"></script>
@@ -935,10 +946,6 @@
     <canvas id="curves"></canvas>
   </div>
 </div>
-  <div class="lane" id="outputLane">
-    <div class="head"><div class="name">Master</div><small>What you hear. Dashed lines are the limiter's ceiling.</small></div>
-    <canvas id="output"></canvas>
-  </div>
   <div class="lane" id="spectrumLane">
     <div class="head"><div class="name">Spectrum</div>
       <label>Block <select id="specBlock">
@@ -957,14 +964,15 @@
     <div class="head"><div class="name">Spectrogram</div><small>What you hear: time across, 20 Hz to 20 kHz upwards, brighter is louder.</small></div>
     <canvas id="gram"></canvas>
   </div>
-  <input id="scroll" type="range" min="0" max="1" step="0.0001" value="0">
+  <input id="scroll" type="range" min="0" max="1" step="0.0001" value="0" hidden>
 </div>
+  <!-- Stays at the foot of the view, directly above the dock. -->
+  <div class="lane" id="outputLane">
+    <div class="head"><div class="name">Master</div><small>What you hear. Dashed lines are the limiter's ceiling.</small></div>
+    <canvas id="output"></canvas>
+  </div>
 <div id="empty">No audio yet. In multi-track mode, add all the recordings of the same performance together.</div>
 
-<p class="help">
-  Mouse wheel scrolls, Ctrl+wheel zooms. Click a waveform to set where playback starts. In multi-track mode, hold Shift and drag a track to
-  move it by hand. Space plays and stops.
-</p>
 </div>
 
 <div id="dockTabs">
@@ -1191,6 +1199,7 @@
   </section>
 </div>
 <div id="dockFoot">
+  <canvas id="ovSong" title="The whole song. Press or drag to move along it; drag an edge of the box to zoom. Mouse wheel scrolls, Ctrl+wheel zooms. Click a waveform to set where playback starts. In multi-track mode, hold Shift and drag a track to move it by hand. Space plays and stops." hidden></canvas>
   <canvas id="ovNotes" title="The track's notes. Press or drag to move along them." hidden></canvas>
   <canvas id="ovChain" title="The devices. Press or drag to move along them."></canvas>
 </div>
@@ -1275,6 +1284,7 @@
 <script src="paintui.js"></script>
 <script src="examples.js"></script>
 <script src="layout.js"></script>
+<script src="songmap.js"></script>
 <script src="knobs.js"></script>
 <script src="compview.js"></script>
 <script src="minieq.js"></script>

@@ -1,0 +1,114 @@
+// The whole song in miniature, in the row of maps under the dock: every track's notes or sound,
+// and a box round the part in view. It moves and zooms the arrangement. Uses the page's state.
+'use strict';
+
+(() => {
+  const canvas = $('ovSong');
+  const GRIP = 6; // pixels either side of the box's edge that take hold of it
+  const peaks = new WeakMap(); // a sound -> its loudest sample in each of PEAKS pieces
+  const PEAKS = 2048;
+  let drawn = '';
+
+  function peaksOf(data) {
+    let kept = peaks.get(data);
+    if (!kept) {
+      kept = new Float32Array(PEAKS);
+      for (let i = 0; i < data.length; i++) {
+        const k = Math.floor((i / data.length) * PEAKS), v = Math.abs(data[i]);
+        if (v > kept[k]) kept[k] = v;
+      }
+      peaks.set(data, kept);
+    }
+    return kept;
+  }
+
+  const ids = new WeakMap();
+  let count = 0;
+  const id = (o) => ids.get(o) || (ids.set(o, ++count), count);
+
+  // What one track shows: its notes (MIDI) or its clips of sound.
+  const content = (track) => (track.midi
+    ? { notes: track.notes.map((n) => [beatsToSample(n.start) + track.offset, n.length * beatSamples(), n.pitch]) }
+    : { clips: clipsOf(track).map((c) => ({ at: c.at + track.offset, from: c.from, len: c.len, data: c.src[0] })) });
+
+  function paint() {
+    const total = state.tracks.length ? length() : 0;
+    canvas.hidden = !total;
+    if (!total) { drawn = ''; return; }
+    const tracks = state.tracks.map(content), { start, length: span } = state.view;
+    const key = JSON.stringify([total, start, span, canvas.clientWidth, document.documentElement.dataset.theme,
+      tracks.map((t) => t.notes || t.clips.map((c) => [c.at, c.from, c.len, id(c.data)]))]);
+    if (key === drawn) return;
+    drawn = key;
+    const { g, w, h } = fit(canvas);
+    if (!w) { drawn = ''; return; }
+    const styles = getComputedStyle(document.documentElement);
+    const colour = (name, or) => styles.getPropertyValue(name).trim() || or;
+    const row = (h - 4) / tracks.length;
+    tracks.forEach((track, t) => {
+      const top = 2 + t * row, tall = Math.max(1, row - 1);
+      if (track.notes) {
+        const pitches = track.notes.map((n) => n[2]);
+        const low = Math.min(...pitches) - 1, high = Math.max(...pitches) + 1;
+        g.fillStyle = '#ff9d2e';
+        for (const [at, long, pitch] of track.notes) {
+          g.fillRect((at / total) * w, top + ((high - pitch) / Math.max(1, high - low)) * Math.max(0, tall - 2), Math.max(1, (long / total) * w), Math.min(2, tall));
+        }
+        return;
+      }
+      g.fillStyle = colour('--wave', '#4cc2ff');
+      for (const c of track.clips) {
+        const p = peaksOf(c.data), from = Math.max(0, Math.floor((c.at / total) * w));
+        const to = Math.min(w, Math.ceil(((c.at + c.len) / total) * w));
+        for (let x = from; x < to; x++) {
+          const a = c.from + Math.max(0, (x / w) * total - c.at), b = c.from + Math.min(c.len, ((x + 1) / w) * total - c.at);
+          let v = 0;
+          const end = Math.min(PEAKS - 1, Math.floor((b / c.data.length) * PEAKS));
+          for (let k = Math.floor((a / c.data.length) * PEAKS); k <= end; k++) if (p[k] > v) v = p[k];
+          const high = Math.max(1, Math.min(1, v) * tall);
+          g.fillRect(x, top + (tall - high) / 2, 1, high);
+        }
+      }
+    });
+    g.strokeStyle = colour('--nv-cursor', '#fff');
+    g.lineWidth = 2;
+    const left = (start / total) * w;
+    g.strokeRect(Math.min(w - 5, left + 1), 1, Math.max(4, (span / total) * w - 2), h - 2);
+  }
+
+  // The box's two edges, in pixels of the page.
+  function edgeUnder(e) {
+    const box = canvas.getBoundingClientRect(), total = length();
+    const l = Math.abs(e.clientX - box.left - (state.view.start / total) * box.width);
+    const r = Math.abs(e.clientX - box.left - ((state.view.start + state.view.length) / total) * box.width);
+    return Math.min(l, r) > GRIP ? '' : l < r ? 'from' : 'to';
+  }
+
+  canvas.addEventListener('pointermove', (e) => { if (!e.buttons) canvas.style.cursor = edgeUnder(e) ? 'ew-resize' : ''; });
+  canvas.addEventListener('pointerdown', (down) => {
+    if (down.button !== 0) return;
+    down.preventDefault();
+    const edge = edgeUnder(down);
+    const at = (e) => {
+      const box = canvas.getBoundingClientRect();
+      return ((e.clientX - box.left) / box.width) * length();
+    };
+    const { start, length: span } = state.view, press = at(down);
+    // Where in the box it was pressed; a press outside brings the box's middle there.
+    const held = press >= start && press <= start + span ? press - start : span / 2;
+    const go = (e) => {
+      const to = at(e), end = start + span;
+      if (edge === 'from') { const from = Math.max(0, Math.min(end - 256, to)); setView(from, end - from); }
+      else if (edge === 'to') setView(start, Math.max(256, Math.min(length(), to) - start));
+      else setView(to - held, state.view.length);
+      paint();
+    };
+    const end = () => { removeEventListener('pointermove', go); removeEventListener('pointerup', end); removeEventListener('pointercancel', end); };
+    addEventListener('pointermove', go);
+    addEventListener('pointerup', end);
+    addEventListener('pointercancel', end);
+    if (!edge) go(down);
+  });
+
+  setInterval(paint, 100);
+})();

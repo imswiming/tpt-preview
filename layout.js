@@ -26,8 +26,10 @@ function applySizes() {
 
 // The graph whose bottom border is under the pointer.
 function edgeAt(event) {
+  // (Not the lanes hidden behind the Master or the ruler.)
+  if (event.target.closest('#outputLane, .rulerLane')) return undefined;
   return [...document.querySelectorAll('#main canvas')].find((c) => {
-    if (c.id === 'ruler' || c.dataset.auto) return false;
+    if (c.id === 'ruler' || c.id === 'output' || c.dataset.auto) return false;
     const box = (c.closest('.lane') || c).getBoundingClientRect();
     // A track's lane ends above its modulation curves.
     const below = c.closest('.lane') && c.closest('.lane').querySelector(':scope > .autoPanel');
@@ -55,30 +57,34 @@ function redraw() {
   drawEq();
 }
 
-// The spectrogram also stretches upwards, from its top edge: it often sits at the foot of the screen.
-function gramTopAt(event) {
-  const box = $('gramLane').getBoundingClientRect();
-  return box.height && event.clientX >= box.left && event.clientX <= box.right && Math.abs(event.clientY - box.top) <= EDGE;
+// The Master stretches upwards, from its top edge, as it sits on the dock; so does the spectrogram.
+function topAt(event) {
+  return ['output', 'gram'].find((id) => {
+    if (id === 'gram' && event.target.closest('#outputLane')) return false;
+    const box = $(id).parentElement.getBoundingClientRect();
+    return box.height && event.clientX >= box.left && event.clientX <= box.right && Math.abs(event.clientY - box.top) <= EDGE;
+  });
 }
 
 $('main').addEventListener('pointermove', (event) => {
-  if (!event.buttons) $('main').classList.toggle('onEdge', !!(gramTopAt(event) || edgeAt(event)));
+  if (!event.buttons) $('main').classList.toggle('onEdge', !!(topAt(event) || edgeAt(event)));
 }, true);
 
 // Caught before the graph itself sees it, so resizing never also draws on it.
 $('main').addEventListener('pointerdown', (down) => {
-  if (down.button === 0 && gramTopAt(down)) {
+  const top = down.button === 0 && topAt(down);
+  if (top) {
     down.preventDefault();
     down.stopPropagation();
-    const from = $('gram').getBoundingClientRect().height;
+    const from = $(top).getBoundingClientRect().height;
     document.body.style.cursor = 'row-resize';
     dragging((e) => {
       e.stopPropagation();
-      const was = $('gram').getBoundingClientRect().height;
-      layout.heights.gram = Math.round(Math.max(50, Math.min(2000, from - (e.clientY - down.clientY))));
+      const was = $(top).getBoundingClientRect().height;
+      layout.heights[top] = Math.round(Math.max(50, Math.min(2000, from - (e.clientY - down.clientY))));
       applySizes();
       // Scroll by as much as it grew, so the foot stays put and the top follows the pointer.
-      $('main').scrollTop += $('gram').getBoundingClientRect().height - was;
+      if (top === 'gram') $('main').scrollTop += $(top).getBoundingClientRect().height - was;
       redraw();
     }, keepLayout);
     return;
@@ -114,12 +120,20 @@ $('dockTabs').addEventListener('pointerdown', (down) => {
 
 // ------------------------------------------------------------------------ order
 
-// The panels that can change places, under the ruler and above the scroll bar.
-const PANELS = ['lanes', 'curvesPanel', 'outputLane', 'spectrumLane', 'gramLane'];
+// The panels that can change places, under the ruler and above the Master.
+const PANELS = ['lanes', 'curvesPanel', 'spectrumLane', 'gramLane'];
+
+// The spare room goes under the tracks, so the analysers stay down by the Master.
+const gap = document.createElement('div');
+gap.id = 'editorGap';
+function placeGap() {
+  [...$('editor').children].filter((el) => el.id === 'lanes' || el.id === 'curvesPanel').pop().after(gap);
+}
 
 function applyOrder() {
   const order = [...layout.order.filter((id) => PANELS.includes(id)), ...PANELS.filter((id) => !layout.order.includes(id))];
   for (const id of order) $('editor').insertBefore($(id), $('scroll'));
+  placeGap();
 }
 
 $('editor').addEventListener('pointerdown', (down) => {
@@ -143,6 +157,7 @@ $('editor').addEventListener('pointerdown', (down) => {
   }, () => {
     panel.classList.remove('moving');
     if (!moved) return;
+    placeGap();
     layout.order = [...$('editor').children].map((el) => el.id).filter((id) => PANELS.includes(id));
     keepLayout();
     redraw();

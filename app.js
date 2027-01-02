@@ -1173,9 +1173,10 @@ const merged = (a, b) => (b && b.length ? [...(a || []), ...b] : a);
 
 function marks(g, w, h, hits = state.onsets, ignored = state.ignored) {
   beatLines(g, w, h);
+  // The loop: only its two ends, so the lanes keep their own colour (the ruler shows its length).
   if (state.loop) {
-    g.fillStyle = 'rgba(255, 157, 46, .09)';
-    g.fillRect(xOf(state.loop[0], w), 0, xOf(state.loop[1], w) - xOf(state.loop[0], w), h);
+    g.fillStyle = 'rgba(255, 157, 46, .6)';
+    for (const at of state.loop) g.fillRect(Math.round(xOf(at, w)), 0, 1, h);
   }
   // (One clicked out of the transient designer's use is a faint dashed line.)
   const slack = 0.02 * state.sr;
@@ -2035,8 +2036,11 @@ function toggleHit(event) {
 
 // Middle-button drag pans the timeline on any of the time views.
 const panable = (el) => el instanceof HTMLCanvasElement && !['spectrum', 'eq'].includes(el.id);
-$('editor').addEventListener('mousedown', (e) => { if (e.button === 1 && panable(e.target)) e.preventDefault(); }, true);
-$('editor').addEventListener('pointerdown', (down) => {
+// (The Master's lane sits below the editor, over the dock.)
+const timeViews = [$('editor'), $('outputLane')];
+const onTimeViews = (type, listener, options) => timeViews.forEach((el) => el.addEventListener(type, listener, options));
+onTimeViews('mousedown', (e) => { if (e.button === 1 && panable(e.target)) e.preventDefault(); }, true);
+onTimeViews('pointerdown', (down) => {
   if (down.button !== 1 || !panable(down.target)) return;
   down.preventDefault();
   down.stopPropagation();
@@ -2050,7 +2054,7 @@ $('editor').addEventListener('pointerdown', (down) => {
 }, true);
 
 // The wheel scrolls the page; with Ctrl (or a pinch on a touch pad) it zooms the timeline.
-$('editor').addEventListener('wheel', (event) => {
+onTimeViews('wheel', (event) => {
   if (!(event.ctrlKey || event.metaKey)) return;
   event.preventDefault(); // or the whole page would be zoomed
   const canvas = event.target instanceof HTMLCanvasElement ? event.target : null;
