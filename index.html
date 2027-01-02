@@ -676,6 +676,11 @@
   .waveRow small { margin-left: auto; color: #8a94a6; }
   .selBar { background: #232c38; border-radius: var(--radius-s); padding: 4px 8px; }
   .waveStage { position: relative; flex: 1; min-height: 80px; }
+  .waveStage canvas.paintLine { cursor: pointer; touch-action: none; }
+  .waveEnv { flex: none; max-height: 92px; overflow: auto; }
+  .waveEnv .beatPitch { margin: 0; }
+  .wavePane:has(.paintLine) { height: 55%; min-height: 340px; }
+  .waveEnv:empty { display: none; }
   .waveStage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   .waveStage .waveOver { cursor: crosshair; touch-action: none; }
   #paintPanel .waveScroll { width: 100%; margin: 0; }
@@ -1538,6 +1543,7 @@ addEventListener('error', (e) => {
 <script src="pitchui.js"></script>
 <script src="beatui.js"></script>
 <script src="resynthui.js"></script>
+<script src="paintlines.js"></script>
 <script src="paintwave.js"></script>
 <script src="paintui.js"></script>
 <script src="examples.js"></script>

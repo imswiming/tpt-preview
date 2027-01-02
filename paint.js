@@ -387,10 +387,51 @@
     }
     return out;
   }
-  const drawnLayers = (p) => (p.waves || []).filter((l) => l.visible && l.level > 0 && l.spans.length);
+  const drawnLayers = (p) => (p.waves || []).filter((l) => l.visible && l.level > 0 && (l.spans.length || l.shapes?.length));
+  // ---- lines: volume, pitch and so on over the canvas's time (the waveform editor's, waveedit.js)
+  const edits = () => root.WaveEdit || require('./waveedit.js');
+  // A drawn layer with its drawn lines and its own volume, pitch and other lines put into its samples.
+  const worked = new WeakMap();
+  function effective(layer, sr, once, bpm) {
+    if (!layer.shapes?.length && !layer.env) return layer;
+    const key = `${sr}|${once}|${bpm}`;
+    let kept = worked.get(layer);
+    if (!kept || kept.key !== key) {
+      const made = edits().effective({ mute: false, ch: [{ ...layer, sr, spans: spansAt(layer, sr) }], shapes: layer.shapes, env: layer.env }, sr, once);
+      worked.set(layer, (kept = { key, layer: { ...layer, sr, spans: made.ch[0].spans, shapes: undefined, env: undefined } }));
+    }
+    return kept.layer;
+  }
+  // The whole sound's lines (`p.env`) put onto `out` (altered here): where they are along the canvas
+  // is where the head is. Pitch reads it faster or slower, round again from its start.
+  function wholeLines(out, p, sr, once, bpm) {
+    if (!p.env) return out;
+    const E = edits(), env = E.lines(p);
+    if (!Object.keys(env).length) return out;
+    const n = out.length, line = (k) => {
+      if (!env[k]) return null;
+      const canvas = E.sampled(env[k], 0, once, sr, bpm);
+      return Float32Array.from({ length: n }, (_, i) => canvas[headAt(p, i, once)]);
+    };
+    const pitch = line('pitch'), noise = line('noise'), cutoff = line('cutoff'), res = line('res'), volume = line('volume');
+    if (pitch) {
+      const src = out.slice();
+      for (let i = 0, at = 0; i < n; i++) {
+        const j = Math.floor(at);
+        out[i] = src[j] + (src[(j + 1) % n] - src[j]) * (at - j);
+        at = (at + 2 ** (clamp(pitch[i], -120, 120) / 12)) % n;
+      }
+    }
+    if (noise) for (let i = 0; i < n; i++) out[i] += noise[i] * WAVE_SHAPES.noise(i * 0.6180339887);
+    if (cutoff || res) E.lowpass(out, cutoff, res, sr);
+    if (volume) for (let i = 0; i < n; i++) out[i] *= volume[i] <= -60 ? 0 : 10 ** (volume[i] / 20);
+    for (let i = 0; i < n; i++) out[i] = clamp(out[i], -1, 1);
+    return out;
+  }
   // The drawn layers over the painted sound in `out`.
-  function overlay(out, p, sr, once) {
-    for (const layer of drawnLayers(p)) {
+  function overlay(out, p, sr, once, bpm) {
+    for (const drawn of drawnLayers(p)) {
+      const layer = effective(drawn, sr, once, bpm);
       const value = new Float32Array(once), marked = new Uint8Array(once), sign = layer.mode === 'subtract' ? -1 : 1;
       for (const s of spansAt(layer, sr)) for (let i = 0, n = Math.min(s.data.length, once - s.at); i < n; i++) { value[s.at + i] = s.data[i] * layer.level * sign; marked[s.at + i] = 1; }
       lay(out, p, sr, once, marked, layer.mode === 'replace' ? (i, q) => value[q] : (i, q) => out[i] + value[q]);
@@ -565,17 +606,18 @@
   function finish(out, p, semis, held, sr, bpm) {
     const once = Math.max(64, Math.round(length(p, bpm) * sr)), release = Math.max(64, Math.round((p.release / 1000) * sr)), loop = p.mode === 'loop';
     const total = out.length, edge = Math.min(96, total >> 1), layers = drawnLayers(p);
-    if (layers.length && !semis) overlay(out, p, sr, once);
+    if (layers.length && !semis) overlay(out, p, sr, once, bpm);
     else if (layers.length) {
       let made = roots.get(p);
       if (!made) roots.set(p, (made = new Map()));
       const key = `${loop ? held : 0}|${sr}|${p.sync ? bpm : 0}`;
       let root = made.get(key);
-      if (!root) made.set(key, (root = overlay(raw(p, 0, held, sr, bpm), p, sr, once)));
+      if (!root) made.set(key, (root = overlay(raw(p, 0, held, sr, bpm), p, sr, once, bpm)));
       const marked = new Uint8Array(once), shifted = shifter(root, 2 ** (semis / 12), sr);
-      for (const layer of layers) for (const s of spansAt(layer, sr)) marked.fill(1, Math.min(once, s.at), Math.min(once, s.at + s.data.length));
+      for (const layer of layers) for (const s of spansAt(effective(layer, sr, once, bpm), sr)) marked.fill(1, Math.min(once, s.at), Math.min(once, s.at + s.data.length));
       lay(out, p, sr, once, marked, shifted);
     }
+    wholeLines(out, p, sr, once, bpm);
     for (let i = 0; i < total; i++) {
       const letGo = loop && i >= held ? Math.max(0, 1 - (i - held) / release) : 1;
       out[i] *= letGo * Math.min(1, i / edge, (total - i) / edge);
@@ -651,7 +693,7 @@
   }
 
   const api = { upgrade, bounded, loopBounds, loopHead, canvasHead, loopBuffer, COLS, ROWS, TOOLS, SHAPES, BRUSH, BLENDS, KINDS, FILTERS, layer, fresh, composite, weight, dab, stroke, shape, shift, filter, fromSound, raw, finish, render, length,
-    WAVE_MODES, WAVE_SHAPES, waveLayer, spansAt, write, rub, content, mixWave, brushWave, overlay, resample, reverse, gain, volume, fadeWave, smoothWave, sharpenWave, pitchWave, stretchWave,
+    WAVE_MODES, WAVE_SHAPES, effective, waveLayer, spansAt, write, rub, content, mixWave, brushWave, overlay, resample, reverse, gain, volume, fadeWave, smoothWave, sharpenWave, pitchWave, stretchWave,
     inRegion, lasso, grab, clearRegion, putPiece, pieceReverse, pieceVolume, pieceGain, pieceFade, pieceSmooth, pieceSharpen, piecePitch, pieceStretch, hzOfRow, rowOfHz, PER_OCTAVE };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Paint = api;

@@ -58,7 +58,7 @@ const PaintWave = (host) => {
   const soundFor = (held) => P.finish(rawFor(held).slice(), spec(), 0, held, rate(), grid().bpm);
   // One pass of the sound, laid out as the canvas is (so a backwards one is turned round).
   function shownNow() {
-    const n = samples(), raw = rawFor(n), from = [raw, spec().waves];
+    const n = samples(), raw = rawFor(n), from = [raw, spec().waves, spec().env];
     if (from.some((v, i) => v !== shownFrom[i])) {
       shownFrom = from;
       shown = soundFor(n).subarray(0, n);
@@ -128,6 +128,8 @@ const PaintWave = (host) => {
     const scroll = root.querySelector('.waveScroll');
     scroll.disabled = vb - va >= 1;
     scroll.value = vb - va >= 1 ? 0 : va / (1 - (vb - va));
+    lines.faint(g, w, h);
+    lines.repaint();
     marks = null;
   }
   // Drawn every frame over the waveform: the selection, its envelope, a curve being bent, the playing head.
@@ -247,6 +249,7 @@ const PaintWave = (host) => {
     if (!usable()) return;
     if (name === 'copy') { clip = lifted(); status('Copied.'); return bar(); }
     host.remember();
+    if (sel.kind === 'wave') settle();
     const what = lifted();
     session = null;
     if (name === 'cut') clip = what;
@@ -437,9 +440,22 @@ const PaintWave = (host) => {
     }
     if (curve) return; // being bent: the click that ends it is handled there
     if (tool === 'select' || envelope) return selecting(down, where, 'wave', over);
+    // (Where it was pressed, before a first layer moves anything.)
+    const first = where(down);
     ensure();
     if (!current().visible) return status('That layer is hidden.');
-    const first = where(down);
+    // A line stays a line: a curve of its own, to be moved, bent and swung under 'Drawn lines'.
+    if (tool === 'line') {
+      host.remember();
+      const before = current(), n = samples(), ms = (i) => (clamp(i, 0, n) * 1000) / rate();
+      return drag((e) => {
+        const to = where(e), [p, q] = first[0] <= to[0] ? [first, to] : [to, first];
+        if (q[0] - p[0] < 2) return;
+        setCurrent({ ...before, shapes: [...(before.shapes || []), { pts: [[ms(p[0]), p[1], 0], [ms(q[0]), q[1], 0]] }] });
+        draw();
+      }, () => host.commit());
+    }
+    settle();
     if (tool === 'curve') return bend(first);
     host.remember();
     const before = current(), base = tool === 'gain' ? contentOf(0, samples()) : null, sr = rate();
@@ -447,7 +463,6 @@ const PaintWave = (host) => {
     const apply = (to) => {
       const a = Math.floor(last[0]), b = Math.floor(to[0]), per = perPixel();
       if (tool === 'pencil') stroke(a, b, line([a, last[1]], [b, to[1]]));
-      else if (tool === 'line') { const f = Math.floor(first[0]); stroke(f, b, line([f, first[1]], [b, to[1]]), before); }
       else if (P.WAVE_SHAPES[tool]) {
         const period = sr / (440 * 2 ** ((shapeNote - 69) / 12)), wave = P.WAVE_SHAPES[tool], loud = line([a, Math.abs(last[1])], [b, Math.abs(to[1])]);
         // A shape brush is at least a few pixels wide, so one click leaves something.
@@ -509,6 +524,14 @@ const PaintWave = (host) => {
     });
   }
 
+  // Brushes work on samples: a layer's drawn lines become samples before one touches it.
+  function settle() {
+    const l = current();
+    if (!l?.shapes?.length) return;
+    const flat = P.effective({ ...l, env: undefined }, rate(), samples(), grid().bpm);
+    setCurrent({ ...flat, env: l.env, shapes: undefined });
+  }
+
   // ------------------------------------------------------------------ controls
   function bar() {
     if (!root) return;
@@ -544,6 +567,7 @@ const PaintWave = (host) => {
       op('Deselect', 'deselect', 'Esc')]));
     marks = null;
     draw();
+    lines.show();
   }
 
   // (Drawing does not make the list again, so its buttons look at the layers as they are when used.)
@@ -577,6 +601,7 @@ const PaintWave = (host) => {
 
   // Keys for the selection; true if one was used.
   function key(e) {
+    if (lines.key(e)) return true;
     const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
     if (e.key === 'Escape' && (sel || curve)) { curve = null; select(null); }
     else if ((e.key === 'Delete' || e.key === 'Backspace') && sel) operate('delete');
@@ -587,6 +612,13 @@ const PaintWave = (host) => {
     else return false;
     return true;
   }
+
+  const lines = PaintLines({
+    make, spec, samples, rate, view: () => view, wheel: (e) => over.dispatchEvent(new WheelEvent('wheel', e)), pan: waveDown,
+    layer: () => current(), hear: () => host.hear(), remember: () => host.remember(), commit: () => host.commit(), redraw: () => draw(),
+    stage: () => over, set: (next) => host.set(next),
+    setLayer: (l) => { ensure(); setCurrent(l); },
+  });
 
   function mount() {
     canvas = make('canvas', { className: 'waveCanvas' });
@@ -603,7 +635,7 @@ const PaintWave = (host) => {
     };
     window.addEventListener('resize', () => { if (root.isConnected) later(); });
     root = make('div', { className: 'wavePane' }, make('div', { className: 'selBar waveRow', hidden: true }), make('div', { className: 'waveBar waveRow' }),
-      make('div', { className: 'waveBrush waveRow' }), make('div', { className: 'waveStage' }, canvas, over), scroll);
+      make('div', { className: 'waveBrush waveRow' }), lines.row, lines.env, make('div', { className: 'waveStage' }, canvas, over), scroll);
     return root;
   }
 
@@ -614,7 +646,7 @@ const PaintWave = (host) => {
     // The painting was changed in place (a brush still moving), or undone.
     forget() { made = new Map(); },
     reset() { session = null; curve = null; outline = null; marks = null; },
-    newTrack() { sel = null; envelope = null; session = null; chosen = 0; view = [0, 1]; },
+    newTrack() { lines.leave(); sel = null; envelope = null; session = null; chosen = 0; view = [0, 1]; },
     envelope: () => envelope,
     hasPaintSelection: () => !!sel && sel.kind === 'paint',
   };

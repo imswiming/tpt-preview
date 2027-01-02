@@ -70,6 +70,21 @@
       return { ...s, data };
     }) };
   }
+  // A resonant low-pass over `data` in place: `cutoff` (octaves from fully open) and `res` (octaves of
+  // Q), each a value per sample or missing; its settings are worked out every 32 samples.
+  function lowpass(data, cutoff, res, sr) {
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0, b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+    for (let i = 0; i < data.length; i++) {
+      if (!(i % 32)) {
+        const hz = clamp(20000 * 2 ** (cutoff ? cutoff[i] : 0), 20, sr * 0.49), q = clamp(Math.SQRT1_2 * 2 ** (res ? res[i] : 0), 0.1, 24);
+        const w = (2 * Math.PI * hz) / sr, alpha = Math.sin(w) / (2 * q), cos = Math.cos(w), a0 = 1 + alpha;
+        b0 = (1 - cos) / 2 / a0; b1 = (1 - cos) / a0; b2 = b0; a1 = (-2 * cos) / a0; a2 = (1 - alpha) / a0;
+      }
+      const x = data[i], y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+      x2 = x1; x1 = x; y2 = y1; y1 = y;
+      data[i] = y;
+    }
+  }
   // The other lines put on one channel's stretches: noise, filter, volume, pan.
   function shaped(channel, c, channels, env, sr, bpm) {
     return { ...channel, spans: channel.spans.map((s) => {
@@ -77,20 +92,7 @@
       const line = (k) => (env[k] ? sampled(env[k], a, b, sr, bpm) : null);
       const noise = line('noise'), cutoff = line('cutoff'), res = line('res'), volume = line('volume'), pan = line('pan');
       if (noise) for (let i = 0; i < data.length; i++) data[i] += noise[i] * P.WAVE_SHAPES.noise((a + i) * 0.6180339887);
-      if (cutoff || res) {
-        // A resonant low-pass, its settings worked out every 32 samples.
-        let x1 = 0, x2 = 0, y1 = 0, y2 = 0, b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
-        for (let i = 0; i < data.length; i++) {
-          if (!(i % 32)) {
-            const hz = clamp(20000 * 2 ** (cutoff ? cutoff[i] : 0), 20, sr * 0.49), q = clamp(Math.SQRT1_2 * 2 ** (res ? res[i] : 0), 0.1, 24);
-            const w = (2 * Math.PI * hz) / sr, alpha = Math.sin(w) / (2 * q), cos = Math.cos(w), a0 = 1 + alpha;
-            b0 = (1 - cos) / 2 / a0; b1 = (1 - cos) / a0; b2 = b0; a1 = (-2 * cos) / a0; a2 = (1 - alpha) / a0;
-          }
-          const x = data[i], y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
-          x2 = x1; x1 = x; y2 = y1; y1 = y;
-          data[i] = y;
-        }
-      }
+      if (cutoff || res) lowpass(data, cutoff, res, sr);
       if (volume) for (let i = 0; i < data.length; i++) data[i] *= volume[i] <= -60 ? 0 : 10 ** (volume[i] / 20);
       if (pan && channels > 1) for (let i = 0; i < data.length; i++) data[i] *= Math.max(0, Math.min(1, c ? 1 + pan[i] : 1 - pan[i]));
       return { ...s, data };
@@ -209,7 +211,7 @@
     return P.WAVE_SHAPES[name](t);
   }
 
-  const api = { LINE_REST, MODES, FM_MS, layer, bake, bakeRange, rebake, flattened, shape, effective, extent, valueAt };
+  const api = { LINE_REST, lines, sampled, lowpass, MODES, FM_MS, layer, bake, bakeRange, rebake, flattened, shape, effective, extent, valueAt };
   if (typeof module !== 'undefined') module.exports = api;
   else window.WaveEdit = api;
 })();
