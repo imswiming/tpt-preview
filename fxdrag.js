@@ -92,6 +92,9 @@ const FxDrag = (() => {
     drag = what;
     event.dataTransfer.effectAllowed = 'copyMove';
     event.dataTransfer.setData('text/fx', what.fx.type);
+    // The whole device follows the pointer, not only the header it was taken by.
+    const r = what.section.getBoundingClientRect();
+    event.dataTransfer.setDragImage?.(what.section, event.clientX - r.left, event.clientY - r.top);
   };
 
   // `view` is the track, or the stand-in for one sound under it (see subsDevices).
@@ -100,7 +103,7 @@ const FxDrag = (() => {
     devices.set(section, { place, fx });
     title.draggable = true;
     title.title = 'Drag onto another track, the Master, a drum or another place in the chain. Ctrl or Alt drag copies it.';
-    title.ondragstart = start({ place, fx });
+    title.ondragstart = start({ place, fx, section });
   }
 
   const here = () => state.selected || state.masterTrack;
@@ -134,20 +137,95 @@ const FxDrag = (() => {
     return null;
   }
 
+  // ----------------------------------------------- the chain opening up under the drag
+  // Everything is worked out from where things are laid out, never from where they have slid to,
+  // so a gap opening under the pointer can't move the answer back and forth.
+  let shifted = [];
+  const closeUp = () => {
+    for (const el of shifted) { el.classList.remove('fxSlide', 'fxGone'); el.style.transform = ''; }
+    shifted = [];
+  };
+  const follows = (el, other) => !!(other.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const scrollerOf = (el) => {
+    let s = el.parentElement;
+    while (s && !/auto|scroll/.test(getComputedStyle(s).overflowX)) s = s.parentElement;
+    return s;
+  };
+  const samePlace = (a, b) => a.holder === b.holder && String(a.key) === String(b.key);
+  const pinned = (el) => el.classList.contains('pinned');
+
+  // The width the dragged device leaves or needs, if it is taken out of `box`.
+  const room = (box) => drag.section.offsetWidth + (parseFloat(getComputedStyle(scrollerOf(box)).columnGap) || 3);
+  const takenFrom = (box, moving) => (el) => (moving && !pinned(drag.section) && drag.section.parentElement === box && follows(el, drag.section) ? room(box) : 0);
+
+  function slide(box, moving, anchor) {
+    const back = takenFrom(box, moving), width = room(box);
+    for (const el of box.children) {
+      if (pinned(el)) continue;
+      const dx = (anchor && (el === anchor || follows(el, anchor)) ? width : 0) - back(el);
+      el.classList.add('fxSlide');
+      el.classList.toggle('fxGone', moving && el === drag.section);
+      el.style.transform = dx ? `translateX(${dx}px)` : '';
+      shifted.push(el);
+    }
+  }
+
+  // The place in the chain on screen that the pointer is at, or null when it isn't over the chain.
+  function inChain(event, moving) {
+    const box = $('chain'), node = event.target;
+    if (!(node instanceof Element) || node.closest('.subRow')) return null;
+    const scroller = scrollerOf(box);
+    if (!scroller?.contains(node) || getComputedStyle(box).display === 'none') return null;
+    const frame = scroller.getBoundingClientRect(), zoom = frame.width / scroller.offsetWidth || 1;
+    // Near an end of a long chain it scrolls on.
+    const near = 50 * zoom;
+    if (event.clientX < frame.left + near) scroller.scrollLeft -= 14;
+    else if (event.clientX > frame.right - near) scroller.scrollLeft += 14;
+    const x = (event.clientX - frame.left) / zoom + scroller.scrollLeft;
+    const back = takenFrom(box, moving);
+    const left = (el) => (el.offsetParent === scroller ? el.offsetLeft : el.offsetLeft - scroller.offsetLeft) - back(el);
+    const kids = [...box.children];
+    const subEnd = kids.find((el) => el.matches('.add.subFx'));
+    const inSub = !!subEnd && x <= left(subEnd) + subEnd.offsetWidth;
+    const end = inSub ? subEnd : kids.find((el) => el.matches('.device.add:not(.subFx)'));
+    if (!end) return null; // (the chain map is open)
+    const place = inSub ? { holder: state.selected, key: String(state.selected.subSel) } : { holder: here() };
+    const wired = place.holder.wires && place.key === undefined;
+    if (wired && moving && samePlace(place, drag.place)) return { blocked: true }; // the cables say the order
+    const before = wired ? undefined : kids.find((el) => {
+      const on = devices.get(el);
+      return on && samePlace(on.place, place) && !pinned(el) && !(moving && el === drag.section) && x < left(el) + el.offsetWidth / 2;
+    });
+    return { place, before: before && devices.get(before).fx, box, anchor: before || end };
+  }
+
   const copying = (e) => e.ctrlKey || e.altKey || e.metaKey;
   const allowed = (type, place) => !(place.key !== undefined && ['map', 'bandsplit', 'duck'].includes(type));
 
   document.addEventListener('dragover', (event) => {
     if (!drag) return;
-    const to = under(event.target);
-    if (!to?.place || !allowed(drag.fx.type, to.place)) return mark(null);
+    const moving = !copying(event);
+    const gap = inChain(event, moving), to = gap || under(event.target);
+    if (!to?.place || !allowed(drag.fx.type, to.place)) { closeUp(); return mark(null); }
     event.preventDefault();
-    event.dataTransfer.dropEffect = copying(event) ? 'copy' : 'move';
-    mark(to.el);
+    event.dataTransfer.dropEffect = moving ? 'move' : 'copy';
+    if (gap) {
+      mark(null);
+      shifted = [];
+      slide(gap.box, moving, gap.anchor);
+    } else {
+      mark(to.el);
+      // Somewhere else: the space it came from closes.
+      const home = drag.section.parentElement;
+      if (home) slide(home, moving, null);
+    }
   });
 
+  document.addEventListener('dragleave', (event) => { if (drag && !event.relatedTarget) { closeUp(); mark(null); } });
+
   document.addEventListener('drop', (event) => {
-    const what = drag, to = what && under(event.target);
+    const what = drag, to = what && (inChain(event, !copying(event)) || under(event.target));
+    closeUp();
     mark(null);
     drag = null;
     if (!what) return;
@@ -156,7 +234,9 @@ const FxDrag = (() => {
     const place = to.place, copy = copying(event);
     const fx = what.fx;
     if (!allowed(fx.type, place)) return status(`${Engine.FX[fx.type].name} can't go on one sound's own chain.`);
-    const at = to.before ? listOf(place).indexOf(to.before) : undefined;
+    // (Moved along its own chain, places are counted as if it had been taken out.)
+    const list = listOf(place).filter((f) => copy || f !== fx);
+    const at = to.before ? list.indexOf(to.before) : undefined;
     const done = transfer(fx, what.place, place, { at: at < 0 ? undefined : at, copy, id: newId, macros: state.macros || [] });
     if (!done) return;
     const holders = new Set([place, what.place].map((p) => p.holder));
@@ -169,7 +249,7 @@ const FxDrag = (() => {
     status(`${Engine.FX[done.fx.type].name} ${copy ? 'copied' : 'moved'} to ${name}.${done.lostMods ? ' Its modulators don’t reach one sound’s own chain.' : ''}`);
   });
 
-  document.addEventListener('dragend', () => { drag = null; mark(null); });
+  document.addEventListener('dragend', () => { drag = null; closeUp(); mark(null); });
 
   return { transfer, clone, device };
 })();
