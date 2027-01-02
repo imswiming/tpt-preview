@@ -713,6 +713,21 @@
     return Object.keys(drawn).length ? drawn : null;
   }
 
+  // A voice with one side only, heard in the middle where there are two (a panned slice or row
+  // elsewhere gives the track two).
+  function centred(voice) {
+    if (!voice) return voice;
+    let aside = null;
+    return { ...voice, run(L, R, base, a, b) {
+      if (!R) { voice.run(L, null, base, a, b); return; }
+      const n = b - a;
+      if (!aside || aside.length < n) aside = new Float32Array(n);
+      aside.fill(0, 0, n);
+      voice.run(aside, null, voice.at + a, a, b);
+      for (let i = 0, j = voice.at + a - base; i < n; i++, j++) { L[j] += aside[i]; R[j] += aside[i]; }
+    } };
+  }
+
   function bareVoice(c, at, held, pitch, sample, gl) {
     // (A muted slice or pad makes no sound.)
     if (sample.mute && sample.mute[pitch - SLICE_BASE] && (sample.slices || sample.slicing === 'pads')) return null;
@@ -735,7 +750,7 @@
       }
       const part = Sfx().span(sample, n);
       if (!part) return null;
-      if (sample.spec && sample.spec.on) return spectralSlice(c, at, held, n, sample, shift);
+      if (sample.spec && sample.spec.on) return centred(spectralSlice(c, at, held, n, sample, shift));
       if (shift) {
         const per = (sample.per || []).slice(), key = `shift ${n} ${shift}`;
         per[n] = { ...per[n], semis: ((per[n] || {}).semis || 0) + shift };
@@ -780,7 +795,9 @@
           const k = Math.floor(p), f = p - k;
           const v = data[first + k] * (1 - f) + data[first + k + 1] * f;
           const env = Math.min(1, own ? 1 : i / rise, (total - i) / Math.min(fall, 0.005 * sr)) * (own ? own(i, stop) : 1) * (i < stop ? 1 : Math.max(0, 1 - (i - stop) / fall));
-          outL[j] += gain * v * env;
+          const put = gain * v * env;
+          outL[j] += put;
+          if (outR) outR[j] += put; // (in the middle, beside slices that are panned)
         }
         done = b;
       },
@@ -1072,8 +1089,8 @@
     };
     if (instrument === 'Eight drum' || instrument === 'Drum sound') return beatVoice(c, at, n, sample);
     if (instrument === 'Paint') return sample ? paintVoice(c, at, held, n, sample) : null;
-    if (instrument === 'Resynth' || (instrument === 'Sampler' && sample && sample.natural && !n.parts)) return sample ? resynthVoice(c, at, held, n, sample) : null;
-    if (instrument === 'Sampler' && n.parts) return partsVoice(c, at, n, (sample && sample.gainDb) || 0);
+    if (instrument === 'Resynth' || (instrument === 'Sampler' && sample && sample.natural && !n.parts)) return sample ? (instrument === 'Sampler' ? centred(resynthVoice(c, at, held, n, sample)) : resynthVoice(c, at, held, n, sample)) : null;
+    if (instrument === 'Sampler' && n.parts) return centred(partsVoice(c, at, n, (sample && sample.gainDb) || 0));
     if (instrument === 'Note slices') {
       // A note not yet dressed (a key being played) takes the chosen slice, at its own speed.
       const made = n.parts ? n : (root.NoteSlices || require('./noteslices.js')).dressed(sample, n, c.bpm);
