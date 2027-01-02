@@ -81,6 +81,7 @@ function instrumentDevice(track) {
   if (track.instrument === 'Eight drum' || track.instrument === 'Drum sound') return BeatUI.device(track, pick);
   if (track.instrument === 'Resynth') return ResynthUI.device(track, pick);
   if (track.instrument === 'Paint') return PaintUI.device(track, pick);
+  if (track.instrument === 'Morph') return MorphUI.device(track, pick);
   if (track.instrument === 'Granular') return CloudUI.device(track, pick);
   if (sampler) return withModulators(track, SimplerUI.device(track, pick, () => samplerControls(track)));
   return withModulators(track, make('section', { className: `device${sampler || spectral ? ' sampler' : ''}` },
@@ -1389,6 +1390,7 @@ function midiLength(track) {
 // What the instrument plays from, if it plays a recording.
 const soundOf = (track) => (track.instrument === 'Granular' ? (track.granular = track.granular && track.granular.values ? track.granular : Cloud.from(track.granular))
   : track.instrument === 'Spectral' ? track.spectral : track.instrument === 'Slice sequencer' ? track.sequence
+    : track.instrument === 'Morph' ? (track.morph = track.morph || Morph.fresh())
     : track.instrument === 'Paint' ? (track.paint = track.paint || Paint.fresh())
     : track.instrument === 'Resynth' ? (track.resynth = track.resynth || Resynth.fresh())
     : track.instrument === 'Eight drum' ? (track.kit = track.kit || BeatSynth.fresh())
@@ -1730,6 +1732,7 @@ function playOnce(channels, loop) {
 function noteTimes(track, held, seconds) {
   const sound = soundOf(track);
   if (track.instrument === 'Resynth' && sound.model) seconds = Math.min(8, Math.max(seconds, sound.model.length / sound.model.sr + 2));
+  if (track.instrument === 'Morph' && sound.a) seconds = Math.min(30, Math.max(seconds, sound.a.data[0].length / sound.a.sr + 0.2));
   if (track.instrument === 'Paint') seconds = Math.min(12, Math.max(seconds, Paint.length(sound, grid().bpm) + 0.5));
   if (track.instrument === 'Granular') {
     const tail = Cloud.tails(sound, 120);
@@ -2233,7 +2236,7 @@ function intoInstrument(track, files) {
     PatchUI.dropSample(files[0], { clientX: window.innerWidth / 2, clientY: window.innerHeight / 2 });
     return true;
   }
-  const screen = { Resynth: [ResynthUI, 'resynthPanel'], Paint: [PaintUI, 'paintPanel'] }[track.instrument];
+  const screen = { Resynth: [ResynthUI, 'resynthPanel'], Paint: [PaintUI, 'paintPanel'], Morph: [MorphUI, 'morphPanel'] }[track.instrument];
   if (screen) {
     screen[0].open(track);
     const input = $(screen[1]).querySelector(AUDIO_PICK);

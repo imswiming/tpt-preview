@@ -189,6 +189,8 @@ const FloatWin = (() => {
   const playing = (who, kind) => ({ stale: () => { const t = who(); return !!t && (!there(t) || t.instrument !== kind); } });
   const painter = safe(() => PaintUI.current()), grainer = safe(() => CloudUI.current()), resynther = safe(() => ResynthUI.current());
   panel('paintPanel', 'Paint synth', painter, { h: 700, ...playing(painter, 'Paint') });
+  const morpher = safe(() => MorphUI.current());
+  panel('morphPanel', 'Morph synth', morpher, { h: 700, ...playing(morpher, 'Morph') });
   panel('cloudPanel', 'Granular synth', grainer, { h: 700, ...playing(grainer, 'Granular') });
   panel('resynthPanel', 'Resynth', resynther, playing(resynther, 'Resynth'));
   panel('unmixPanel', 'Unmix', safe(() => UnmixUI.current()));
@@ -325,6 +327,7 @@ const FloatWin = (() => {
     if (kind === 'Eight drum' || kind === 'Drum sound' || (kind === 'Sampler' && sliced(track))) return { id: 'beatPanel', ui: () => BeatUI };
     if (kind === 'Patch synth') return { id: 'patchPanel', ui: () => PatchUI, open: () => PatchUI.open(PatchUI.forTrack(track)) };
     if (kind === 'Paint') return { id: 'paintPanel', ui: () => PaintUI };
+    if (kind === 'Morph') return { id: 'morphPanel', ui: () => MorphUI };
     if (kind === 'Granular') return { id: 'cloudPanel', ui: () => CloudUI };
     if (kind === 'Resynth') return { id: 'resynthPanel', ui: () => ResynthUI };
     return null;

@@ -15,7 +15,8 @@
   ];
   const WAVES = ['Sine', 'Triangle', 'Saw', 'Square'];
   const Beat = () => root.BeatSynth || require('./beatsynth.js');
-  const instruments = () => ['Drum kit', 'Drum synth', 'Eight drum', 'Drum sound', 'Resynth', 'Paint', 'Sampler', 'Slice sequencer', 'Patch synth', 'Spectral', 'Granular', ...WAVES, ...Object.keys(Synth().PRESETS)];
+  const instruments = () => ['Drum kit', 'Drum synth', 'Eight drum', 'Drum sound', 'Resynth', 'Paint', 'Morph', 'Sampler', 'Slice sequencer', 'Patch synth', 'Spectral', 'Granular', ...WAVES, ...Object.keys(Synth().PRESETS)];
+  const Morphing = () => root.Morph || require('./morph.js');
   const hzOf = (pitch) => 440 * 2 ** ((pitch - 69) / 12);
 
   // The same "random" numbers every time, so a render never changes by itself.
@@ -200,6 +201,7 @@
       return list;
     }
     const common = [PITCH, LEVEL];
+    if (instrument === 'Morph') return [...common, ...Morphing().P.map((p) => T(p.key, `${p.group}: ${p.label}`, p.min, p.max, p.unit, 'note'))];
     if (instrument === 'Sampler') {
       return [...common, ...TIMES, ...samplerKeys(sample).map((key) => {
         const k = samplerKnob(key), row = key.startsWith('loop:') && sample.loops.findIndex((l) => key.startsWith(`loop:${l.id}:`));
@@ -1052,7 +1054,32 @@
     };
   }
 
-  const twoSided = (instrument, sample, notes) => instrument === 'Eight drum' || instrument === 'Drum sound' || !!sample && ((instrument === 'Sampler' && (hasPan(sample) || Sfx().stereo(sample, notes))) || (instrument === 'Patch synth' && Modular().stereo(sample)));
+  // The morph synth's note is made by morph.js (on the page: by its worker, and silent till it is).
+  function morphVoice(c, at, held, n, set, links, taken) {
+    const M = Morphing();
+    let values = set.values, semis = n.pitch + (n.fine || 0) / 100 - set.root;
+    if (links) {
+      const now = M.valuesOf(values);
+      let moved = null;
+      for (const p of M.P) if (links[p.key]) (moved = moved || { ...values })[p.key] = Math.round(taken(p.key, now[p.key]) / p.step) * p.step;
+      if (moved) values = moved;
+      if (links.pitch) semis += Math.round(taken('pitch', 0) * 100) / 100;
+    }
+    const data = M.note(values === set.values ? set : { ...set, values }, semis, held, c.sr);
+    if (!data) return null;
+    const sense = M.valuesOf(values).velSens, gain = 1 - sense * (1 - (n.velocity === undefined ? 1 : n.velocity));
+    const left = data[0], right = data[1] || left;
+    return {
+      at, from: at, to: Math.min(c.length, at + left.length),
+      run(out, R, origin, a, b) {
+        for (let i = a, j = at + a - origin; i < b; i++, j++) {
+          if (R) { out[j] += gain * left[i]; R[j] += gain * right[i]; } else out[j] += gain * (left === right ? left[i] : (left[i] + right[i]) / 2);
+        }
+      },
+    };
+  }
+
+  const twoSided = (instrument, sample, notes) => instrument === 'Morph' && !!sample && [sample.a, sample.b].some((s) => s && s.data.length > 1) || instrument === 'Eight drum' || instrument === 'Drum sound' || !!sample && ((instrument === 'Sampler' && (hasPan(sample) || Sfx().stereo(sample, notes))) || (instrument === 'Patch synth' && Modular().stereo(sample)));
 
   // Which instruments can be played a note at a time, as live voices.
   const playable = (instrument) => ['Eight drum', 'Drum sound', 'Sampler', 'Slice sequencer', 'Patch synth', 'Spectral', 'Granular', 'Drum kit', 'Drum synth'].includes(instrument) || WAVES.includes(instrument) || !!Synth().PRESETS[instrument];
@@ -1089,6 +1116,7 @@
     };
     if (instrument === 'Eight drum' || instrument === 'Drum sound') return beatVoice(c, at, n, sample);
     if (instrument === 'Paint') return sample ? paintVoice(c, at, held, n, sample) : null;
+    if (instrument === 'Morph') return sample ? morphVoice(c, at, held, n, sample, links, taken) : null;
     if (instrument === 'Resynth' || (instrument === 'Sampler' && sample && sample.natural && !n.parts)) return sample ? (instrument === 'Sampler' ? centred(resynthVoice(c, at, held, n, sample)) : resynthVoice(c, at, held, n, sample)) : null;
     if (instrument === 'Sampler' && n.parts) return centred(partsVoice(c, at, n, (sample && sample.gainDb) || 0));
     if (instrument === 'Note slices') {

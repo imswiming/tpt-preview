@@ -50,6 +50,7 @@ const ModRack = (() => {
     const sound = soundOf(track) || {};
     if (key === 'pitch') return 0;
     if (key === 'level') return 1;
+    if (track.instrument === 'Morph') return sound.values?.[key] ?? Morph.DEFAULTS[key] ?? 0;
     const knob = track.instrument === 'Sampler' && Midi.samplerKnob(key);
     if (knob) return knob.get(sound) ?? knob.home;
     if (key.startsWith('drum:')) {
