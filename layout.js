@@ -36,6 +36,20 @@ function setHeight(key, px) {
   if (typeof key === 'string') layout.heights[key] = px;
   else key.height = px;
 }
+// While the wheel turns, the lanes are only stretched (CSS): nothing is drawn again until it has
+// been still a moment, and then a picture to a task, so the mouse and keys are answered in between.
+// (`window.sizingTracks` holds back the other drawing that follows a change of size.)
+let sizeTimer = 0, sizeRun = 0;
+function stretchLanes() {
+  for (const canvas of document.querySelectorAll('#lanes canvas[data-index]')) {
+    const track = state.tracks[Number(canvas.dataset.index)];
+    const h = track && !track.fold && (track.height || layout.heights.track);
+    if (!h) continue;
+    canvas.style.setProperty('height', `${h}px`, 'important');
+    canvas.closest('.lane').style.setProperty('--track-h', `${h}px`);
+  }
+  if (layout.heights.output && !state.masterTrack.fold) $('output').style.setProperty('height', `${layout.heights.output}px`, 'important');
+}
 function easeSizes() {
   sizingFrame = 0;
   for (const [key, to] of [...sizing]) {
@@ -43,16 +57,34 @@ function easeSizes() {
     setHeight(key, Math.round(next));
     if (next === to) sizing.delete(key);
   }
-  applySizes();
-  for (const canvas of document.querySelectorAll('#lanes canvas[data-index]')) {
-    const track = state.tracks[Number(canvas.dataset.index)];
-    if (!track || !track.height || track.fold) continue;
-    canvas.style.setProperty('height', `${track.height}px`, 'important');
-    canvas.closest('.lane').style.setProperty('--track-h', `${track.height}px`);
-  }
-  paintTimeline(); // (in this same frame, so nothing is seen stretched or blank)
+  stretchLanes();
   if (sizing.size) sizingFrame = requestAnimationFrame(easeSizes);
-  else { keepLayout(); lanes(); redraw(); }
+  else { clearTimeout(sizeTimer); sizeTimer = setTimeout(settleSizes, 150); }
+}
+// The sizes made the usual way (the style sheet), and everything drawn again at them.
+async function settleSizes() {
+  window.sizingTracks = false;
+  const mine = ++sizeRun;
+  applySizes();
+  $('output').style.removeProperty('height');
+  for (const canvas of document.querySelectorAll('#lanes canvas[data-index]')) {
+    if (state.tracks[Number(canvas.dataset.index)]?.height) continue;
+    canvas.style.removeProperty('height');
+    canvas.closest('.lane').style.removeProperty('--track-h');
+  }
+  keepLayout();
+  fitted = roomNow();
+  fitSpectrum(true);
+  if (!state.tracks.length) return;
+  const lanesSeen = [...document.querySelectorAll('#lanes canvas[data-index]')];
+  const curves = typeof autoCanvases === 'undefined' ? [] : [...autoCanvases].filter(([canvas]) => canvas.isConnected);
+  const pictures = [paintRuler, drawOutput, drawGap, ...lanesSeen.map((canvas) => () => canvas.isConnected && paintLanes(canvas)),
+    ...curves.map(([canvas, d]) => () => canvas.isConnected && d.editor.repaint()), drawCurves, drawSpectrogram, drawEq, drawSpectrum, drawRoll];
+  for (const picture of pictures) {
+    await new Promise((done) => setTimeout(done));
+    if (mine !== sizeRun) return; // (the wheel turned again)
+    try { picture(); } catch (e) { console.error(e); }
+  }
 }
 document.addEventListener('wheel', (event) => {
   // (Knobs and menus in a header don't take the wheel: scrolling to size the tracks must not stop on one.)
@@ -116,7 +148,12 @@ document.addEventListener('wheel', (event) => {
     sizeMaster();
   }
   if (folded) { keepLayout(); applySizes(); lanes(); redraw(); }
-  if (sizing.size && !sizingFrame) sizingFrame = requestAnimationFrame(easeSizes);
+  if (sizing.size) {
+    window.sizingTracks = true;
+    sizeRun++; // (a repaint under way is given up)
+    clearTimeout(sizeTimer);
+    if (!sizingFrame) sizingFrame = requestAnimationFrame(easeSizes);
+  }
 }, { capture: true, passive: false });
 
 // The graph whose bottom border is under the pointer.
@@ -283,7 +320,7 @@ applyOrder();
 // The spectrum under the tracks takes the room they leave above the Master. With too little left to
 // show anything it starts below the Master instead (a wheel turn brings it up), and the room keeps
 // its beat lines rather than showing a sliver of an empty panel.
-function fitSpectrum() {
+function fitSpectrum(quiet) {
   const panel = $('spectrumLane'), canvas = $('spectrum');
   let above = 0;
   for (const el of $('editor').children) {
@@ -297,11 +334,13 @@ function fitSpectrum() {
   // (A height set by hand is kept.)
   const height = !short && room >= 90 && !layout.heights.spectrum ? `${Math.min(380, room - 1)}px` : '';
   if (canvas.style.height !== height) canvas.style.height = height;
-  draw();
+  if (!quiet) draw();
 }
 let fitted = '';
+const roomNow = () => ['main', 'lanes', 'curvesPanel', 'outputLane'].map((id) => $(id).offsetHeight).join() + $('spectrumLane').hidden + $('editor').hidden;
 const roomChanged = new ResizeObserver(() => {
-  const now = ['main', 'lanes', 'curvesPanel', 'outputLane'].map((id) => $(id).offsetHeight).join() + $('spectrumLane').hidden + $('editor').hidden;
+  if (window.sizingTracks) return;
+  const now = roomNow();
   if (now !== fitted) { fitted = now; fitSpectrum(); }
 });
 for (const id of ['main', 'lanes', 'curvesPanel', 'outputLane', 'spectrumLane']) roomChanged.observe($(id));

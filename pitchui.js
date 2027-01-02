@@ -95,7 +95,7 @@ const PitchUI = (() => {
     };
 
     const paint = () => {
-      if (!canvas.clientWidth) return;
+      if (!canvas.clientWidth || (opts.bare && window.sizingTracks)) return;
       const ratio = window.devicePixelRatio || 1, { w, h } = size(), g = canvas.getContext('2d'), points = get(), v = shownView();
       if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) { canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio); }
       g.setTransform(ratio, 0, 0, ratio, 0, 0);

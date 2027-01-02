@@ -1335,6 +1335,7 @@ function paintTimeline() {
   if (state.tracks.length && typeof WaveView !== 'undefined') WaveView.painted();
 }
 function paint() {
+  if (window.sizingTracks) return; // (the lanes are only stretched: layout.js draws when they stop)
   // With nothing loaded there is only the tempo to show. (A frame can come before every script has.)
   if (state.tracks.length) for (const picture of [drawSpectrum, drawEq, drawRoll]) Frame.ask(picture);
   Frame.ask(paintTimeline);
@@ -1407,9 +1408,10 @@ function paintRuler() {
   }
 }
 
-function paintLanes() {
+// (`only`: just that lane's canvas.)
+function paintLanes(only) {
   if (!state.tracks.length) return;
-  document.querySelectorAll('#lanes canvas[data-index]').forEach((canvas) => {
+  (only ? [only] : document.querySelectorAll('#lanes canvas[data-index]')).forEach((canvas) => {
     const track = state.tracks[Number(canvas.dataset.index)];
     if (!Frame.visible(canvas, draw)) return;
     const { g, w, h } = fit(canvas);
