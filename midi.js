@@ -471,35 +471,7 @@
   const sliceSettings = (sample, n) => ({ ...SLICE_DEFAULTS, ...((sample.per || [])[n] || {}) });
   const hasPan = (sample) => !!(sample.slices && (sample.per || []).some((s) => s && s.pan));
 
-  // A piece lengthened or shortened by `ratio` without changing its pitch: overlapping windows of the
-  // sound, each taken from where the match to what came before is best (WSOLA).
-  function stretched(data, sr, ratio) {
-    if (Math.abs(ratio - 1) < 0.002 || data.length < 64) return data;
-    const grain = Math.min(data.length >> 1, Math.max(64, Math.round(0.05 * sr))), hop = grain >> 1, look = grain >> 2;
-    const out = new Float32Array(Math.round(data.length * ratio)), weight = new Float32Array(out.length);
-    const win = Float32Array.from({ length: grain }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * (i + 0.5)) / grain));
-    let prev = 0; // where the last grain was taken from, so this one can follow on from it
-    for (let o = 0, g = 0; o < out.length; o += hop, g++) {
-      let from = Math.round((o / ratio));
-      if (g) {
-        const target = prev + hop; // what would naturally come next
-        let best = from, top = -Infinity;
-        for (let d = -look; d <= look; d += 2) {
-          const c = from + d;
-          if (c < 0 || c + grain > data.length) continue;
-          let s = 0;
-          for (let i = 0; i < grain; i += 4) s += data[c + i] * (target + i < data.length ? data[target + i] : 0);
-          if (s > top) { top = s; best = c; }
-        }
-        from = best;
-      }
-      from = Math.max(0, Math.min(data.length - grain, from));
-      prev = from;
-      for (let i = 0; i < grain && o + i < out.length; i++) { out[o + i] += data[from + i] * win[i]; weight[o + i] += win[i]; }
-    }
-    for (let i = 0; i < out.length; i++) if (weight[i] > 1e-3) out[i] /= weight[i];
-    return out;
-  }
+  const Play = () => root.SamplePlay || require('./sampleplay.js');
 
   // Two poles of low-pass or high-pass, run over the piece in place.
   function filtered(data, sr, kind, hz) {
@@ -524,17 +496,18 @@
   // read at the note's speed.
   function slicePiece(sample, n, bpm) {
     const s = sliceSettings(sample, n), from = sample.slices[n], to = sample.slices[n + 1];
-    const first = Math.floor(from * sample.data.length), span = Math.max(2, Math.floor(to * sample.data.length) - first);
+    const width = to - from, a = from + width * (s.from || 0), b = from + width * (s.to ?? 1);
+    const first = Math.floor(a * sample.data.length), span = Math.max(2, Math.floor(b * sample.data.length) - first);
     const ratio = 2 ** ((s.semis + s.fine / 100) / 12);
     let piece = sample.data.slice(first, first + span);
     if (s.reverse) piece.reverse();
     const beat = (60 / bpm) * sample.sr;
     let longer = s.fitBeats ? (s.fitBeats * beat) / span : s.stretch;
     if (s.keepLength) longer *= ratio;
-    piece = stretched(piece, sample.sr, longer);
+    piece = Play().stretched(piece, sample.sr, longer);
     if (s.highpass > 25) filtered(piece, sample.sr, 'high', s.highpass);
     if (s.lowpass < 19000) filtered(piece, sample.sr, 'low', s.lowpass);
-    return piece;
+    return s.pingpong && !s.loop ? Play().thereAndBack(piece) : piece;
   }
 
   // A loudness curve drawn in place of an attack and what follows it: [ms, level 0 to 1, bend, lfo].
@@ -566,26 +539,18 @@
     let piece = (sample.pieces && sample.pieces[n]) || c.made.get(n);
     if (!piece) c.made.set(n, (piece = slicePiece(sample, n, c.bpm)));
     const step = (sample.sr / sr) * ratio, once = Math.floor((piece.length - 1) / step);
-    const rise = Math.max(1, Math.round((s.attack ?? sample.attack ?? 0.002) * sr)), keep = Math.round(s.hold * sr), sink = Math.max(1, Math.round(s.decay * sr));
+    let rise = Math.max(1, Math.round((s.attack ?? sample.attack ?? 0.002) * sr));
+    const keep = Math.round(s.hold * sr), sink = Math.max(1, Math.round(s.decay * sr));
     const fall = Math.max(1, Math.round((s.release ?? sample.release ?? 0.05) * sr));
     // A looping slice goes on for as long as the note is held, whatever the mode.
     const mode = s.loop ? 'loop' : sample.mode || 'once', total = s.loop ? held + fall : mode === 'once' ? once : Math.min(once, held + fall);
     const stop = mode === 'once' ? total : Math.min(held, Math.max(0, total - fall));
     const where = bend && travel(bend, step);
     const own = drawnEnv(s.env || sample.env, sr, c.bpm);
-    // The loop: from loopStart to loopEnd of the piece. Each time round, its first `xf` samples are
-    // faded in over the material just before the loop's end, which is what would have come next, so
-    // there is no click at the join.
-    const ls = Math.min(piece.length - 10, Math.floor(s.loopStart * piece.length)), le = Math.max(ls + 8, Math.min(piece.length - 1, Math.floor(s.loopEnd * piece.length)));
-    const L = le - ls, xf = Math.max(0, Math.min(Math.round((s.xfadeMs / 1000) * sample.sr), L >> 1)), P = L - xf;
-    const lin = (q) => { const k = Math.max(0, Math.min(piece.length - 2, Math.floor(q))), f = Math.max(0, Math.min(1, q - k)); return piece[k] * (1 - f) + piece[k + 1] * f; };
-    const read = (q) => {
-      if (!s.loop || q < ls) return lin(q);
-      const k = Math.floor((q - ls) / P), m = q - ls - k * P;
-      if (k === 0 || m >= xf) return lin(ls + m);
-      const a = m / xf;
-      return lin(ls + m) * Math.sin((a * Math.PI) / 2) + lin(le - xf + m) * Math.cos((a * Math.PI) / 2);
-    };
+    const read = Play().reader(piece, sample.sr, s, !!s.pingpong);
+    // A very short piece keeps its level: its ramps take no more than a quarter of it each.
+    const edge = s.tight ? Math.max(1, Math.min(fall, 0.005 * sr, total >> 2)) : Math.min(fall, 0.005 * sr);
+    if (s.tight) rise = Math.max(1, Math.min(rise, total >> 2));
     const gain = 10 ** (((sample.gainDb || 0) + s.volDb) / 20);
     const angle = ((s.pan + 1) * Math.PI) / 4, left = gain * Math.SQRT2 * Math.cos(angle), right = gain * Math.SQRT2 * Math.sin(angle);
     return {
@@ -593,7 +558,7 @@
       run(outL, outR, base, a, b) {
         for (let i = a, j = at + a - base; i < b; i++, j++) {
           const v = s.loop ? read(where ? where(i) : i * step) : (() => { const p = where ? where(i) : i * step, k = Math.floor(p), f = p - k; return (piece[k] || 0) * (1 - f) + (piece[k + 1] || 0) * f; })();
-          let env = Math.min(1, own ? 1 : i / rise, (total - i) / Math.min(fall, 0.005 * sr));
+          let env = Math.min(1, own ? 1 : i / rise, (total - i) / edge);
           if (own) env *= own(i, stop);
           else if (i >= keep + rise) env *= s.sustain + (1 - s.sustain) * Math.max(0, 1 - (i - keep - rise) / sink);
           if (i >= stop) env *= Math.max(0, 1 - (i - stop) / fall);
@@ -602,6 +567,25 @@
         }
       },
     };
+  }
+
+  // A whole sound (or a pad's) with playback settings of its own, `sample.play`: played as a slice
+  // with those settings, which is pitched from the root note.
+  const playedPieces = new WeakMap(); // recording -> settings -> the piece made from it
+  function playedVoice(c, at, held, pitch, sample, gl) {
+    const p = { ...Play().DEFAULTS, ...sample.play };
+    const per = { loopStart: p.loopStart, loopEnd: p.loopEnd, xfadeMs: p.xfadeMs, stretch: p.stretch, keepLength: p.keepLength, tight: 1,
+      semis: pitch - sample.root + p.semis, fine: p.fine, reverse: p.dir === 1 ? 1 : 0, pingpong: p.dir === 2 ? 1 : 0, loop: sample.mode === 'loop' ? 1 : 0 };
+    let kept = playedPieces.get(sample.data);
+    if (!kept) playedPieces.set(sample.data, (kept = new Map()));
+    const key = [sample.start, sample.end, sample.sr, per.reverse, per.pingpong, per.loop, per.stretch, per.keepLength ? `${per.semis}/${per.fine}/${per.stretch}` : ''].join('|');
+    let made = kept.get(key);
+    const as = { ...sample, slicing: 'off', slices: [sample.start, sample.end], per: [per], pieces: null, play: null };
+    if (!made) {
+      if (kept.size > 60) kept.clear();
+      kept.set(key, (made = slicePiece(as, 0, c.bpm)));
+    }
+    return slicedVoice({ ...c, sample: as, made: new Map([[0, made]]) }, at, held, 0, gl);
   }
 
   // A recording played back faster or slower to reach the note.
@@ -614,7 +598,10 @@
     let { data, root = 60, start = 0, end = 1, attack = 0.002, release = 0.05, gainDb = 0, mode = 'held' } = sample;
     if (sample.slicing === 'pads') { // each note has a sound of its own, at its own speed
       const pad = sample.pads[pitch - SLICE_BASE];
-      return pad ? samplerVoice(c, at, held, pitch, { ...sample, slicing: 'off', slices: null, data: pad.data, sr: pad.sr, root: pitch, start: 0, end: 1 }) : null;
+      if (!pad) return null;
+      const own = pad.play || {};
+      return samplerVoice(c, at, held, pitch, { ...sample, slicing: 'off', slices: null, data: pad.data, sr: pad.sr, root: pitch, start: own.start ?? 0, end: own.end ?? 1,
+        play: pad.play, mode: own.loop ? 'loop' : sample.mode });
     }
     if (sample.slices) { // each note has its own piece, at its own speed
       const n = pitch - SLICE_BASE;
@@ -623,6 +610,7 @@
       [start, end] = [sample.slices[n], sample.slices[n + 1]];
       root = pitch;
     }
+    if (!sample.slices && !Play().plain(sample.play)) return playedVoice(c, at, held, pitch, { ...sample, data, root, start, end, attack, release, gainDb, mode }, gl);
     const first = Math.floor(start * data.length), span = Math.max(2, Math.floor(end * data.length) - first);
     const step = (sample.sr / sr) * 2 ** ((pitch - root) / 12);
     // How long one pass lasts (bent down in pitch, as much longer as it could be).

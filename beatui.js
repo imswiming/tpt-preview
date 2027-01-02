@@ -275,9 +275,22 @@ const BeatUI = (() => {
       ...(list.length > 1 ? [make('button', { textContent: 'Delete', title: 'Takes the layer shown off this pad', onclick: () => removeLayer(ch, at) })] : []),
       pick), ch);
   }
+  // A sample layer's playback editor: the same one the sampler has.
+  function layerEdit(c) {
+    const ch = chosen, at = current(), part = () => (at ? chans()[ch].layers[at - 1] : chans()[ch]);
+    const after = () => { hear(ch); wave(); };
+    return SampleEdit.panel({
+      data: c.data, sr: c.rate, className: 'layerWave', pitch: 'tune',
+      get: (k) => (k === 'semis' ? part().tune : part()[k]),
+      set: (k, v) => editLayer(ch, at, (x) => { x[k === 'semis' ? 'tune' : k] = v; }),
+      loop: { get: () => !!part().loop, set: (on) => editLayer(ch, at, (x) => { x.loop = on ? 1 : 0; }) },
+      done: () => { after(); show(); },
+    });
+  }
+
   function sampleKnobs(c, s, group) {
     const ms = (v) => (v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${v.toFixed(0)} ms`);
-    return [group(`Sample: ${c.name}`, s('Tune', 'tune', -36, 36, { show: (v) => `${v.toFixed(1)} st` }), s('Start', 'start', 0, 0.99, { show: (v) => `${Math.round(v * 100)}%` }),
+    return [group(`Sample: ${c.name}`, s('Tune', 'tune', -36, 36, { show: (v) => `${v.toFixed(1)} st` }), ...(c.data && c.data.length > 1 ? [layerEdit(c)] : []),
       s('Attack', 'attack', 0, 1500, { show: ms }), s('Decay', 'decay', 0, 5000, { show: (v) => (v ? ms(v) : 'All') }),
       s('Level', 'level', -36, 12, { show: (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB` }), s('Pan', 'pan', -1, 1, { show: (v) => (v ? `${v < 0 ? 'L' : 'R'} ${Math.round(Math.abs(v) * 100)}` : 'C') }))];
   }

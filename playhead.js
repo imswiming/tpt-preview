@@ -53,10 +53,27 @@ const Playhead = (() => {
       natural = ((to - from) * s.data.length) / s.sr;
       if (s.natural) long = natural;
     }
+    // Playback settings of its own: trimmed, turned round, looped.
+    const set = pads ? s.pads[n].play : s.slices ? (slice && slice(n)) : s.play;
+    if (set && s.slices && !pads) {
+      const a = from, width = to - from;
+      from = a + width * (set.from || 0), to = a + width * (set.to ?? 1);
+    } else if (pads && set) from = set.start ?? 0, to = set.end ?? 1;
+    const turns = set ? { dir: set.dir ?? (set.pingpong ? 2 : set.reverse ? 1 : 0), loop: s.mode === 'loop' || set.loop ? 1 : 0, loopStart: set.loopStart ?? 0, loopEnd: set.loopEnd ?? 1 } : null;
+    if (turns && !s.slices || pads && set) {
+      speed *= 2 ** ((set.semis || 0) / 12 + (set.fine || 0) / 1200);
+      natural *= (pads ? to - from : 1) * (set.stretch || 1);
+      if (set.keepLength) long = natural;
+    } else if (turns && (set.from || set.to !== undefined)) natural = ((to - from) * s.data.length) / s.sr, long = long === null ? null : natural * (set.stretch || 1);
     long = long ?? natural / speed;
     const tail = s.release ?? 0.05;
-    const lasts = s.mode === 'once' ? long : s.mode === 'loop' ? held + tail : Math.min(long, held + tail);
+    const looping = s.mode === 'loop' || !!(turns && turns.loop), whole = turns && turns.dir === 2 && !looping ? 2 * long : long;
+    const lasts = looping ? held + tail : s.mode === 'once' ? whole : Math.min(whole, held + tail);
     if (!(t < Math.max(LEAST, lasts))) return null;
+    if (turns) {
+      const SP = typeof SamplePlay !== 'undefined' ? SamplePlay : require('./sampleplay.js');
+      return { n, from, to, at: from + (to - from) * SP.place(turns, long > 0 ? t / long : 0) };
+    }
     let part = long > 0 ? (s.mode === 'loop' ? (t / long) % 1 : Math.min(1, t / long)) : 0;
     if (reverse) part = 1 - part;
     return { n, from, to, at: from + (to - from) * part };

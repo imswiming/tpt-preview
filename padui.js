@@ -62,7 +62,7 @@ const PadUI = (() => {
     const section = make('section', { className: 'device stack' }, make('div', { className: 'title', textContent: `Pad ${i + 1} layers` }), body);
     const sr = state.sr;
 
-    const put = (layers, data) => (sample.pads[i] = { data, sr, name: layers.length > 1 ? `${layers[0].name} +${layers.length - 1}` : layers[0].name, layers });
+    const put = (layers, data) => { const play = sample.pads[i]?.play; return (sample.pads[i] = { data, sr, name: layers.length > 1 ? `${layers[0].name} +${layers.length - 1}` : layers[0].name, layers, ...(play ? { play } : {}) }); };
     // With the song stopped a change is heard by playing the pad (while it plays, the next hit has it).
     const hear = (now) => {
       if (source || !sample.pads[i] || (!now && performance.now() - heardAt < 350)) return;

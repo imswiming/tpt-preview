@@ -92,6 +92,8 @@
   const SAMPLE = { sample: true, tune: 0, start: 0, attack: 0, decay: 0, level: 0, pan: 0 };
   function sampleHit(layer, velocity, sr) {
     const c = { ...SAMPLE, ...layer }, data = c.data || new Float32Array(0), soft = 1 - clamp(velocity, 0, 1);
+    const SP = root.SamplePlay || require('./sampleplay.js');
+    if (!SP.plain(c) || (c.end ?? 1) < 1) return playedHit(SP, c, data, velocity, sr);
     const from = clamp(c.start, 0, 1) * data.length, step = (c.rate / sr) * 2 ** (c.tune / 12);
     const whole = Math.max(0, Math.floor((data.length - from) / step));
     const long = Math.max(1, Math.min(whole, 10 * sr, c.decay > 0 ? Math.round(((c.attack + c.decay) / 1000 + 0.01) * sr) : Infinity));
@@ -101,6 +103,26 @@
       const at = from + i * step, j = Math.floor(at), a = data[j] || 0, t = i / sr;
       const shape = c.decay > 0 ? envelope(0, t, c.attack, c.decay) : Math.min(1, c.attack > 0 ? (t * 1000) / c.attack : 1);
       const v = (a + ((data[j + 1] ?? a) - a) * (at - j)) * shape * gain * Math.min(1, (long - i) / fade);
+      L[i] = v * left;
+      R[i] = v * right;
+    }
+    return { l: L, r: R };
+  }
+  // A sample layer with playback settings of its own. Looped, it goes on for as long as its attack and
+  // decay (a second where the decay is all of it).
+  function playedHit(SP, c, data, velocity, sr) {
+    const s = { ...SP.DEFAULTS, ...c }, soft = 1 - clamp(velocity, 0, 1), ratio = 2 ** (c.tune / 12 + s.fine / 1200);
+    const piece = data.length > 1 ? SP.piece(data, c.rate, clamp(c.start, 0, 1), clamp(c.end ?? 1, 0, 1), s, ratio) : new Float32Array(2);
+    const read = SP.reader(piece, c.rate, s), step = (c.rate / sr) * ratio;
+    const whole = s.loop ? (c.decay > 0 ? Infinity : sr) : Math.max(1, Math.floor((piece.length - 1) / step));
+    const long = Math.max(1, Math.min(whole, 10 * sr, c.decay > 0 ? Math.round(((c.attack + c.decay) / 1000 + 0.01) * sr) : Infinity));
+    const L = new Float32Array(long), R = new Float32Array(long), gain = 10 ** (c.level / 20) * (1 - 0.5 * soft);
+    const left = Math.min(1, 1 - c.pan), right = Math.min(1, 1 + c.pan);
+    const fade = Math.max(1, Math.min(Math.round(0.004 * sr), long >> 2)), rise = s.tight ? Math.max(1, Math.min(Math.round(0.001 * sr), long >> 2)) : 1;
+    for (let i = 0; i < long; i++) {
+      const t = i / sr;
+      const shape = c.decay > 0 ? envelope(0, t, c.attack, c.decay) : Math.min(1, c.attack > 0 ? (t * 1000) / c.attack : 1);
+      const v = read(i * step) * shape * gain * Math.min(1, (long - i) / fade, (i + 1) / rise);
       L[i] = v * left;
       R[i] = v * right;
     }

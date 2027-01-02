@@ -328,7 +328,8 @@ function samplerControls(track) {
       audition(track, sample.slices ? Midi.SLICE_BASE : sample.root);
     };
   };
-  if (!padded(sample)) requestAnimationFrame(() => drawSample(canvas, sample));
+  const one = !padded(sample) && !sample.slices;
+  if (!padded(sample) && !one) requestAnimationFrame(() => drawSample(canvas, sample));
 
   const root = make('select');
   for (let p = 24; p <= 96; p++) root.add(new Option(noteName2(p), p));
@@ -342,6 +343,19 @@ function samplerControls(track) {
   for (const [value, text] of [['off', 'One sound across the keys'], ['hits', 'Transient: slice at each hit'], ['8', 'Slice into 8'], ['16', 'Slice into 16'], ['32', 'Slice into 32'], ['pads', 'Multisample: a sound per pad']]) chop.add(new Option(text, value));
   chop.value = sample.slicing;
   chop.onchange = () => setSlicing(track, chop.value);
+  // With one sound across the keys, its playback editor stands in place of the plain waveform.
+  const wholeEdit = () => {
+    const own = () => (sample.play = sample.play || {});
+    return SampleEdit.panel({
+      data: sample.data, sr: sample.sr, className: 'sampleWave', pitch: 'root',
+      get: (k) => (k === 'start' || k === 'end' ? sample[k] : sample.play?.[k]),
+      set: (k, v) => { if (k === 'start' || k === 'end') sample[k] = v; else own()[k] = v; },
+      loop: { get: () => sample.mode === 'loop', set: (on) => { sample.mode = on ? 'loop' : 'held'; } },
+      root: { get: () => sample.root, set: (v) => { sample.root = v; } },
+      moved: () => instrumentMoved(track, sample.root),
+      done: () => { notesChanged(track); audition(track, sample.root); root.value = sample.root; mode.value = sample.mode; },
+    });
+  };
   const slider = (key, label, min, max, step, show) => {
     const input = make('input', { type: 'range', min, max, step });
     input.value = sample[key];
@@ -414,15 +428,42 @@ function samplerControls(track) {
     });
     return [make('div', { className: 'actions' }, randomise, reset),
       make('small', { textContent: `Slice ${i + 1}: click a pad to choose another.` }),
+      sliceEdit(i, mine, done),
       dial('semis', 'Pitch', -24, 24, 1, (v) => `${st(v)} st`), dial('fine', 'Fine tune', -100, 100, 1, (v) => `${st(v)} ct`),
-      make('label', {}, 'Time', fit), dial('stretch', 'Stretch', 0.25, 4, 0.01, (v) => `×${v}`), tick('keepLength', 'Keep length when pitched', 'Pitch changes without the slice getting shorter or longer'), tick('reverse', 'Reverse', 'Plays this slice backwards'),
-      tick('loop', 'Loop while held', 'Repeats this slice for as long as the note is held, with a crossfade at the join'),
-      dial('loopStart', 'Loop from', 0, 0.95, 0.01, (v) => `${Math.round(v * 100)}%`, 'Where in the slice the loop begins'), dial('loopEnd', 'Loop to', 0.05, 1, 0.01, (v) => `${Math.round(v * 100)}%`, 'Where in the slice the loop ends'),
-      dial('xfadeMs', 'Crossfade', 0, 500, 1, (v) => `${v} ms`, 'How long the end of the loop is blended into its start'),
+      make('label', {}, 'Time', fit),
       dial('attack', 'Attack', 0, 0.5, 0.001, ms, sample.attack ?? 0.002), dial('hold', 'Hold', 0, 1, 0.005, ms), dial('decay', 'Decay', 0, 2, 0.005, ms),
       dial('sustain', 'Sustain', 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`), dial('release', 'Release', 0.005, 2, 0.005, ms, sample.release ?? 0.05),
       dial('highpass', 'High-pass', 20, 4000, 1, (v) => `${v} Hz`), dial('lowpass', 'Low-pass', 200, 20000, 1, (v) => `${v} Hz`),
       dial('volDb', 'Volume', -36, 12, 0.5, (v) => `${v} dB`), dial('pan', 'Pan', -1, 1, 0.01, (v) => (v === 0 ? 'C' : v < 0 ? `L${Math.round(-v * 100)}` : `R${Math.round(v * 100)}`)), drawn];
+  };
+  // One slice's playback: trimmed inside the slice, turned, looped, stretched.
+  const sliceEdit = (i, mine, done) => {
+    const first = Math.floor(sample.slices[i] * sample.data.length), last = Math.max(first + 2, Math.floor(sample.slices[i + 1] * sample.data.length));
+    const own = () => (sample.per || [])[i] || {};
+    const names = { start: 'from', end: 'to' };
+    return SampleEdit.panel({
+      data: sample.data.subarray(first, last), sr: sample.sr, className: 'sliceWave',
+      get: (k) => (k === 'dir' ? (own().pingpong ? 2 : own().reverse ? 1 : 0) : own()[names[k] || k] ?? (k === 'xfadeMs' ? Midi.SLICE_DEFAULTS.xfadeMs : undefined)),
+      set: (k, v) => {
+        if (k === 'dir') Object.assign(mine(), { reverse: v === 1 ? 1 : 0, pingpong: v === 2 ? 1 : 0 });
+        else mine()[names[k] || k] = v;
+      },
+      loop: { get: () => !!own().loop, set: (on) => { mine().loop = on ? 1 : 0; } },
+      moved: () => instrumentMoved(track, Midi.SLICE_BASE + i), done,
+    });
+  };
+  // A pad's: its tuning too, as each plays its own recording.
+  const padEdit = () => {
+    const i = sample.sel || 0, pad = padded(sample) ? sample.pads[i] : null;
+    if (!pad) return [];
+    const own = () => (pad.play = pad.play || {});
+    const played = () => Midi.SLICE_BASE + i;
+    return [make('small', { textContent: `Pad ${i + 1} playback: click a pad to choose another.` }), SampleEdit.panel({
+      data: pad.data, sr: pad.sr, className: 'padWave', pitch: 'tune',
+      get: (k) => pad.play?.[k], set: (k, v) => { own()[k] = v; },
+      loop: { get: () => !!pad.play?.loop, set: (on) => { own().loop = on ? 1 : 0; } },
+      moved: () => instrumentMoved(track, played()), done: () => { notesChanged(track); audition(track, played()); },
+    })];
   };
   const sensitivity = sample.slicing === 'hits' ? [make('label', { title: 'How easily a hit is found: higher cuts more slices' }, 'Sensitivity ',
     Object.assign(make('input', { type: 'range', min: 0.05, max: 1, step: 0.01 }), { knobDefault: 0.6, value: sample.sens ?? 0.6, onchange(e) { sample.sens = Number(e.target.value); sample.per = null; cut(sample); notesChanged(track); showChain(); showRoll(); } }))] : [];
@@ -439,10 +480,10 @@ function samplerControls(track) {
     release: { ms: () => sample.release * 1000, set: (v) => { sample.release = Math.min(2, Math.max(0.005, v / 1000)); } },
     moved: () => instrumentMoved(track, played()), done: () => { notesChanged(track); audition(track, played()); },
   });
-  return [actions, make('small', { textContent: about }), ...(padded(sample) ? [] : [canvas]), ...(sliced(track) ? [make('button', { className: 'stepPads', textContent: BeatUI.showing(track) ? 'Normal pads' : 'Step pads', title: 'The slices as drum machine sounds, with a step sequencer', onclick: () => (BeatUI.showing(track) ? BeatUI.close() : BeatUI.open(track)) }), drumPads(track)] : []),
-    make('label', {}, 'Mode ', chop), ...(sliced(track) ? [] : [make('label', {}, 'Root note ', root)]), make('label', {}, 'Plays ', mode),
+  return [actions, make('small', { textContent: about }), ...(padded(sample) ? [] : one ? [wholeEdit()] : [canvas]), ...(sliced(track) ? [make('button', { className: 'stepPads', textContent: BeatUI.showing(track) ? 'Normal pads' : 'Step pads', title: 'The slices as drum machine sounds, with a step sequencer', onclick: () => (BeatUI.showing(track) ? BeatUI.close() : BeatUI.open(track)) }), drumPads(track)] : []),
+    make('label', {}, 'Mode ', chop), ...(sliced(track) || one ? [] : [make('label', {}, 'Root note ', root)]), make('label', {}, 'Plays ', mode),
     slider('attack', 'Attack', 0, 0.5, 0.001, ms), slider('release', 'Release', 0.005, 2, 0.005, ms),
-    slider('gainDb', 'Level', -36, 12, 0.5, (v) => `${v} dB`), ...(sample.natural ? [] : [whole]), ...sensitivity, ...perSlice(),
+    slider('gainDb', 'Level', -36, 12, 0.5, (v) => `${v} dB`), ...(sample.natural ? [] : [whole]), ...sensitivity, ...perSlice(), ...padEdit(),
     ...(padded(sample) || sample.slices ? [] : [ResynthUI.samplerControls(track)])];
 }
 
