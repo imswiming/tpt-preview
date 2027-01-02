@@ -541,7 +541,7 @@ function effectDevice(track, fx, index) {
     });
     return plus;
   };
-  const title = make('div', { className: 'title', draggable: true, title: 'Drag to move it in the chain' },
+  const title = make('div', { className: 'title' },
     make('label', {}, on, def.name),
     make('span', { className: 'order' },
       // On a wired chain the cables say what comes first.
@@ -614,9 +614,7 @@ function effectDevice(track, fx, index) {
   if (modules) body.append(modules);
   if (targets.length) body.append(ModRack.panel(track, device, targets));
   const section = make('section', { className: `device fx${fx.type === 'duck' || fx.type === 'vst' || fx.type === 'flanger' || fx.type === 'bandsplit' || fx.type === 'trash' || fx.type === 'transient' || fx.type === 'multiband' || fx.type === 'compressor' || fx.type === 'fshift' ? ' wide' : fx.type === 'reverb' ? ' reverbDevice' : fx.type === 'graph' ? ' graphDevice' : def.looks ? ` spectrumDevice${fx.pin ? ' pinned' : ''}` : ''}${fx.on ? '' : ' off'}` }, title, body);
-  title.ondragstart = (e) => e.dataTransfer.setData('text/fx', String(index));
-  section.ondragover = (e) => { if (e.dataTransfer.types.includes('text/fx')) e.preventDefault(); };
-  section.ondrop = (e) => { e.preventDefault(); moveEffect(track, Number(e.dataTransfer.getData('text/fx')), index); };
+  FxDrag.device(section, title, track, fx);
   return section;
 }
 

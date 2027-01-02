@@ -45,7 +45,6 @@
   #spectrum { height: 380px; }
   #gram { height: 260px; }
   .miniEq { display: block; width: 100%; min-width: 360px; height: 150px; background: #15171b; border-radius: var(--radius-s); touch-action: none; cursor: pointer; }
-  #masterMini { display: grid; gap: 6px; }
   .miniRow { display: flex; gap: 8px; align-items: flex-start; grid-column: 1 / -1; }
   .miniRow > .miniColumn { display: grid; gap: 6px; width: 360px; flex: none; }
   .bandSlot { width: 430px; flex: none; }
@@ -165,6 +164,8 @@
   .lane.folded > canvas { height: 32px; }
   #dockTabs { flex: none; display: flex; gap: 6px; align-items: center; padding: 3px 8px; background: var(--panel); border-top: 2px solid #000; }
   #dockTabs button { font-size: 12px; padding: 1px 10px; }
+  .fxDropAt { outline: 2px dashed var(--accent); outline-offset: -2px; }
+  .device > .title[draggable="true"] { cursor: grab; }
   #dockTabs small { color: var(--dim); font-size: 11px; }
   #dock { border-top: 0; }
   #chain { display: flex; gap: 3px; }
@@ -566,7 +567,6 @@
   .autoRow canvas { height: 70px; background: #101317; cursor: crosshair; touch-action: none; }
   #dock:not(.devices) > .device { display: none; }
   /* The master equalizer is shown with the Master's chain as well as among the mix devices. */
-  #dock:not(.devices):not(.onTrack) > .device.eqDevice { display: flex; }
   .pick { border: 1px solid #000; border-radius: var(--radius-s); background: #15181d; }
   .pick summary { cursor: pointer; padding: 3px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pick .list { max-height: 150px; overflow: auto; padding: 2px 6px; border-top: 1px solid #000; }
@@ -1094,13 +1094,6 @@
       <small>Or drag across the Master waveform to choose a window (up to 10 s). Shift, stretch, redraw and smooth the volume of every frequency range.</small>
     </div>
   </section>
-  <section class="device eqDevice">
-    <div class="title"><label><input id="eqOn" type="checkbox"> Equalizer</label></div>
-    <div class="body">
-      <div id="masterMini"></div>
-      <small>Double-click to add a band, drag to move it, wheel over its dot for Q.</small>
-    </div>
-  </section>
   <section class="device">
     <div class="title"><label><input id="spectral" type="checkbox"> Frequency limiter</label></div>
     <div class="body">
@@ -1222,6 +1215,7 @@
 <script src="bands.js"></script>
 <script src="sampleedit.js"></script>
 <script src="tracks.js"></script>
+<script src="fxdrag.js"></script>
 <script src="replay.js"></script>
 <script src="drumui.js"></script>
 <script src="map.js"></script>

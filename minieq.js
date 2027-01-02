@@ -34,7 +34,6 @@ function toggleLarge(fx) {
   const showing = !$('eqPanel').hidden && eq === miniHolder(fx);
   if (showing) return largeView(false);
   takeUp(fx);
-  if (!fx && !$('eqOn').checked) { $('eqOn').checked = true; $('eqOn').onchange(); }
   largeView(true);
 }
 
@@ -89,7 +88,6 @@ function makeMiniEq(fx) {
       spectral: false, threshold: 6, attack: 10, release: 100,
     });
     eq.selected = eq.bands.length - 1;
-    if (!fx && !$('eqOn').checked) { $('eqOn').checked = true; $('eqOn').onchange(); }
     eqChanged(true);
   };
 
@@ -166,7 +164,7 @@ function miniEqsNow() {
       g.fill();
       // What comes out, in blue: the same sound with this equalizer's curve on it, and with what
       // the spectral bands are doing now if this is the equalizer being worked on.
-      if (holder.bands.some((b) => b.on) && (holder.fx ? holder.fx.on : $('eqOn').checked)) {
+      if (holder.bands.some((b) => b.on) && (holder.fx ? holder.fx.on : true)) {
         const fixed = holder.bands.filter((b) => !b.spectral), moving = holder === eq ? reductionValue : null;
         const give = holder.bands.filter((b) => b.on && DSP.isDynamic(b)).map((b) => [b, b.gain - Frame.bandNow('dynamicNow', input, state.sr, b, position())]);
         const total = Frame.responses(fixed, state.sr, w);
@@ -231,7 +229,4 @@ function miniEqsNow() {
   }
 }
 
-// Ticking the master equalizer on by hand brings the large graph with it, as before.
-$('eqOn').addEventListener('change', () => { if ($('eqOn').checked) largeView(true); });
-$('masterMini').append(...makeMiniEq(null));
 new ResizeObserver(() => drawMiniEqs()).observe($('dock'));

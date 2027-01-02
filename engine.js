@@ -316,7 +316,7 @@
       },
     },
     clipper: {
-      name: 'Clipper', controls: [['thresholdDb', 'Threshold', -36, 0, 0.1, -6, ' dB'], ['softness', 'Softness', 0, 1, 0.01, 0, ''],
+      name: 'Clipper', controls: [['thresholdDb', 'Threshold', -36, 0, 0.1, 0, ' dB'], ['softness', 'Softness', 0, 1, 0.01, 0, ''],
         ['makeup', 'Make-up gain', 0, 1, 1, 0, ''], ['outDb', 'Output', -24, 12, 0.5, 0, ' dB']],
       get choices() { return { makeup: ['Off', 'On'] }; },
       stream: (DSP) => ({ process: (p, l, r) => DSP.clipper([l, r], p) }),

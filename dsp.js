@@ -2026,7 +2026,7 @@
     const y = softness > 0 ? knee + (ceiling - knee) * Math.tanh((a - knee) / (ceiling - knee)) : ceiling;
     return x < 0 ? -y : y;
   }
-  function clipper(track, { thresholdDb = -6, softness = 0, makeup = 0, outDb = 0 } = {}) {
+  function clipper(track, { thresholdDb = 0, softness = 0, makeup = 0, outDb = 0 } = {}) {
     const ceiling = 10 ** (thresholdDb / 20), gain = (makeup ? 1 / ceiling : 1) * 10 ** (outDb / 20);
     return track.map((ch) => Float32Array.from(ch, (v) => clipOne(v, ceiling, softness) * gain));
   }

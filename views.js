@@ -381,7 +381,10 @@ for (const id of ['specBlock', 'specPeak']) {
 
 // ------------------------------------------------------------------ equalizer
 
-// The graph shows one equalizer at a time: the master's, or one in the selected track's chain.
+// The graph shows one equalizer at a time: one in the Master's chain, or one in the selected track's.
+// `masterEq` is what stands in while the Master has none: it is never heard itself. A band put on it
+// (or saved in it, by a project from when the Master had a fixed equalizer) becomes an equalizer at
+// the end of the Master's chain.
 const masterEq = { bands: [], selected: -1, linear: false };
 // Whether the large graph above the tracks is wanted (see minieq.js).
 let eqBig = (() => { try { return localStorage.getItem('eq-large') !== 'off'; } catch (e) { return true; } })();
@@ -391,7 +394,24 @@ let openedEq = null; // the one asked for, when a track has several
 // What goes into an equalizer: a track's own sound, or for one in the Master's chain the whole mix.
 const inputOf = (holder) => (holder.fx && holder.track !== state.masterTrack ? holder.track.processed : made.processed);
 const eqInput = () => inputOf(eq);
-const eqIsOn = () => (eq.fx ? eq.fx.on : $('eqOn').checked);
+const eqIsOn = () => (eq.fx ? eq.fx.on : true);
+const isMasterEq = () => !eq.fx || eq.track === state.masterTrack;
+
+function adoptMasterEq() {
+  if (!masterEq.bands.length) return;
+  const held = eq === masterEq, selected = masterEq.selected;
+  // (`off`: saved with the fixed equalizer switched off.)
+  const fx = { id: newId(), type: 'graph', on: !masterEq.off, params: { bands: masterEq.bands, linear: masterEq.linear } };
+  masterEq.bands = [];
+  masterEq.selected = -1;
+  masterEq.linear = false;
+  delete masterEq.off;
+  FxDrag.transfer(fx, null, { holder: state.masterTrack }, { id: newId }); // last, on a wired chain too
+  openedEq = fx;
+  if (held) holderFor(state.masterTrack, fx).selected = selected;
+  showChain();
+  showEq();
+}
 
 // "All tracks": every equalizer drawn over the others, and any of them edited from here.
 let allEqs = false, eqPick = null; // the track being edited in that view; null is the master
@@ -413,7 +433,10 @@ function holderFor(track, fx) {
 }
 
 // Every equalizer in the scene, the master's first.
-const everyEq = () => [masterEq, ...state.tracks.flatMap((t) => t.fx.filter((f) => f.type === 'graph').map((f) => holderFor(t, f)))];
+const everyEq = () => {
+  const found = [state.masterTrack, ...state.tracks].flatMap((t) => t.fx.filter((f) => f.type === 'graph').map((f) => holderFor(t, f)));
+  return found.some((h) => h.track === state.masterTrack) ? found : [masterEq, ...found];
+};
 
 // Edit this track's equalizer (the master's for null), adding one to its chain if it has none.
 function pickEq(track) {
@@ -436,7 +459,7 @@ function eqTabs() {
     const tab = document.createElement('button');
     tab.textContent = t ? t.name : 'Master';
     tab.style.borderColor = colourOf(t);
-    tab.className = (eq.fx ? eq.track : null) === t ? 'on' : '';
+    tab.className = (isMasterEq() ? null : eq.track) === t ? 'on' : '';
     tab.onclick = () => pickEq(t);
     return tab;
   }));
@@ -445,15 +468,17 @@ function eqTabs() {
 function showEq() {
   let track = !allEqs ? state.selected : state.tracks.includes(eqPick) ? eqPick : null;
   let fx = track ? graphOf(track) : null;
-  // An equalizer in the Master's chain, when it is the one asked for.
-  if (!track && !allEqs && openedEq && state.masterTrack.fx.includes(openedEq)) { track = state.masterTrack; fx = openedEq; }
+  // No track's: the Master chain's, if it has one. (Beside a selected track with none, only one that
+  // is switched on.)
+  const master = graphOf(state.masterTrack);
+  if (!fx && master && (allEqs || !state.selected || master.on)) { track = state.masterTrack; fx = master; }
   const next = fx ? holderFor(track, fx) : masterEq;
   const changed = next !== eq;
   eq = next;
   eqTabs();
   // The master's is always there to add a band to when the Master is selected.
-  $('eqPanel').hidden = !eqBig || (!eq.fx && !$('eqOn').checked && !!state.selected);
-  $('eqWho').textContent = eq.fx ? `${eq.track.name}: equalizer` : 'Master equalizer';
+  $('eqPanel').hidden = !eqBig || (!eq.fx && !!state.selected);
+  $('eqWho').textContent = isMasterEq() ? 'Master equalizer' : `${eq.track.name}: equalizer`;
   $('eqLinear').checked = eq.linear;
   if (!changed) return;
   reductionKey = '';
@@ -780,7 +805,7 @@ function showBand() {
   }
   // Only the master's bands can be handed to a track.
   const to = state.selected;
-  $('bandToTrack').hidden = !!eq.fx;
+  $('bandToTrack').hidden = !isMasterEq();
   $('bandToTrack').disabled = !to;
   $('bandToTrack').textContent = to ? `Make on track: ${to.name}` : 'Make on track (select one first)';
 }
@@ -834,6 +859,7 @@ function showSpectralBand(band) {
 
 // `done` is false while dragging, so the audio is only rebuilt on release.
 function eqChanged(done) {
+  adoptMasterEq();
   showBand();
   eqLive = !done;
   if (done && rendering) { eqLive = true; rendering.then(() => { eqLive = false; draw(); }); }
@@ -894,8 +920,6 @@ $('eq').ondblclick = (event) => {
     spectral: false, threshold: 6, attack: 10, release: 100,
   });
   eq.selected = eq.bands.length - 1;
-  // In "All tracks" a band added to a switched-off master would be silent.
-  if (allEqs && !eq.fx && !$('eqOn').checked) { $('eqOn').checked = true; $('eqOn').onchange(); }
   eqChanged(true);
 };
 
@@ -906,11 +930,12 @@ document.addEventListener('pointerdown', (event) => {
   if (event.target === $('eq') || !event.target.closest) return;
   carried = null;
   const lane = event.target.closest('#lanes .lane');
-  if (!band || !lane || !masterEq.bands.includes(band)) return;
+  const from = graphOf(state.masterTrack)?.params.bands;
+  if (!band || !lane || !from?.includes(band)) return;
   const track = state.tracks[[...$('lanes').children].indexOf(lane)];
   if (!track) return;
-  masterEq.bands.splice(masterEq.bands.indexOf(band), 1);
-  masterEq.selected = -1;
+  from.splice(from.indexOf(band), 1);
+  holderFor(state.masterTrack, graphOf(state.masterTrack)).selected = -1;
   if (!graphOf(track)) track.fx.push(newEffect('graph'));
   const to = holderFor(track, graphOf(track));
   to.bands.push(band);
@@ -929,7 +954,7 @@ document.addEventListener('pointerdown', (event) => {
 $('eq').onpointerdown = (event) => {
   const p = reachFor(event);
   eq.selected = p.hit;
-  carried = !eq.fx && p.hit >= 0 ? eq.bands[p.hit] : null;
+  carried = isMasterEq() && p.hit >= 0 ? eq.bands[p.hit] : null;
   if (carried) status('Click a track to move this band to it.');
   eqChanged(false);
   if (p.hit < 0) return;
@@ -1015,9 +1040,9 @@ for (const [id, key] of [['bandType', 'type'], ['bandSlope', 'slope'], ['bandFre
 $('bandRemove').onclick = removeBand;
 $('bandToTrack').onclick = () => {
   const band = eq.bands[eq.selected], track = state.selected;
-  if (!band || eq.fx || !track) return;
-  masterEq.bands.splice(eq.selected, 1);
-  masterEq.selected = -1;
+  if (!band || !isMasterEq() || !track) return;
+  eq.bands.splice(eq.selected, 1);
+  eq.selected = -1;
   // The equalizer at the end of the chain takes it; if something else is last, one is added there.
   let fx = track.fx[track.fx.length - 1];
   if (!fx || fx.type !== 'graph') track.fx.push((fx = newEffect('graph')));
@@ -1037,8 +1062,6 @@ $('bandComp').onchange = () => {
   const band = eq.bands[eq.selected];
   if (!band) return;
   setCompressor(band, $('bandComp').checked);
-  // A compressor you can't hear is no use: switch the equalizer on with it.
-  if (!eq.fx && !$('eqOn').checked && $('bandComp').checked) { $('eqOn').checked = true; $('eqOn').onchange(); }
   fitEqRange();
   eqChanged(true);
 };
@@ -1048,16 +1071,8 @@ $('eqAddNoise').onclick = () => {
     threshold: 6, attack: 70, release: 5, // clamp down gently, let go at once when something arrives
   });
   eq.selected = eq.bands.length - 1;
-  // A noise filter you can't hear is no use: switch the equalizer on with it.
-  if (!eq.fx && !$('eqOn').checked) { $('eqOn').checked = true; $('eqOn').onchange(); }
   eqChanged(true);
 };
-$('eqOn').onchange = () => {
-  showEq();
-  audioChanged();
-  draw();
-};
-
 $('eqAll').onchange = () => {
   allEqs = $('eqAll').checked;
   eqPick = eq.fx ? eq.track : state.selected;

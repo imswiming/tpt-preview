@@ -1375,7 +1375,7 @@
         if (key && x.wired(n)) p[key] = clamp((p[key] ?? 0) + i(n) * p[`by${side}`] * (p[`hi${side}`] - p[`lo${side}`]), p[`lo${side}`], p[`hi${side}`]);
       }
       if (type === 'clipper') {
-        const ceiling = 10 ** ((p.thresholdDb ?? -6) / 20), gain = (p.makeup ? 1 / ceiling : 1) * 10 ** ((p.outDb || 0) / 20);
+        const ceiling = 10 ** ((p.thresholdDb ?? 0) / 20), gain = (p.makeup ? 1 / ceiling : 1) * 10 ** ((p.outDb || 0) / 20);
         for (let c = 0; c < 2; c++) for (let n = 0; n < from[c].length; n++) to[c][n] = dsp().clipOne(from[c][n], ceiling, p.softness || 0) * gain;
         return;
       }

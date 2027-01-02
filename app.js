@@ -354,6 +354,7 @@ function tempoToPatches() {
 }
 
 function audioChanged() {
+  if (typeof adoptMasterEq === 'function') adoptMasterEq();
   tempoToPatches();
   Triggers.sync();
   if (typeof Replay !== 'undefined') Replay.changed();
@@ -503,7 +504,7 @@ function fxNow() {
       regions: state.regions,
       // The master's effect chain; none when it is empty or all switched off.
       master: (() => { const on = chainOf(state.masterTrack).filter((f) => f.on); return on.length ? on : null; })(),
-      eq: $('eqOn').checked && masterEq.bands.length ? { bands: masterEq.bands, linear: masterEq.linear } : null,
+      eq: null, // (the Master's equalizers are effects in its chain)
       harm: $('harm').checked ? harmSettings() : null,
       spectral: $('spectral').checked ? spectral() : null,
       limit: $('limiter').checked ? limiter() : null,

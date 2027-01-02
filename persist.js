@@ -223,6 +223,8 @@
     state.masterTrack.modulators = snap.masterMods || [];
     state.masterTrack.modLinks = snap.masterLinks || [];
     Object.assign(masterEq, snap.masterEq || {});
+    delete masterEq.off;
+    if (snap.controls?.eqOn === false && masterEq.bands.length) masterEq.off = true;
     if (typeof macrosRestored === 'function') macrosRestored(snap.macros);
 
     loaded();
