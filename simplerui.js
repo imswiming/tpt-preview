@@ -69,6 +69,7 @@ const SimplerUI = (() => {
   const again = (track, hear) => { changed(track, hear); showChain(); };
   const guard = (track, needed, text, run) => {
     if (!needed) { asking = null; run(); return; }
+    open = null; // (the little panel would cover the question)
     asking = { id: track.id, text, run };
     showChain();
   };
