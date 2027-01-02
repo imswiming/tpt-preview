@@ -798,6 +798,7 @@ const WaveView = (() => {
 
   const css = (name, fallback) => getComputedStyle(box).getPropertyValue(name).trim() || fallback;
   function render() {
+    if (arr) return renderArr();
     const clip = box && !box.hidden && find();
     if (!clip) return;
     const { g, w, h, ratio } = fit(canvas);
@@ -843,6 +844,124 @@ const WaveView = (() => {
     overview();
     head();
   }
+  // ------------------------------------------------------------------- in the arrangement
+  // A layer drawn on straight over its clip in the lane: the same tools and pointer handling, on a
+  // see-through canvas there, with the toolbar in a strip above the devices.
+  let arr = null; // { canvas, strip, main (the dock editor's own canvas), moved (the tool rows) }
+  const active = () => !!arr || shown();
+
+  function renderArr() {
+    const clip = find();
+    if (!clip || !canvas.isConnected || !canvas.clientWidth) return;
+    const from = state.view.start - on.track.offset - clip.at + clip.from;
+    view = [from, from + state.view.length];
+    const { g, w, h, ratio } = fit(canvas);
+    if (!w) return;
+    g.clearRect(0, 0, w, h);
+    const X = (s) => ((s - view[0]) / (view[1] - view[0])) * w;
+    // The clip being drawn on stands out from the rest of the lane.
+    g.fillStyle = 'rgba(0, 0, 0, .25)';
+    g.fillRect(0, 0, Math.max(0, X(clip.from)), h);
+    g.fillRect(X(clip.from + clip.len), 0, Math.max(0, w - X(clip.from + clip.len)), h);
+    if (sel) { g.fillStyle = 'rgba(255,190,70,.2)'; g.fillRect(X(sel[0]), 0, X(sel[1]) - X(sel[0]), h); }
+    const wave = draft ? draft.wave : waveOf(clip);
+    drawShapes(g, wave, w, h, ratio);
+  }
+
+  // Draws on `track`'s clip (`layer`: its number, or 'new') in the arrangement.
+  function arrange(track, clip, layer) {
+    if (!box) build();
+    close();
+    on = { track, clip, at: clip.at, from: clip.from, len: clip.len };
+    sel = null; picked = null; pending = draft = null; tall = 1;
+    const over2 = make('canvas', { className: 'wvOver', title: 'Drawing on this clip’s layer. Esc or Done to finish; clips still move by their title bars.' });
+    const tools = el('wvTools'), shapeRow = el('wvShape'), brushRow = shapeRow.nextElementSibling;
+    const strip2 = make('div', { id: 'layerStrip' }, make('div', { id: 'wvArr', className: 'wvRow' }), tools, shapeRow, brushRow);
+    ($('dock') || box).before(strip2);
+    arr = { canvas: over2, strip: strip2, main: canvas, moved: [tools, shapeRow, brushRow] };
+    canvas = over2;
+    over2.addEventListener('pointerdown', down);
+    over2.addEventListener('dblclick', twice);
+    over2.addEventListener('pointermove', (e) => { if (pending) pending.move(e); });
+    over2.addEventListener('contextmenu', (e) => { e.preventDefault(); const hit = shapeAt(e); if (!hit) return; picked = hit; shapeBar(); render(); });
+    // The wheel does what it does over the lane.
+    over2.addEventListener('wheel', (e) => {
+      const lane = over2.closest('.lane')?.querySelector('canvas[data-index]');
+      if (!lane) return;
+      e.preventDefault();
+      e.stopPropagation();
+      lane.dispatchEvent(new WheelEvent('wheel', e));
+    }, { passive: false });
+    inside = true;
+    select(track);
+    track.autoOpen = false;
+    const wave = waveOf(clip);
+    if (layer === 'new' || !wave.layers.length) {
+      chosen = wave.layers.length;
+      give({ ...wave, layers: [...wave.layers, E.layer(`Layer ${wave.layers.length + 1}`, wave.src.length, wave.layers.length ? 'add' : 'replace')] });
+    } else chosen = layer;
+    lanes();
+    shapeBar();
+    panel();
+    render();
+  }
+  // Puts the overlay on its lane, which has just been made (app.js).
+  function attach(track, lane, base) {
+    if (!arr || track !== on.track || track.fold) return;
+    const bar = typeof clipBar === 'function' ? clipBar(track) : 0;
+    arr.canvas.style.top = `${bar}px`;
+    arr.canvas.style.height = `calc(100% - ${bar}px)`;
+    lane.classList.add('automating');
+    lane.append(make('div', { className: 'autoOverWrap wvOverWrap' }, arr.canvas));
+    requestAnimationFrame(render);
+  }
+  // The arrangement was painted again (scrolled, zoomed): the overlay goes along.
+  const painted = () => { if (arr) render(); };
+
+  function leaveArr() {
+    const { strip: strip2, main, moved, canvas: over2 } = arr;
+    endPreview();
+    pending = draft = null;
+    picked = null;
+    // The tool rows go back into the dock editor, where they were.
+    const inMain = box.querySelector('.wvMain');
+    moved.slice().reverse().forEach((row) => inMain.prepend(row));
+    strip2.remove();
+    over2.parentElement?.remove();
+    canvas = main;
+    arr = null;
+    inside = false;
+    lanes();
+  }
+
+  // The layer being drawn on: which, heard or not, how it goes on and how strongly.
+  function arrBar(wave) {
+    const row = el('wvArr');
+    const i = clamp(chosen, 0, wave.layers.length - 1), l = wave.layers[i];
+    const set = (next) => give({ ...wave, layers: wave.layers.map((x) => (x === l ? next : x)) });
+    const which = make('select', { title: 'The layer being drawn on' }, ...wave.layers.map((x, n) => new Option(x.name, n)).reverse());
+    which.value = i;
+    which.onchange = () => { chosen = Number(which.value); picked = null; shapeBar(); panel(); render(); };
+    const add = () => {
+      const number = 1 + Math.max(0, ...wave.layers.map((x) => Number((/^Layer (\d+)$/.exec(x.name) || [])[1]) || 0));
+      chosen = wave.layers.length;
+      give({ ...wave, layers: [...wave.layers, E.layer(`Layer ${number}`, wave.src.length, wave.layers.length ? 'add' : 'replace')] });
+    };
+    const kids = [make('b', { textContent: `Drawing on ${on.clip.name || on.track.name}` }), which, button('+ Layer', 'A new layer on top', add)];
+    if (l) {
+      const heard = make('input', { type: 'checkbox', checked: !l.mute });
+      heard.onchange = () => set({ ...l, mute: !heard.checked });
+      const mode = make('select', { title: 'How the layer goes on' }, ...E.MODES.map((m) => new Option(m === 'fm' ? 'FM' : m[0].toUpperCase() + m.slice(1), m)));
+      mode.value = l.mode;
+      mode.onchange = () => set({ ...l, mode: mode.value });
+      const level = make('input', { type: 'range', min: 0, max: 100, value: Math.round(l.level * 100), title: 'Level' });
+      level.onchange = () => set({ ...l, level: level.value / 100 });
+      kids.push(make('label', {}, heard, ' Heard'), mode, make('label', {}, 'Level ', level));
+    }
+    kids.push(button('Done', 'Stop drawing here (Esc)', close));
+    row.replaceChildren(...kids);
+  }
+
   // The playback bar, on its own canvas over the picture.
   function head() {
     const clip = find();
@@ -899,6 +1018,7 @@ const WaveView = (() => {
     const clip = box && find();
     if (!clip) return;
     const wave = waveOf(clip);
+    if (arr) arrBar(wave);
     // The newest on top, as it is applied: from the bottom up, starting at the recording.
     const add = () => {
       const number = 1 + Math.max(0, ...wave.layers.map((l) => Number((/^Layer (\d+)$/.exec(l.name) || [])[1]) || 0));
@@ -949,8 +1069,8 @@ const WaveView = (() => {
           op('Reverse', 'reverse'), op('Fade in', 'fadeIn'), op('Fade out', 'fadeOut'), op('Louder', 'louder', '+3 dB'), op('Quieter', 'quieter', '−3 dB'),
           op('Smooth all', 'smooth'), op('Sharpen all', 'sharpen'), op('Revert', 'erase', 'Take this layer’s drawing off the stretch'),
           select('wvFill', 'Wave to fill with', SHAPES.map((s) => new Option(s, s)), fill, (v) => { fill = v; }), op('Fill', 'fill', 'Fill the stretch with this wave'),
-          button('−', 'Zoom out (mouse wheel)', () => zoom(2)), button('+', 'Zoom in (mouse wheel)', () => zoom(0.5)), button('Fit', 'The clip', fitClip), button('All', 'The whole recording', () => look(0, total())),
-          make('span', { id: 'wvInfo' }), make('b', { id: 'wvName' }), button('Close', 'Back to the devices (Esc)', close)),
+          ...[button('−', 'Zoom out (mouse wheel)', () => zoom(2)), button('+', 'Zoom in (mouse wheel)', () => zoom(0.5)), button('Fit', 'The clip', fitClip), button('All', 'The whole recording', () => look(0, total())),
+            make('span', { id: 'wvInfo' }), make('b', { id: 'wvName' }), button('Close', 'Back to the devices (Esc)', close)].map((x) => { x.classList.add('wvOnly'); return x; })),
         strip, make('div', { className: 'wvStage' }, canvas, over), mini));
     el('dock').before(box);
     canvas.addEventListener('pointerdown', down);
@@ -1000,6 +1120,7 @@ const WaveView = (() => {
     window.ClipView?.opened(track, clip, range); // the warp view, its other tab (warpview.js)
   }
   function close() {
+    if (arr) return leaveArr();
     if (!shown()) return;
     box.hidden = true;
     el('dockWave').hidden = true;
@@ -1012,9 +1133,9 @@ const WaveView = (() => {
 
   // Keeps up with undo, the theme and the playback bar.
   setInterval(() => {
-    if (!shown() || draft || pending) return;
+    if (!active() || draft || pending) return;
     // (Undo can leave nothing selected; that is no reason to shut.)
-    const clip = (!state.selected || state.selected === on.track) && find();
+    const clip = (arr || !state.selected || state.selected === on.track) && find();
     if (!clip) return close();
     const key = `${css('--bg', '')}|${clip.at}|${clip.from}|${clip.len}`;
     if (clip !== seen.clip || clip.src !== seen.src || key !== seen.key) {
@@ -1048,14 +1169,15 @@ const WaveView = (() => {
   }, true);
   // A press on a track, or on empty room around the tracks, goes back to the devices.
   document.addEventListener('pointerdown', (e) => {
-    if (!shown() || !(e.target instanceof Element)) return;
-    inside = !!e.target.closest('#waveView');
+    if (!active() || !(e.target instanceof Element)) return;
+    inside = !!e.target.closest('#waveView, #layerStrip, .wvOver');
+    if (arr) return; // drawing in the arrangement: the lanes are where the work is (Done or Esc ends it)
     const away = e.target.closest('#lanes, #outputLane, #spectrumLane, #gramLane, #empty, p.help') || ['main', 'editor'].includes(e.target.id);
     if (away && e.button === 0 && e.detail < 2) close();
   }, true);
   // Delete and Esc are the editor's while it is the thing being worked in.
   window.addEventListener('keydown', (e) => {
-    if (!shown() || typingIn(e.target)) return;
+    if (!active() || typingIn(e.target)) return;
     const key = e.key.toLowerCase();
     if (key === 'escape') {
       if (pending) { pending = null; endPreview(); draft = null; render(); }
@@ -1078,5 +1200,5 @@ const WaveView = (() => {
     draw();
   }
 
-  return { open, openRange, close, shown };
+  return { open, openRange, close, shown, arrange, attach, painted };
 })();

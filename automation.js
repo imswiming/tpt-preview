@@ -122,6 +122,12 @@ const pickedOf = (track, all) => all.find((a) => a.key === track.autoPick) || al
 const usableOn = (track) => track.fx.filter((fx) => automatable(track, fx) && Engine.FX[fx.type].controls.length);
 const inLane = (track, key) => (track.autoLanes || []).includes(key);
 
+// The clip a layer picked in the header is on: the picked one, else the one at the playback bar, else the first.
+function layerClip(track) {
+  const list = clipsOf(track), at = state.cursor - track.offset;
+  return list.find((c) => clipUi.picked.has(c)) || list.find((c) => at >= c.at && at < c.at + c.len) || list[0];
+}
+
 // The button in a track's header that turns automation editing on and off.
 function autoToggle(track) {
   const open = !!track.autoOpen, count = curvesOf(track).length + OnOff.count(track);
@@ -144,7 +150,16 @@ function autoToggle(track) {
     }
   }
   if (more.children.length) list.append(more);
+  // The clip's drawing layers can be drawn on here too (waveeditview.js).
+  const drawOn = !track.midi && track !== state.masterTrack && track.audio && typeof WaveView !== 'undefined' && layerClip(track);
+  if (drawOn) {
+    const group = make('optgroup', { label: 'Waveform layer' });
+    (drawOn.wave?.layers || []).forEach((l, i) => group.append(new Option(`Waveform layer: ${l.name}`, `w${i}`)));
+    group.append(new Option('Waveform layer: new', 'wnew'));
+    list.append(group);
+  }
   list.onchange = () => {
+    if (list.value[0] === 'w') return WaveView.arrange(track, drawOn, list.value === 'wnew' ? 'new' : Number(list.value.slice(1)));
     if (list.value[0] === '+') {
       const [index, key] = list.value.slice(1).split(':');
       const fx = track.fx[Number(index)];

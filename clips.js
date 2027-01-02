@@ -170,6 +170,26 @@ const piecesIn = (track, from, to) => {
 
 // ---- drawing
 
+// The selection's border, and the stretch of title bar over it: darker, as it is what the selected
+// piece is picked up by. Drawn after the clips, over them.
+function selectionOver(g, w, h, track) {
+  const ratio = window.devicePixelRatio || 1, drag = clipUi.drag, range = clipUi.range;
+  const spans = [range && range.track === track && [range.from, range.to], drag && drag.span && drag.to === track && drag.span].filter(Boolean);
+  const bar = (track.midi ? CLIP_BAR : clipBar(track)) * ratio;
+  // (theme.js turns these into each look's own darker shade.)
+  const dark = document.documentElement.dataset.theme === 'light' ? 'rgba(158, 158, 158, .6)' : 'rgba(0, 0, 0, .55)';
+  for (const [from, to] of spans) {
+    const x = xOf(from, w), wide = Math.max(2 * ratio, xOf(to, w) - x);
+    g.fillStyle = dark;
+    g.fillRect(x, 0, wide, bar);
+    g.fillStyle = 'rgba(255, 190, 70, .9)';
+    g.fillRect(x, bar, wide, ratio);
+    g.strokeStyle = 'rgba(255, 190, 70, .9)';
+    g.lineWidth = 2 * ratio;
+    g.strokeRect(x + ratio, ratio, Math.max(0, wide - 2 * ratio), h - 2 * ratio);
+  }
+}
+
 function drawClips(g, w, h, track) {
   showSelTools();
   const range = clipUi.range, drag = clipUi.drag;
@@ -177,10 +197,9 @@ function drawClips(g, w, h, track) {
     g.fillStyle = fill;
     g.fillRect(xOf(from, w), top, xOf(to, w) - xOf(from, w), h - top);
   };
-  const edges = (from, to, top) => { for (const at of [from, to]) shade(at, at + (state.view.length / w) * 2, top, 'rgba(255, 190, 70, .9)'); };
   const top = track.midi ? 0 : CLIP_BAR * (window.devicePixelRatio || 1);
-  if (range && range.track === track) { shade(range.from, range.to, top, 'rgba(255, 190, 70, .22)'); edges(range.from, range.to, top); }
-  if (drag && drag.span && drag.to === track) { shade(drag.span[0], drag.span[1], top, 'rgba(255, 190, 70, .35)'); edges(drag.span[0], drag.span[1], top); }
+  if (range && range.track === track) shade(range.from, range.to, top, 'rgba(255, 190, 70, .22)');
+  if (drag && drag.span && drag.to === track) shade(drag.span[0], drag.span[1], top, 'rgba(255, 190, 70, .35)');
   const grip = clipUi.hover;
   const drawGrip = () => {
     if (!grip || grip.track !== track) return;
@@ -339,7 +358,7 @@ function clipMenu(canvas, track, event) {
     ? [...(track.midi ? [item('Create MIDI clip', () => { const [a, b] = rangeBeats(clipUi.range); clipUi.range = null; MidiClips.create(track, a, b - a); })] : [item('Edit waveform', () => WaveView.openRange(clipUi.range))]),
       item('Delete selection', removePicked), item('Convert to instrument (sampler)', () => convertRange('instrument')),
       item('Convert to slices (pads)', () => convertRange('slices'))]
-    : [item('Edit waveform', () => WaveView.open(track, clip)), item('Convert to drum sampler', () => toDrumSampler(track, clip))]));
+    : [item('Edit waveform', () => WaveView.open(track, clip)), item('Draw on waveform here', () => WaveView.arrange(track, clip, Math.max(0, (clip.wave?.layers.length || 0) - 1))), item('Convert to drum sampler', () => toDrumSampler(track, clip))]));
   Object.assign(modMenuBox.style, { left: `${Math.min(event.clientX, innerWidth - 220)}px`, top: `${event.clientY}px` });
   canvas.oncontextmenu = (e) => e.preventDefault(); // or the browser's own menu would cover this one
   document.body.append(modMenuBox);

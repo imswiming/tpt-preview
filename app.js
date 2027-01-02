@@ -1317,6 +1317,7 @@ function paint() {
   for (const picture of [drawGap, drawOutput, drawSpectrum, drawSpectrogram, drawEq, drawCurves, drawRoll]) Frame.ask(picture);
   if (typeof drawAuto === 'function') Frame.ask(drawAuto);
   Frame.ask(paintLanes);
+  if (typeof WaveView !== 'undefined') WaveView.painted();
 }
 
 // The marks along the top: with a transient designer in use, the notes' starts where nothing was detected.
@@ -1404,13 +1405,14 @@ function paintLanes() {
       if (typeof MidiClips !== 'undefined') MidiClips.outline(g, w, h, track);
       drawClips(g, w, h, track);
       marks(g, w, h, []);
+      selectionOver(g, w, h, track);
       return;
     }
     // A MIDI lane shows its clips and their notes.
     if (track.midi && typeof MidiClips !== 'undefined') {
       MidiClips.paint(g, w, h, track);
       drawClips(g, w, h, track);
-      marks(g, w, h, hitsOf(track), merged(state.ignored, track.ignored), headsOf(track, w));
+      marks(g, w, h, hitsOf(track), merged(state.ignored, track.ignored), headsOf(track, w)), selectionOver(g, w, h, track);
       return;
     }
     // Only where there is sound: between the clips the lane is as empty as the space below.
@@ -1453,7 +1455,7 @@ function paintLanes() {
       for (const [a, b] of shown.spots) g.fillRect(xOf(a, w), 0, Math.max(1, xOf(b, w) - xOf(a, w)), h);
     }
     drawClips(g, w, h, track);
-    marks(g, w, h, hitsOf(track), merged(state.ignored, track.ignored), headsOf(track, w));
+    marks(g, w, h, hitsOf(track), merged(state.ignored, track.ignored), headsOf(track, w)), selectionOver(g, w, h, track);
     Replay.strip(g, w, h, track);
   });
 }
@@ -1612,6 +1614,7 @@ function lanes() {
     lane.append(head, canvas);
     if (typeof BusUI !== 'undefined') BusUI.head(track, head, lane);
     if (typeof autoPanel === 'function' && !track.fold) { autoOverlay(track, lane, canvas); lane.append(autoPanel(track, index)); }
+    if (typeof WaveView !== 'undefined') WaveView.attach(track, lane, canvas);
     return lane;
   }));
   masterAutomation();
