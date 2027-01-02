@@ -4,8 +4,8 @@
 const SimplerUI = (() => {
   const style = document.head.appendChild(document.createElement('style'));
   style.textContent = `
-  #dock:has(.device.simpler .spBody) { min-height: min(352px, 58vh); }
-  .device.sampler.simpler { width: 900px; max-width: none; }
+  #dock:has(.device.simpler .spBody) { min-height: min(312px, 55vh); }
+  .device.sampler.simpler { width: max-content; min-width: 900px; max-width: none; }
   .device.sampler.simpler > .title { display: flex; align-items: center; gap: 6px; }
   .simpler .title button { padding: 0 7px; font-size: 11px; }
   .simpler .title .power.on { background: #ffb347; color: #15181d; }
@@ -14,14 +14,20 @@ const SimplerUI = (() => {
   .simpler .title select { font-size: 11px; max-width: 110px; }
   .device.sampler.simpler > .body.spBody { display: block; padding: 4px 5px; overflow: auto; }
   .sp { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 3px 6px; font-size: 11px; }
-  .sp .spModes { grid-row: span 2; display: flex; flex-direction: column; gap: 3px; }
+  .sp .spModes { grid-row: span 2; max-height: 206px; display: flex; flex-direction: column; gap: 3px; }
   .sp .spModes button { flex: 1; padding: 2px; font-size: 11px; line-height: 1.15; }
   .sp .spModes button b { display: block; font-size: 13px; font-weight: normal; }
-  .sp canvas.sampleWave { grid-column: auto; width: 100%; height: 84px; display: block; touch-action: none; outline: none; border-radius: var(--radius-s); }
+  .sp canvas.sampleWave { grid-column: auto; width: 100%; height: 150px; display: block; touch-action: none; outline: none; border-radius: var(--radius-s); }
   .sp canvas.sampleWave:focus-visible { outline: 1px solid #ff9d2e; }
-  .sp .spWave { position: relative; min-width: 0; }
+  .sp .spWave { position: relative; min-width: 0; contain: inline-size; }
+  .sp .spLine { grid-column: 2; display: flex; flex-wrap: nowrap; align-items: center; gap: 0 4px; position: relative; background: #1d2129; border-radius: var(--radius-s); padding: 2px 5px; }
+  .sp .spGroup { display: flex; flex-wrap: nowrap; align-items: center; gap: 0 3px; white-space: nowrap; }
+  .sp .spGroup + .spGroup { border-left: 1px solid #5f697d; padding-left: 5px; }
+  .sp .spPop { position: absolute; bottom: calc(100% + 3px); z-index: 6; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; max-width: 100%; box-sizing: border-box; padding: 5px 8px; background: #262a31; border: 1px solid #5f697d; border-radius: var(--radius-s); white-space: nowrap; }
+  .sp .spMore { padding: 0 3px; }
+  .sp .spLine .knob svg { width: 22px; height: 22px; }
+  .sp .spLine label output { font-size: 9px; line-height: 10px; }
   .sp .spRow { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 5px; min-width: 0; }
-  .sp .spBottom { grid-column: 1 / -1; display: flex; gap: 4px; align-items: stretch; }
   .sp select, .sp input[type=number] { width: auto; min-width: 0; margin: 0; }
   .sp button { margin: 0; }
   .sp .spBreak { flex-basis: 100%; height: 0; }
@@ -39,6 +45,21 @@ const SimplerUI = (() => {
   .sp .spEmpty { display: flex; align-items: center; justify-content: center; gap: 8px; height: 88px; border: 1px dashed #5f697d; border-radius: var(--radius-s); }`;
 
   let tab = 'sample', asking = null; // asking: { id, text, run } — something that would lose work
+  let open = null; // which of the row's little panels is open
+  const group = (...items) => make('div', { className: 'spGroup' }, ...items);
+  // A ▾ that shows the settings there is no room for on the line, above it.
+  const more = (key, title, items, label = '') => {
+    const arrow = button(`${label}${open === key ? '▴' : '▾'}`, () => { open = open === key ? null : key; showChain(); }, false, title);
+    arrow.classList.add('spMore');
+    if (open !== key) return [arrow];
+    const pop = make('div', { className: 'spPop' }, ...items());
+    // (Under its own button, kept inside the panel.)
+    requestAnimationFrame(() => {
+      const line = pop.parentElement?.closest('.spLine');
+      if (line) pop.style.left = `${Math.max(0, Math.min(line.clientWidth - pop.offsetWidth, pop.parentElement.offsetLeft))}px`;
+    });
+    return [arrow, make('span', {}, pop)];
+  };
   const W = () => SamplerFx.WARP;
   const pitchOf = (track) => (sliced(track) ? Midi.SLICE_BASE + (track.sample.sel || 0) : track.sample.root);
   const step = () => window.Undo && window.Undo.step();
@@ -84,32 +105,34 @@ const SimplerUI = (() => {
   const of = (track, name, fallback, key, label, min, max, by, show) => knob(track, label, {
     get: () => (track.sample[name] || fallback)[key], set: (v) => { part(track.sample, name, fallback)[key] = v; }, min, max, step: by, show, home: fallback[key] });
 
-  function bottom(track) {
-    const s = track.sample, F = SamplerFx.FILTER, L = SamplerFx.LFO;
-    const f = { ...F, ...s.filter }, l = { ...L, ...s.lfo };
+  function filterGroup(track) {
+    const s = track.sample, F = SamplerFx.FILTER, f = { ...F, ...s.filter };
     const setF = (k, v) => { part(s, 'filter', F)[k] = v; again(track); };
+    return group(button('Filter', () => setF('on', !f.on), f.on, 'A filter on every voice'),
+      ...more('filter', 'Filter type and slope', () => [
+        pick('', f.type, [['low', 'Low-pass'], ['high', 'High-pass'], ['band', 'Band-pass'], ['notch', 'Notch']], (v) => setF('type', v)),
+        button('12', () => setF('slope', 12), f.slope === 12, '12 dB an octave'), button('24', () => setF('slope', 24), f.slope === 24, '24 dB an octave')]),
+      of(track, 'filter', F, 'freq', 'Freq', 30, 22000, 1, hz), of(track, 'filter', F, 'res', 'Res', 0, 1, 0.01, pc),
+      of(track, 'filter', F, 'drive', 'Drive', 0, 30, 0.1, (v) => `${v.toFixed(1)}dB`));
+  }
+  function lfoGroup(track) {
+    const s = track.sample, L = SamplerFx.LFO, l = { ...L, ...s.lfo };
     const setL = (k, v) => { part(s, 'lfo', L)[k] = v; again(track); };
-    const filter = make('div', { className: 'spBox', style: 'flex: 0 0 236px' },
-      button('Filter', () => setF('on', !f.on), f.on, 'A filter on every voice'),
-      pick('', f.type, [['low', 'Low-pass'], ['high', 'High-pass'], ['band', 'Band-pass'], ['notch', 'Notch']], (v) => setF('type', v)),
-      button('12', () => setF('slope', 12), f.slope === 12, '12 dB an octave'), button('24', () => setF('slope', 24), f.slope === 24, '24 dB an octave'),
-      make('span', { className: 'spBreak' }), of(track, 'filter', F, 'freq', 'Frequency', 30, 22000, 1, hz), of(track, 'filter', F, 'res', 'Res', 0, 1, 0.01, pc),
-      of(track, 'filter', F, 'drive', 'Drive', 0, 30, 0.1, (v) => `${v.toFixed(1)} dB`));
-    const lfo = make('div', { className: 'spBox', style: 'flex: 0 0 290px' },
-      button('LFO', () => setL('on', !l.on), l.on, 'A slow wave that moves the pitch, level, filter or pan of every voice'),
-      button(l.sync ? 'Beats' : 'Hz', () => setL('sync', !l.sync), false, 'Rate in Hz, or in time with the project'),
-      pick('', l.shape, [['sine', 'Sine'], ['triangle', 'Triangle'], ['saw', 'Saw down'], ['square', 'Square'], ['random', 'Random']], (v) => setL('shape', v)),
-      l.sync ? pick('', l.beats, [[0.125, '1/32'], [0.25, '1/16'], [0.5, '1/8'], [1, '1/4'], [2, '1/2'], [4, '1 bar'], [8, '2 bars'], [16, '4 bars']], (v) => setL('beats', Number(v)))
-        : '',
-      make('span', { className: 'spBreak' }), ...(l.sync ? [] : [of(track, 'lfo', L, 'rate', 'Rate', 0.05, 60, 0.05, (v) => `${v.toFixed(2)} Hz`)]), of(track, 'lfo', L, 'pitch', 'Pitch', 0, 24, 0.1, (v) => `${v.toFixed(1)} st`), of(track, 'lfo', L, 'volume', 'Level', 0, 1, 0.01, pc),
-      of(track, 'lfo', L, 'cutoff', 'Filter', 0, 5, 0.05, (v) => `${v.toFixed(2)} oct`), of(track, 'lfo', L, 'pan', 'Pan', 0, 1, 0.01, pc));
-    const drawn = s.env ? { title: 'A drawn envelope is in charge: see the Controls tab' } : {};
-    const env = make('div', { className: 'spBox', style: 'flex: 1' },
-      plain(track, 'Attack', 'attack', 0.002, 0, 2, 0.001, ms, { mod: 'attack' }),
-      plain(track, 'Decay', 'decay', 0.6, 0.005, 4, 0.005, ms, drawn), plain(track, 'Sustain', 'sustain', 1, 0, 1, 0.01, pc, drawn),
-      plain(track, 'Release', 'release', 0.05, 0.005, 4, 0.005, ms, { mod: 'release' }),
-      plain(track, 'Volume', 'gainDb', 0, -36, 12, 0.5, db, { mod: 'gainDb' }));
-    return make('div', { className: 'spBottom' }, filter, lfo, env);
+    return group(button('LFO', () => setL('on', !l.on), l.on, 'A slow wave that moves the pitch, level, filter or pan of every voice'),
+      ...more('lfo', 'LFO rate, shape and what it moves', () => [
+        button(l.sync ? 'Beats' : 'Hz', () => setL('sync', !l.sync), false, 'Rate in Hz, or in time with the project'),
+        pick('', l.shape, [['sine', 'Sine'], ['triangle', 'Triangle'], ['saw', 'Saw down'], ['square', 'Square'], ['random', 'Random']], (v) => setL('shape', v)),
+        l.sync ? pick('', l.beats, [[0.125, '1/32'], [0.25, '1/16'], [0.5, '1/8'], [1, '1/4'], [2, '1/2'], [4, '1 bar'], [8, '2 bars'], [16, '4 bars']], (v) => setL('beats', Number(v)))
+          : of(track, 'lfo', L, 'rate', 'Rate', 0.05, 60, 0.05, (v) => `${v.toFixed(2)} Hz`),
+        of(track, 'lfo', L, 'pitch', 'Pitch', 0, 24, 0.1, (v) => `${v.toFixed(1)} st`), of(track, 'lfo', L, 'volume', 'Level', 0, 1, 0.01, pc),
+        of(track, 'lfo', L, 'cutoff', 'Filter', 0, 5, 0.05, (v) => `${v.toFixed(2)} oct`), of(track, 'lfo', L, 'pan', 'Pan', 0, 1, 0.01, pc)]));
+  }
+  function envelope(track) {
+    const drawn = track.sample.env ? { title: 'A drawn envelope is in charge: see the Controls tab' } : {};
+    return [group(plain(track, 'A', 'attack', 0.002, 0, 2, 0.001, ms, { mod: 'attack' }),
+      plain(track, 'D', 'decay', 0.6, 0.005, 4, 0.005, ms, drawn), plain(track, 'S', 'sustain', 1, 0, 1, 0.01, pc, drawn),
+      plain(track, 'R', 'release', 0.05, 0.005, 4, 0.005, ms, { mod: 'release' })),
+    group(plain(track, 'Vol', 'gainDb', 0, -36, 12, 0.5, db, { mod: 'gainDb' }))];
   }
 
   // Warp, the voice limit and retrigger: in every way of playing but pads (which keep only the last two).
@@ -126,8 +149,9 @@ const SimplerUI = (() => {
       setW('on', !on);
     }, on, 'Stretch the recording to last a number of bars at the project tempo');
     if (!on) return [voices, retrig, warp];
+    const settings = () => {
     const bars = w.bars >= 1 ? `${w.bars} Bar${w.bars > 1 ? 's' : ''}` : `1/${1 / w.bars} Bar`;
-    return [voices, retrig, warp, make('span', { textContent: `as ${bars}` }),
+    return [make('span', { textContent: `as ${bars}` }),
       button(':2', () => setW('bars', Math.max(0.25, w.bars / 2)), false, 'Half as many bars'), button('*2', () => setW('bars', Math.min(64, w.bars * 2)), false, 'Twice as many bars'),
       pick('', w.mode, [['beats', 'Beats'], ['tones', 'Tones']], (v) => setW('mode', v), 'Beats keeps each hit as it was; Tones stretches evenly'),
       ...(w.mode !== 'beats' ? [] : [
@@ -135,6 +159,8 @@ const SimplerUI = (() => {
         pick('Fill', w.loop, [['off', 'Gap'], ['forward', 'Loop →'], ['pingpong', 'Loop ⇄']], (v) => setW('loop', v), 'What fills the time a piece is short of the next'),
         of(track, 'warp', W(), 'env', 'Env', 0, 100, 1, (v) => `${v}`),
       ])];
+    };
+    return [voices, retrig, warp, ...more('warp', 'Warp: bars and how it stretches', settings)];
   }
 
   // ------------------------------------------------------------ the recording
@@ -392,28 +418,29 @@ const SimplerUI = (() => {
   function row(track, mode) {
     const s = track.sample;
     const gain = plain(track, 'Gain', 'preDb', 0, -24, 24, 0.5, db);
-    const snap = pick('Snap', s.snap || 'zero', mode === 'slice' ? [['off', 'Off'], ['zero', 'Zero crossing'], ['transient', 'Transient'], ['grid', 'Beat grid']] : [['off', 'Off'], ['zero', 'Zero crossing']], (v) => { s.snap = v; }, 'Where dragged lines come to rest');
+    const snap = pick('Snap', s.snap || 'zero', mode === 'slice' ? [['off', 'Off'], ['zero', 'Zero'], ['transient', 'Hits'], ['grid', 'Grid']] : [['off', 'Off'], ['zero', 'Zero']], (v) => { s.snap = v; }, 'Where dragged lines come to rest: zero crossings, hits or the beat grid');
     if (mode === 'slice') {
-      return [...slicer(track), snap, gain, ...playing(track),
-        details(track),
-        button('Undo', () => window.Undo && window.Undo.undo(), false, 'Take the last change back (Ctrl+Z)'),
-        button(BeatUI.showing(track) ? 'Normal pads' : 'Step pads', () => (BeatUI.showing(track) ? BeatUI.close() : BeatUI.open(track))),
-        button('To timeline', () => layOutSlices(track), false, 'Replaces the notes with one for each slice, in order')];
+      return [group(...more('slicing', 'How the recording is cut', () => slicer(track), 'Slicing ')),
+        group(...more('slice', 'The chosen slice', () => [details(track),
+          button('Undo', () => window.Undo && window.Undo.undo(), false, 'Take the last change back (Ctrl+Z)'),
+          button(BeatUI.showing(track) ? 'Normal pads' : 'Step pads', () => (BeatUI.showing(track) ? BeatUI.close() : BeatUI.open(track))),
+          button('To timeline', () => layOutSlices(track), false, 'Replaces the notes with one for each slice, in order')], 'Slice ')),
+        group(gain, snap, ...playing(track))];
     }
-    if (mode === 'pads') return [gain, ...playing(track, false), make('span', { textContent: 'Each pad’s own settings are in the Controls tab.' })];
+    if (mode === 'pads') return [group(gain, ...playing(track, false))];
     const own = () => part(s, 'play', {});
     const looped = s.mode === 'loop';
     const flags = [
       gain,
       knob(track, 'Start', { get: () => s.start, set: (v) => { s.start = Math.min(v, s.end - 0.002); }, min: 0, max: 0.998, step: 0.001, home: 0, show: (v) => `${(v * 100).toFixed(1)}%` }),
-      knob(track, 'Length', { get: () => s.end - s.start, set: (v) => { s.end = Math.min(1, s.start + Math.max(0.002, v)); }, min: 0.002, max: 1, step: 0.001, home: 1, show: (v) => `${(v * 100).toFixed(1)}%` }),
+      knob(track, 'Length', { get: () => s.end - s.start, set: (v) => { s.end = Math.min(1, s.start + Math.max(0.002, v)); }, min: 0.002, max: 1, step: 0.001, home: 1, show: (v) => `${(v * 100).toFixed(0)}%` }),
     ];
-    if (mode === 'oneshot') return [...flags, snap, ...playing(track)];
-    return [...flags,
+    if (mode === 'oneshot') return [group(...flags), group(snap, ...playing(track))];
+    return [group(...flags,
       knob(track, 'Loop', { get: () => 1 - (s.play?.loopStart ?? 0), set: (v) => { own().loopStart = 1 - v; own().loopEnd = 1; }, min: 0.01, max: 1, step: 0.01, home: 1, show: pc, title: 'How much of the end of the sound goes round' }),
-      knob(track, 'Fade', { get: () => s.play?.xfadeMs ?? SamplePlay.DEFAULTS.xfadeMs, set: (v) => { own().xfadeMs = v; }, min: 0, max: 500, step: 1, home: SamplePlay.DEFAULTS.xfadeMs, show: (v) => `${v} ms`, title: 'Crossfade of the loop' }),
-      button('Loop', () => { s.mode = looped ? 'held' : 'loop'; again(track); }, looped, 'Go round while the note is held'),
-      snap, ...playing(track)];
+      knob(track, 'Fade', { get: () => s.play?.xfadeMs ?? SamplePlay.DEFAULTS.xfadeMs, set: (v) => { own().xfadeMs = v; }, min: 0, max: 500, step: 1, home: SamplePlay.DEFAULTS.xfadeMs, show: (v) => `${v}ms`, title: 'Crossfade of the loop' }),
+      button('Loop', () => { s.mode = looped ? 'held' : 'loop'; again(track); }, looped, 'Go round while the note is held')),
+      group(snap, ...playing(track))];
   }
 
   // ------------------------------------------------------------ the device
@@ -434,7 +461,7 @@ const SimplerUI = (() => {
     const ask = asking && asking.id === track.id ? [make('div', { className: 'spAsk spRow' }, make('span', { textContent: asking.text }),
       button('Go ahead', () => { const { run } = asking; asking = null; run(); showChain(); }), button('Cancel', () => { asking = null; showChain(); }))] : [];
     return make('div', { className: 'sp' }, modes, mode === 'pads' || !s.data.length ? drumPads(track) : wave(track), ...ask,
-      make('div', { className: 'spRow', style: 'grid-column: 2' }, ...row(track, mode)), bottom(track));
+      make('div', { className: 'spLine' }, ...row(track, mode), filterGroup(track), lfoGroup(track), ...envelope(track)));
   }
 
   // `rest()` makes the list of every setting, the second tab.
