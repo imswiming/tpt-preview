@@ -1052,7 +1052,7 @@ function paste(when) {
 document.addEventListener('keydown', (event) => {
   if (typingIn(event.target) || (event.target.closest && event.target.closest('#rollPanel'))) return;
   // In a patch these keys are about the patch, not what is selected behind it.
-  if (document.querySelector('#patchPanel:not([hidden])')) return;
+  if (document.querySelector('#patchPanel:not([hidden])') && FloatWin.focused() === 'patchPanel') return;
   const ctrl = event.ctrlKey || event.metaKey, key = event.key.toLowerCase();
   let used = true;
   if (key === 'delete' || key === 'backspace') used = removePicked();

@@ -1578,6 +1578,11 @@ function buildLanes() {
       switched(midi, track, (t) => t.keys !== false, event).forEach((on, i) => { midi[i].keys = on; });
       lanes();
     }, 'Play only this track from the computer keyboard (Shift+click for several): A to ; for notes, Z and X for the octave');
+    if (track.midi && typeof FloatWin !== 'undefined') {
+      const opener = button('⧉', FloatWin.instrumentOpen(track), () => FloatWin.instrument(track), 'Open this track’s instrument in a window');
+      opener.classList.add('keep', 'instOpen');
+      opener.dataset.inst = track.id;
+    }
     if (!track.midi && !track.bus) button('Ø', track.invert, () => { track.invert = !track.invert; lanes(); changed(index === state.reference); }, 'Flip polarity');
     const removeButton = button('✕', false, () => remove(index), 'Remove');
     const gain = document.createElement('input');

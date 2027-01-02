@@ -945,9 +945,39 @@ const BeatUI = (() => {
   // The drum machine's own chain, under the sequencer: the page's chain strip is brought up here
   // while the drum machine is open, and put back when it closes.
   let body, tabs, chains, moved = [], before = null, shownSound = '';
+  // In a window the chain stays where it is, below; only filling the screen brings it up here.
+  function room() {
+    if (!panel || panel.hidden) return;
+    const full = FloatWin.maximised('beatPanel');
+    if (full && !moved.length) bring();
+    else if (!full && moved.length) putBack();
+    shownSound = '';
+    show();
+  }
+  let cardLater = null;
+  // (What is changed on the card below shows in the window too.)
+  const fromCard = (e) => { if (panel && !panel.hidden && !moved.length && e.target.closest?.('#dock .device.drumDock')) setTimeout(() => { if (panel && !panel.hidden) show(); }); };
+  document.addEventListener('change', fromCard);
+  document.addEventListener('click', fromCard);
+
   function chainRow() {
     // The sound clicked in the pattern: its own chain stands beside the whole machine's.
     const key = subsFor(track) ? subEntries(track)[chosen] : undefined;
+    tabs.hidden = chains.hidden = !moved.length;
+    if (!moved.length) {
+      // (Only when another sound is picked: a track chosen behind the window is left chosen.)
+      const sound = `${track.id}:${key}`;
+      if (sound !== shownSound) {
+        shownSound = sound;
+        if (key !== undefined) track.subSel = key;
+        devicesTab = false;
+        state.selected = track;
+        showSelected();
+      }
+      clearTimeout(cardLater);
+      cardLater = setTimeout(() => { if (card && card.isConnected) showChain(); }, 250);
+      return;
+    }
     tabs.replaceChildren(make('strong', { textContent: 'FX chain' }), make('small', { textContent: key === undefined ? track.name : `${track.name} · ${subLabel(track, key)}` }));
     const moved_ = state.selected !== track, picked = `${track.id}:${key}:${key === undefined ? '' : subLabel(track, key)}`;
     if (moved_) {
@@ -985,7 +1015,7 @@ const BeatUI = (() => {
       chains = make('div');
       panel = make('div', { id: 'beatPanel', hidden: true }, body, tabs, chains);
       document.body.append(panel);
-      window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !panel.hidden) close(); });
+      window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !panel.hidden && FloatWin.keys(panel)) close(); });
     }
     endChain();
     track = t;
@@ -994,7 +1024,7 @@ const BeatUI = (() => {
     if (!sampled()) chosen = Math.min(chosen, kit().channels.length - 1);
     morphing = null;
     shownSound = '';
-    if (panel.hidden) bring();
+    if (panel.hidden && FloatWin.maximised('beatPanel')) bring();
     panel.hidden = false;
     select(track);
     showChain(); // (its button reads the other way now)
@@ -1008,7 +1038,7 @@ const BeatUI = (() => {
   let card = null;
   const LETTERS = 'abcdefghijkl';
   function compact(t, pick) {
-    endChain();
+    if (!panel || panel.hidden) endChain();
     track = t;
     const n = kit().channels.length;
     if (t.subSel != null && Number(t.subSel) >= B.BASE && Number(t.subSel) < B.BASE + n) chosen = Number(t.subSel) - B.BASE;
@@ -1112,7 +1142,7 @@ const BeatUI = (() => {
           make('small', { textContent: `${t.drum.channels[0].name}, higher or lower with each note: as it was at middle C.` }),
           ModRack.panel(t, 'instrument', ModRack.ofInstrument(t), [])));
     }
-    if (!panel || panel.hidden) return compact(t, pick);
+    if (!panel || panel.hidden || (!moved.length && t === track)) return compact(t, pick);
     // (Under the full screen the card would only say again what is above it.)
     return make('section', { className: 'device' }, make('div', { className: 'title', textContent: 'Drum machine' }),
       make('div', { className: 'body' }, make('label', {}, 'Sound ', pick), make('button', { textContent: 'Open the drum machine', onclick: () => open(t) }),
@@ -1134,5 +1164,5 @@ const BeatUI = (() => {
     open(t);
   };
 
-  return { device, open, close, compactFor: (t) => t.instrument === 'Eight drum' && (!panel || panel.hidden), patFor: (t) => (panel && !panel.hidden && track === t && !sampled() ? kit().seq.at : undefined), showing: (t) => !!panel && !panel.hidden && track === t };
+  return { device, open, close, room, current: () => (panel && !panel.hidden ? track : null), compactFor: (t) => t.instrument === 'Eight drum' && (!panel || panel.hidden || (!moved.length && t === track)), patFor: (t) => (panel && !panel.hidden && track === t && !sampled() ? kit().seq.at : undefined), showing: (t) => !!panel && !panel.hidden && track === t };
 })();

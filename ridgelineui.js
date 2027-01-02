@@ -174,7 +174,7 @@ const RidgelineUI = (() => {
       document.head.append(el('style', { textContent: '#ridgelinePanel[hidden] { display: none; }' }));
       document.body.append(panel);
       window.addEventListener('keydown', (e) => {
-        if (panel.hidden || (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'range')) return;
+        if (panel.hidden || !FloatWin.keys(panel) || (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'range')) return;
         if (e.key === 'Escape') close();
         else if (e.key === ' ') { if (source) stop(); else play(); }
         else return;
@@ -226,5 +226,5 @@ const RidgelineUI = (() => {
     };
   }
 
-  return { create, open, controls };
+  return { current: () => (panel && !panel.hidden ? track : null), create, open, controls };
 })();

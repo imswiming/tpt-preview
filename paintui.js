@@ -400,7 +400,7 @@ const PaintUI = (() => {
       document.body.append(panel);
       wire();
       window.addEventListener('keydown', (e) => {
-        if (panel.hidden || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && !['range', 'checkbox'].includes(e.target.type)) return;
+        if (panel.hidden || !FloatWin.keys(panel) || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && !['range', 'checkbox'].includes(e.target.type)) return;
         const key = e.key.toLowerCase();
         if (wav.key(e)) { /* used on the selection */ }
         else if (e.key === 'Escape') close();
@@ -440,5 +440,5 @@ const PaintUI = (() => {
     open(t);
   };
 
-  return { device, open };
+  return { current: () => (panel && !panel.hidden ? track : null), device, open };
 })();

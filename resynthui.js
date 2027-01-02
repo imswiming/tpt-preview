@@ -290,7 +290,7 @@ const ResynthUI = (() => {
     if (!panel) {
       panel = make('div', { id: 'resynthPanel', hidden: true });
       document.body.append(panel);
-      window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !panel.hidden) { panel.hidden = true; showChain(); } });
+      window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !panel.hidden && FloatWin.keys(panel)) { panel.hidden = true; showChain(); } });
     }
     track = t;
     soundOf(track);
@@ -355,5 +355,5 @@ const ResynthUI = (() => {
     open(t);
   };
 
-  return { device, open, heard, samplerControls, take: (t, data, sr, name) => { open(t); take(data, sr, name); } };
+  return { current: () => (panel && !panel.hidden ? track : null), device, open, heard, samplerControls, take: (t, data, sr, name) => { open(t); take(data, sr, name); } };
 })();

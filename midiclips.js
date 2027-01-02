@@ -596,7 +596,7 @@ const MidiClips = (() => {
   // Keys work on the picked clip while no stretch of time is selected (that has its own: clips.js).
   document.addEventListener('keydown', (e) => {
     if (typingIn(e.target) || (e.target.closest && e.target.closest('#notesView'))) return;
-    if (document.querySelector('#patchPanel:not([hidden])')) return;
+    if (document.querySelector('#patchPanel:not([hidden])') && FloatWin.focused() === 'patchPanel') return;
     if (clipUi.range || clipUi.picked.size) return;
     const ctrl = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
     let used = false;

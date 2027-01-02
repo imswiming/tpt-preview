@@ -397,7 +397,7 @@ const BlockFxUI = (() => {
       panel = make('div', { id: 'blockFxPanel', hidden: true });
       document.body.append(panel);
       window.addEventListener('keydown', (e) => {
-        if (panel.hidden || (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'range')) return;
+        if (!FloatWin.keys(panel) || panel.hidden || (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'range')) return;
         if (e.key === 'Escape') close();
         else if (e.key === ' ') { if (source) stop(); else play(); }
         else return;
@@ -431,5 +431,5 @@ const BlockFxUI = (() => {
     };
   }
 
-  return { open, controls };
+  return { current: () => (panel && !panel.hidden ? track : null), open, controls };
 })();

@@ -239,7 +239,7 @@ const ViseUI = (() => {
       panel = make('div', { id: 'visePanel', hidden: true });
       document.body.append(panel);
       window.addEventListener('keydown', (e) => {
-        if (panel.hidden || (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'range')) return;
+        if (!FloatWin.keys(panel) || panel.hidden || (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'range')) return;
         if (e.key === 'Escape') close();
         else if (e.key === ' ') { if (source) stop(); else play(); }
         else return;
@@ -271,5 +271,5 @@ const ViseUI = (() => {
     };
   }
 
-  return { open, controls };
+  return { current: () => (panel && !panel.hidden ? fx : null), open, controls };
 })();

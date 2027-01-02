@@ -617,7 +617,7 @@ const CloudUI = (() => {
       panel.ondragover = (e) => e.preventDefault();
       panel.ondrop = (e) => { e.preventDefault(); e.stopPropagation(); const file = e.dataTransfer.files[0]; if (file) load(track, file); };
       window.addEventListener('keydown', (e) => {
-        if (panel.hidden || e.key !== 'Escape') return;
+        if (!FloatWin.keys(panel) || panel.hidden || e.key !== 'Escape') return;
         if (popup) closePopup(); else close();
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -646,5 +646,5 @@ const CloudUI = (() => {
     open(t);
   };
 
-  return { device, open, load };
+  return { current: () => (panel && !panel.hidden ? track : null), device, open, load };
 })();

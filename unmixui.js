@@ -339,7 +339,7 @@ const UnmixUI = (() => {
     panel = make('div', { id: 'unmixPanel', hidden: true });
     document.body.append(panel);
     window.addEventListener('keydown', (e) => {
-      if (panel.hidden || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'range') return;
+      if (panel.hidden || !FloatWin.keys(panel) || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'range') return;
       if (e.key === 'Escape') close();
       else if (e.key === ' ') { if (source) stop(); else play(); }
       else return;
@@ -388,5 +388,5 @@ const UnmixUI = (() => {
       Object.assign(document.createElement('button'), { id: 'combineLayers', textContent: 'Combine layers', title: 'Add tracks together into one layer', onclick: () => (state.tracks.length > 1 ? openCombine() : status('Combining needs two or more tracks.')) }));
   }
 
-  return { open, openCombine, controls, lane, split, combine, toPaint, picked };
+  return { current: () => (panel && !panel.hidden ? track : null), open, openCombine, controls, lane, split, combine, toPaint, picked };
 })();

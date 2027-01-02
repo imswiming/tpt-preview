@@ -779,7 +779,7 @@ const SamplerXUI = (() => {
       ...randomiser(track, 'grid'),
       kit().button('Randomise loops', () => randomLoops(track), false, 'Give every unlocked row a new start and end, on the tempo grid; the steps stay'),
       Object.assign(kit().button('● Rec', () => { armed = !armed; showChain(); }, armed, 'Record: hold on the recording and drag; what is held is written into the grid as it plays, a new row for each new range'), { className: `sxRec${armed ? ' on' : ''}` }),
-      kit().button(wide ? 'Smaller' : 'Full screen', () => { wide = !wide; showChain(); }, wide));
+      kit().button(wide ? 'Smaller' : 'Window', () => { wide = !wide; showChain(); }, wide));
     const view = picture(track);
     const grid = make('div', { className: 'sxGrid' });
     const here = shown = { track, grid, cols: L.steps };
@@ -1190,7 +1190,7 @@ const SamplerXUI = (() => {
       ...CURVE_NAMES.map(([key, label]) => kit().button(`${label}${(key === 'amp' ? read()?.env : read()?.curves?.[key]) ? ' •' : ''}`, () => { curve = key; showChain(); }, curve === key)),
       ...(sliced_ ? [kit().button(`Slice ${n + 1}`, () => { scope = 'slice'; showChain(); }, mine, 'The curve of the chosen slice'), kit().button('All slices', () => { scope = 'all'; showChain(); }, !mine, 'One curve for every slice without its own'),
         kit().button('‹', () => step_(-1), false, 'The slice before'), kit().button('›', () => step_(1), false, 'The slice after')] : []),
-      kit().button(full ? 'Smaller' : 'Full screen', () => { full = !full; showChain(); }, full),
+      kit().button(full ? 'Smaller' : 'Window', () => { full = !full; showChain(); }, full),
       kit().button('Close', () => { curve = null; full = false; showChain(); }));
     function step_(by) {
       const list = F().ordered(s), i = list.findIndex((o) => o.n === n);

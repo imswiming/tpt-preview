@@ -178,7 +178,7 @@ const PatchUI = (() => {
     view.addEventListener('pointermove', (e) => { if (e.target.cable) e.target.style.cursor = socket(e) ? 'crosshair' : ''; });
     window.addEventListener('pointerdown', (e) => { if (menu && !menu.contains(e.target)) shut(); }, true);
     window.addEventListener('keydown', (e) => {
-      if (panel.hidden) return;
+      if (panel.hidden || !FloatWin.keys(panel)) return;
       // With a cable selected, Delete and Escape are about it, and nothing behind the panel gets them.
       const typing = e.target.matches?.('textarea, select, input:not([type=range]):not([type=checkbox])');
       if (chosenCable && !typing && (e.key === 'm' || e.key === 'M') && !e.ctrlKey) {
@@ -2333,5 +2333,5 @@ const PatchUI = (() => {
     openPatch(forTrack(track));
   };
 
-  return { refresh, dropSample, filterCurve, device, effectControls, open: openPatch, forTrack };
+  return { current: () => (panel && !panel.hidden && open ? (open.kind === 'synth' ? open.track() : open.track?.() || null) : null), refresh, dropSample, filterCurve, device, effectControls, open: openPatch, forTrack };
 })();

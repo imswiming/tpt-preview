@@ -90,7 +90,7 @@ const FxGroup = (() => {
     title.prepend(el('button', { className: 'foldBtn', textContent: folded ? '▸' : '▾', title: folded ? 'Unfold' : 'Fold to a strip (or double-click the header)', onclick: flip }));
     // Only the box itself switches on and off, so the name can be double-clicked.
     title.addEventListener('click', (e) => { if (e.target.closest('label') && e.target.tagName !== 'INPUT') e.preventDefault(); });
-    title.addEventListener('dblclick', (e) => { if (!e.target.closest('button, input, select')) flip(); });
+    title.addEventListener('dblclick', (e) => { if (!e.target.closest('button, input, select') && (folded || !section.openWindow)) flip(); });
     section.classList.toggle('folded', folded);
     return section;
   }

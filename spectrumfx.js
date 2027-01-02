@@ -9,7 +9,7 @@
 const SpectrumFx = (() => {
   const kept = new Map(); // fx.id -> { view, peaks, dry, dryFor, drawn }
   const SIZES = [2048, 4096, 8192, 16384], RANGES = [48, 60, 84, 102, 120], TOP = 6;
-  let timer = 0, big = null; // big: the one opened full screen, if any
+  let timer = 0, opens = 0; const bigs = new Map(); // bigs: effect -> its window
   const HOLDS = [1, 3, 10, 0], FALL = 20; // seconds a peak is held (0: for ever), then dB a second
   // (One saved with its peaks on, from before there was a choice, keeps them as it did.)
   const holdOf = (p) => p.hold ?? (p.hold = p.peak ? 0 : 3);
@@ -238,8 +238,7 @@ const SpectrumFx = (() => {
 
   function tick() {
     timer = 0;
-    // (Full screen covers the rest, so only it is drawn.)
-    const all = [...(big || document).querySelectorAll('canvas.spectrumFx')];
+    const all = [...document.querySelectorAll('canvas.spectrumFx')];
     if (!all.length) return;
     layout();
     const began = performance.now();
@@ -306,7 +305,7 @@ const SpectrumFx = (() => {
       pick('Range', RANGES, 'range', (v) => `${v} dB`), pick('Block', SIZES, 'size', (v) => `${v}`),
       make('label', { className: 'check' }, hold, gram ? ' Freeze' : ' Peak hold'),
       ...(gram ? [] : [pick('for', HOLDS, 'hold', (v) => (v ? `${v} s` : 'Forever'))]),
-      make('button', { textContent: 'Full screen', className: 'spectrumOpen', title: 'Open it full screen (or double-click the picture)', onclick: () => open(track, fx) }))];
+      make('button', { textContent: 'Window', className: 'spectrumOpen', title: 'Open it in a window (or double-click the picture)', onclick: () => open(track, fx) }))];
   }
 
   // The spectrum of what comes out at the very end, kept at the right of whichever chain is shown.
@@ -368,20 +367,27 @@ const SpectrumFx = (() => {
 
   function open(track, fx) {
     const name = Engine.FX[fx.type].name;
+    if (bigs.has(fx)) { FloatWin.front(bigs.get(fx).dataset.winKey); return; }
+    let big = null;
     const shut = () => {
       window.removeEventListener('keydown', keys, true);
       big.remove();
-      big = null;
+      bigs.delete(fx);
       showChain(); // (the device's own controls take up what was changed here)
       wake();
     };
     // Esc closes this alone, not what is under it; undo closes it too, as it remakes the effects.
     const keys = (e) => {
+      if (e.key === 'Escape' && !FloatWin.keys(big)) return;
       if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); shut(); }
       else if ((e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key)) shut();
     };
     big = make('div', { className: 'spectrumFull device' });
     big.tabIndex = -1;
+    big.dataset.winKey = `spectrum:${++opens}`;
+    big.dataset.winTitle = `${name} – ${track.name}`;
+    big.shut = shut;
+    bigs.set(fx, big);
     big.append(make('div', { className: 'spectrumHead' }, make('b', { textContent: name }), make('button', { textContent: 'Close', title: 'Close (Esc)', onclick: shut })),
       ...controls(track, fx));
     document.body.append(big);
@@ -397,5 +403,5 @@ const SpectrumFx = (() => {
     });
   }
 
-  return { controls, grip, pinButton, layout, wake };
+  return { controls, grip, open, pinButton, layout, wake };
 })();
