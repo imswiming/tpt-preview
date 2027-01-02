@@ -1293,13 +1293,7 @@
         return meet(out);
       };
       const one = (key) => [{ key, gain: 1 }];
-      // A stem others send to (a group or bus, see route.js) takes their ends in with its own sound,
-      // so they are made first. Each stem's meter rides on one of the wires its sound leaves by.
-      const made = new Map();
-      const meterOn = (s) => (s.dry === false ? s.sends?.[0] : undefined);
-      const build = (s) => {
-        if (made.has(s)) return made.get(s);
-        made.set(s, null);
+      const mixed = g.stems.map((s) => {
         const name = s.id === undefined ? 'mix' : `t${s.id}`;
         // A stem played by a worker arrives already made, in a ring (see pool.js).
         const source = s.tape
@@ -1311,20 +1305,8 @@
           : s.inst
           ? add(`inst ${name} ${s.inst.spec.instrument}`, 'inst', [], { settings: s.inst })
           : add(`source ${name} ${s.key}`, 'source', [], { track: s.key });
-        const from = s.silent ? [] : one(source);
-        for (const other of g.stems) {
-          for (const send of other.sends || []) {
-            if (send.to !== s.id) continue;
-            const key = build(other);
-            if (key) from.push({ key, gain: other.gain * send.gain, meter: send === meterOn(other) ? other.id : undefined });
-          }
-        }
-        const key = add(`${name} end`, 'sum', s.tape ? one(source) : chain(name, from, s.fx));
-        made.set(s, key);
-        return key;
-      };
-      const mixed = g.stems.map((s) => ({ key: build(s), gain: s.gain, meter: s.id, dry: s.dry })).filter((w) => w.dry !== false)
-        .map(({ dry, ...w }) => w);
+        return { key: add(`${name} end`, 'sum', s.tape ? one(source) : chain(name, one(source), s.fx)), gain: s.gain, meter: s.id };
+      });
       const summed = add('sum', 'sum', mixed);
       add('out', 'sum', chain('master', one(summed), g.master));
       const original = add(`source original ${g.original}`, 'source', [], { track: g.original });

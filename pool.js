@@ -4,9 +4,9 @@
 // SharedArrayBuffer, so a cross-origin isolated page (serve.py, the VST companion, coi.js); without
 // that, as from file://, everything is played in the audio thread as before.
 //
-// A group or bus track (see route.js) is fed by others' live sound, so it is played by the audio
-// thread where they are mixed. No other track's is (ducking is worked out beforehand, and a chain
-// map is wired within its own chain), so each of those can be worked out on its own, in any order.
+// No track's live sound feeds another's (ducking is worked out from the other track beforehand,
+// there are no sends, and a chain map is wired within its own chain), so every track can be worked
+// out on its own, in any order.
 //
 // Three parts, all here: `host` in the audio thread, `serve` in each worker, `create` in the page.
 (function poolModule(root) {
@@ -187,7 +187,7 @@
 
     // The job's stem as a whole graph: nothing but that track, at full level.
     const graphOf = (stem) => ({
-      stems: [{ ...stem, tape: undefined, gain: 1, dry: undefined, sends: undefined }], master: [], original: '$none', length: Infinity, trim: 1, wet: 1, hear: 'processed', mono: false,
+      stems: [{ ...stem, tape: undefined, gain: 1 }], master: [], original: '$none', length: Infinity, trim: 1, wet: 1, hear: 'processed', mono: false,
     });
 
     function begin(job) {
@@ -400,8 +400,7 @@
         began = { epoch, at: start.at, loop: start.loop };
         Atomics.store(bell, LEAD, Math.max(FIRST_LEAD, bell[LEAD] - 256));
       }
-      // (A stem others send to is worked where they are mixed: in the audio thread.)
-      const heavy = graph.stems.filter((s) => s.id !== undefined && !s.fed && (s.inst || s.fx.length));
+      const heavy = graph.stems.filter((s) => s.id !== undefined && (s.inst || s.fx.length));
       const rings = [], weights = Array(size).fill(0);
       const costOf = (stem) => cost.get(stem.id) || guess(stem);
       // Tracks stay where they are while playing (their echoes are there); a start deals them afresh.
@@ -451,7 +450,7 @@
       const here = new Set([graph.original]);
       const stems = graph.stems.map((s) => {
         const job = s.id !== undefined && jobs.get(s.id);
-        if (job) return { id: s.id, ring: job.number, gain: s.gain, fx: [], dry: s.dry, sends: s.sends };
+        if (job) return { id: s.id, ring: job.number, gain: s.gain, fx: [] };
         keysOf(s, here);
         return s;
       });

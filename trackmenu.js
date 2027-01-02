@@ -52,21 +52,10 @@ const TrackMenu = (() => {
     const at = state.tracks.indexOf(track);
     if (at < 0) return;
     if (window.Undo) window.Undo.step(); // what was done just before stays a step of its own
-    const how = { plain: window.ProjectPlain, clone: FxDrag.clone, fresh: newId };
-    const names = state.tracks.map((t) => t.name);
-    const copy = copyTrack(track, { ...how, id: ++trackIds, name: copyName(track.name, names) });
-    // A group is copied with the tracks in it.
-    const inside = Route.members(track, state.tracks), ids = new Map([[track.id, copy.id]]);
-    const more = inside.map((m) => {
-      const made = copyTrack(m, { ...how, id: ++trackIds, name: copyName(m.name, names) });
-      names.push(made.name);
-      ids.set(m.id, made.id);
-      return made;
+    const copy = copyTrack(track, {
+      plain: window.ProjectPlain, clone: FxDrag.clone, fresh: newId, id: ++trackIds,
+      name: copyName(track.name, state.tracks.map((t) => t.name)),
     });
-    for (const made of more) {
-      if (ids.has(made.group)) made.group = ids.get(made.group);
-      if (ids.has(made.out)) made.out = ids.get(made.out);
-    }
     // What ducks the track ducks its copy as well.
     for (const holder of [...state.tracks, state.masterTrack]) {
       for (const fx of [...holder.fx, ...Object.values(holder.subs || {}).flatMap((s) => s.fx)]) {
@@ -76,10 +65,9 @@ const TrackMenu = (() => {
     // Only multi-track mode plays two at once; what was not being heard stays unheard.
     const single = state.mode !== 'multi';
     if (single) state.tracks.forEach((t, i) => { if (i !== state.reference) t.mute = true; });
-    const end = at + inside.length;
-    state.tracks.splice(end + 1, 0, copy, ...more);
-    if (state.reference > end) state.reference += 1 + more.length;
-    for (const made of [copy, ...more]) if (made.midi) renderMidi(made);
+    state.tracks.splice(at + 1, 0, copy);
+    if (state.reference > at) state.reference++;
+    if (copy.midi) renderMidi(copy);
     state.stale = false;
     if (single) setMode('multi');
     else { lanes(); changed(true); }
@@ -94,11 +82,9 @@ const TrackMenu = (() => {
     const item = (textContent, run) => make('button', { textContent, onclick: () => { closeModMenu(); run(); } });
     const index = state.tracks.indexOf(track);
     modMenuBox = make('div', { className: 'modMenu' },
-      ...(state.mode === 'multi' && !track.bus ? [item(`${index === state.reference ? '✓ ' : ''}Set as reference`, () => { state.reference = index; lanes(); changed(true); })] : []),
+      ...(state.mode === 'multi' ? [item(`${index === state.reference ? '✓ ' : ''}Set as reference`, () => { state.reference = index; lanes(); changed(true); })] : []),
       item('Duplicate', () => duplicate(track)),
-      item(window.BusUI?.chosen(track).length > 1 ? `Delete ${BusUI.chosen(track).length} tracks` : 'Delete',
-        () => (window.BusUI ? BusUI.chosen(track) : [track]).forEach((t) => remove(state.tracks.indexOf(t)))),
-      ...(window.BusUI ? BusUI.items(track) : []));
+      item('Delete', () => remove(state.tracks.indexOf(track))));
     Object.assign(modMenuBox.style, { left: `${Math.min(event.clientX, innerWidth - 220)}px`, top: `${event.clientY}px` });
     document.body.append(modMenuBox);
   }

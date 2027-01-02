@@ -498,7 +498,7 @@ const WaveView = (() => {
     } else head();
   }, 120);
 
-  for (const id of ['dockDevices', 'chainTrack', 'mapToggle']) el(id).addEventListener('click', close);
+  for (const id of ['chainMaster', 'dockDevices', 'chainTrack', 'mapToggle']) el(id).addEventListener('click', close);
   // The clip is found at the first press: selecting a track can move the lanes under the pointer
   // before the second click lands.
   let pressed = null;

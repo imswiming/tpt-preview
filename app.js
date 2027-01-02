@@ -157,7 +157,7 @@ const songHits = () => (state.onsets.length ? state.onsets : noteHits(active().f
 
 async function detectTrackHits() {
   const options = { sensitivity: Number($('sensitivity').value), minGapMs: Number($('minGapMs').value) };
-  const list = state.tracks.filter((t) => !t.midi && !t.bus && t.audio);
+  const list = state.tracks.filter((t) => !t.midi && t.audio);
   await Promise.all(list.map(async (t) => {
     const same = t.hitsFor && t.hitsFor.audio === t.audio && t.hitsFor.offset === t.offset &&
       t.hitsFor.sensitivity === options.sensitivity && t.hitsFor.minGapMs === options.minGapMs;
@@ -186,9 +186,9 @@ function toggleTrackHit(canvas, track, event) {
 
 async function analyse(redetect) {
   if (!state.tracks.length) return;
-  const worked = active().filter((t) => !t.midi && !t.bus);
+  const worked = active().filter((t) => !t.midi);
   const chosen = state.tracks[state.reference];
-  const ref = chosen && !chosen.midi && !chosen.bus ? chosen : worked[0];
+  const ref = chosen && !chosen.midi ? chosen : worked[0];
   if (!worked.length) {
     state.onsets = [];
     state.findings = [];
@@ -450,9 +450,8 @@ async function readyOriginals() {
 function renderJob() {
   Triggers.sync();
   const tracks = active();
-  busSound(tracks);
   if (!tracks.length || !tracks.every((t) => t.processed)) return null;
-  const total = length(), solo = tracks.some((t) => t.solo), routes = Route.plan(tracks);
+  const total = length(), solo = tracks.some((t) => t.solo);
   const add = [], used = new Set();
   const key = (audio) => {
     if (!audioKeys.has(audio)) audioKeys.set(audio, ++lastKey);
@@ -470,8 +469,8 @@ function renderJob() {
   // The engine keeps every track's audio and finished effects, heard or not, so that unmuting or
   // ending a solo doesn't have to work them all out again.
   tracks.forEach((t) => { key(original(t)); key(t.processed); });
-  const heardTracks = tracks.filter((t) => (routes ? routes.get(t.id).heard : !(t.mute || (solo && !t.solo))))
-    .map((t) => ({ original: key(original(t)), processed: key(t.processed), gain: t.gain, fx: chainOf(t), ducks: ducksFor(t), onsets: hitsOf(t), ...routeOf(t, routes) }));
+  const heardTracks = tracks.filter((t) => !(t.mute || (solo && !t.solo)))
+    .map((t) => ({ original: key(original(t)), processed: key(t.processed), gain: t.gain, fx: chainOf(t), ducks: ducksFor(t), onsets: hitsOf(t) }));
   const again = resend;
   resend = false;
   const drop = [...held].filter((k) => !used.has(k));
@@ -482,18 +481,6 @@ function renderJob() {
     window: curves.region && !$('curvesPanel').hidden ? { start: curves.region.start, end: curves.region.end } : null,
     fx: fxNow(),
   };
-}
-
-// What the players and the renderer are told of a routed track (see route.js).
-const routeOf = (t, routes) => {
-  const r = routes && routes.get(t.id);
-  return r ? { id: t.id, dry: r.dry, sends: r.sends, silent: !r.own } : null;
-};
-// A group or bus track has no recording: its sound before what feeds it is silence, as long as the song.
-function busSound(tracks) {
-  for (const t of tracks) {
-    if (t.bus && (!t.processed || (t.silentFor !== length() && !(t.clips && t.clips.length)))) { t.processed = prepared(t); t.silentFor = length(); }
-  }
 }
 
 // What turns this track down: the Duckers on other tracks that name it.
@@ -601,12 +588,9 @@ function livePlan(quick = false) {
   if (typeof ModRack !== 'undefined') ModRack.compile();
   syncPlugins();
   const tracks = active();
-  busSound(tracks);
   if (!tracks.length || !tracks.every((t) => t.processed) || !made.original) return null;
   const fx = fxNow(), solo = tracks.some((t) => t.solo);
-  const routes = Route.plan(tracks);
-  const heard = tracks.filter((t) => (routes ? routes.get(t.id).heard : !(t.mute || (solo && !t.solo))));
-  const fed = new Set(heard.flatMap((t) => (routes ? routes.get(t.id).sends.map((s) => s.to) : [])));
+  const heard = tracks.filter((t) => !(t.mute || (solo && !t.solo)));
   const bands = fx.eq ? fx.eq.bands.filter((b) => b.on !== false) : [];
   // Added harmonics are shaped by the whole recording, so are made before they can be played.
   const unplayable = (b) => b.add === 'harmonics';
@@ -623,7 +607,6 @@ function livePlan(quick = false) {
   };
   // A track whose first part has been worked out already can be played from there.
   const finished = (t) => {
-    if (fed.has(t.id)) return null; // (its first part would need what comes into it)
     const kept = ownStems.get(audioKeys.get(t.processed));
     if (!kept) return null;
     // The engine names what it worked out as text: only written out again when the effects change.
@@ -641,8 +624,7 @@ function livePlan(quick = false) {
 
   const key = head === 'tracks' ? 'tracks' : `${head} ${versionOf(`head ${head}`, [length(), songHits(), heard.map(hitsOf),
     heard.map((t) => [idOf(t.processed), t.gain, chainOf(t).filter((f) => f.on), ducksFor(t)]),
-    fx.deflange, fx.quantize, fx.lab && { ...fx.lab, sample: fx.lab.sample && idOf(fx.lab.sample) }, fx.shift, fx.regions, fx.master, headHasEq && fx.eq,
-      ...(routes ? [heard.map((t) => routeOf(t, routes))] : [])])}`;
+    fx.deflange, fx.quantize, fx.lab && { ...fx.lab, sample: fx.lab.sample && idOf(fx.lab.sample) }, fx.shift, fx.regions, fx.master, headHasEq && fx.eq])}`;
 
   const buffers = new Map();
   const use = (audio) => { buffers.set(idOf(audio), audio); return idOf(audio); };
@@ -652,9 +634,7 @@ function livePlan(quick = false) {
       const ducks = ducksFor(t), done = !chainLive(t) && finished(t);
       const own = (done ? splitChain(t).tail : chainOf(t).filter((f) => f.on)).flatMap((f) => Engine.liveStages(f, quick));
       const span = () => Engine.chainSpan(t.processed, state.sr, chainOf(t).filter((f) => f.on));
-      const r = routeOf(t, routes);
-      const stem = { id: t.id, gain: t.gain, fx: versioned(ducks.length ? [...own, { type: 'duck', list: ducks }] : own, `track ${t.id}`, hitsOf(t), span),
-        ...(r && { dry: r.dry, sends: r.sends, silent: r.silent, fed: fed.has(t.id) }) };
+      const stem = { id: t.id, gain: t.gain, fx: versioned(ducks.length ? [...own, { type: 'duck', list: ducks }] : own, `track ${t.id}`, hitsOf(t), span) };
       // An instrument track is played from its notes, unless an earlier part of it had to be worked out.
       if (!done && Instruments.plays(t)) {
         const spec = Instruments.spec(t, buffers);
@@ -711,11 +691,7 @@ function keysGraph(ids) {
     const t = state.tracks.find((x) => String(x.id) === String(of));
     if (!t) return [];
     const own = key === null ? [] : subFx(t, key).filter((f) => !Engine.FX[f.type]?.looks);
-    // (Then through the chains of the groups or buses it goes into, one after the other.)
-    const above = [];
-    for (let at = t; (at = Route.outputs(at, state.tracks)[0].to) && !above.includes(at) && above.length < 8;) above.push(at);
-    const list = [...own, ...chainOf(t), ...above.flatMap(chainOf)];
-    return [{ id, keys: true, gain: above.reduce((g, b) => g * b.gain, t.gain), fx: named(list.filter(playable).flatMap((f) => Engine.liveStages(still(f), true)), `keys track ${id}`) }];
+    return [{ id, keys: true, gain: t.gain, fx: named([...own, ...chainOf(t)].filter(playable).flatMap((f) => Engine.liveStages(still(f), true)), `keys track ${id}`) }];
   });
   const master = masterStages(fx, fx.master && fx.master.filter(playable).map(still), fx.eq, true);
   return { stems, master: named(master, 'keys master'), original: 'silence', length: Number.MAX_SAFE_INTEGER, trim: 1, wet: 1, hear: 'processed', mono: $('monoCheck').checked };
@@ -1422,13 +1398,13 @@ function lanes() {
     foldButton.className = 'foldBtn';
     const refresh = () => { lanes(); audioChanged(); };
     // (With several playing, the one the others line up with is picked in the track's right-click menu.)
-    if (!multi && !track.bus) button('Use', index === state.reference, () => { state.reference = index; lanes(); changed(true); }, 'Work on this track');
+    if (!multi) button('Use', index === state.reference, () => { state.reference = index; lanes(); changed(true); }, 'Work on this track');
     if (multi) {
       const flip = (key) => (event) => { switched(state.tracks, track, (t) => t[key], event).forEach((on, i) => { state.tracks[i][key] = on; }); refresh(); };
       button('M', track.mute, flip('mute'), 'Mute only this track; Shift+click for several').classList.add('keep');
       button('S', track.solo, flip('solo'), 'Solo only this track; Shift+click for several').classList.add('keep');
     }
-    if (multi && !track.midi && !track.bus && index !== state.reference) {
+    if (multi && !track.midi && index !== state.reference) {
       button('⇆', false, () => findPositions(index), 'Find positions that change the tone without cancelling');
     }
     // Every track with this on is played by the computer keyboard.
@@ -1437,7 +1413,7 @@ function lanes() {
       switched(midi, track, (t) => t.keys !== false, event).forEach((on, i) => { midi[i].keys = on; });
       lanes();
     }, 'Play only this track from the computer keyboard (Shift+click for several): A to ; for notes, Z and X for the octave');
-    if (!track.midi && !track.bus) button('Ø', track.invert, () => { track.invert = !track.invert; lanes(); changed(index === state.reference); }, 'Flip polarity');
+    if (!track.midi) button('Ø', track.invert, () => { track.invert = !track.invert; lanes(); changed(index === state.reference); }, 'Flip polarity');
     const removeButton = button('✕', false, () => remove(index), 'Remove');
     const gain = document.createElement('input');
     gain.type = 'range';
@@ -1470,7 +1446,7 @@ function lanes() {
       document.body.append(modMenuBox);
     };
     Replay.head(track, head);
-    if (typeof UnmixUI !== 'undefined' && !track.bus) UnmixUI.lane(head, track);
+    if (typeof UnmixUI !== 'undefined') UnmixUI.lane(head, track);
     const combine = head.querySelector(':scope > label');
     if (combine) side.append(combine);
 
@@ -1499,7 +1475,6 @@ function lanes() {
     if (track.fold) lane.classList.add('folded');
     head.addEventListener('pointerdown', () => select(track));
     lane.append(head, canvas);
-    if (typeof BusUI !== 'undefined') BusUI.head(track, head, lane);
     if (typeof autoPanel === 'function' && !track.fold) lane.append(autoPanel(track, index));
     return lane;
   }));
@@ -1570,7 +1545,6 @@ function findPositions(index) {
 function remove(index) {
   stop();
   forgetResults();
-  Route.removed(state.tracks[index], state.tracks);
   state.tracks.splice(index, 1);
   if (state.reference >= index && state.reference > 0) state.reference--;
   lanes();
@@ -2049,15 +2023,8 @@ $('exportMix').onclick = async () => {
 $('exportTracks').onclick = async () => {
   await settled();
   Triggers.sync();
-  const tracks = active(), routes = Route.plan(tracks.map((t) => ({ ...t, mute: false, solo: false })));
-  busSound(tracks);
-  for (const t of tracks) {
-    // A group or bus is saved with what feeds it.
-    const feeds = (x) => routes && routes.get(x.id).sends.some((s) => s.to === t.id);
-    const out = tracks.some(feeds)
-      ? await engine('bus', { id: t.id, sr: state.sr, total: length(), onsets: songHits(), tracks: tracks.map((x) => ({
-        id: x.id, audio: x.processed, gain: x.mute ? 0 : x.gain, fx: unsoloed(chainOf(x)), onsets: hitsOf(x), ducks: ducksFor(x), sends: routes.get(x.id).sends })) })
-      : await engine('chain', { track: t.processed, sr: state.sr, fx: unsoloed(chainOf(t)), onsets: hitsOf(t), ducks: ducksFor(t) });
+  for (const t of active()) {
+    const out = await engine('chain', { track: t.processed, sr: state.sr, fx: unsoloed(chainOf(t)), onsets: hitsOf(t), ducks: ducksFor(t) });
     save(`${baseName(t.name)}-aligned.wav`, out.map((ch) => ch.map((v) => v * made.trim)));
   }
 };
