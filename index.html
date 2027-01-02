@@ -575,25 +575,26 @@
   #editor .moving { opacity: .6; }
   #dockTabs { cursor: row-resize; user-select: none; }
   #mapToggle.on { background: var(--accent); color: #000; }
-  #dock.mapping { min-height: 360px; }
-  .device.map { flex: 1 0 560px; max-width: none; outline: none; }
-  .mapBar { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 5px 10px; font-size: 12px; border-bottom: 1px solid #000; }
+  .device.map { position: fixed; inset: 0; z-index: 45; max-width: none; border: 0; border-radius: 0; background: #15171b; outline: none; }
+  .mapBar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 10px; font-size: 12px; background: #1f232a; border-bottom: 1px solid #0b0d10; }
   .device.map .mapBar label { display: flex; grid-template-columns: none; gap: 5px; }
   .device.map .mapBar input[type=range] { width: 110px; }
   .device.map .mapBar select { width: auto; }
   .device.map .mapBar output { min-width: 52px; }
-  .mapBar button { font-size: 12px; padding: 1px 9px; }
   .mapBar button.on { background: var(--accent); color: #000; }
-  .mapMenu { position: absolute; z-index: 5; display: grid; grid-template-columns: 1fr 1fr; gap: 3px; width: 330px; max-height: 100%; overflow: auto; padding: 5px; background: #31363f; border: 1px solid var(--accent); border-radius: var(--radius-s); box-shadow: 0 6px 18px rgba(0, 0, 0, .5); }
-  .mapMenu button { font-size: 11px; padding: 2px 6px; text-align: left; white-space: nowrap; overflow: hidden; }
+  .mapBar .mapPlay { margin-left: auto; }
+  .mapScroll { flex: 1; overflow: hidden; position: relative; touch-action: none; cursor: grab; background-image: linear-gradient(#1d2026 1px, transparent 1px), linear-gradient(90deg, #1d2026 1px, transparent 1px); background-size: 20px 20px; }
+  .mapWorld { position: absolute; inset: 0; }
+  .mapWorld > * { cursor: auto; }
+  .mapBoard { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 2; user-select: none; }
+  .mapBoard .wire, .mapBoard .onCable { pointer-events: stroke; }
+  .mapBoard .onCable { pointer-events: all; }
+  .mapBoard text { font: 11px system-ui, sans-serif; fill: var(--text); text-anchor: middle; }
+  .mapBoard path { fill: none; }
   .mapBoard .onCable { cursor: pointer; }
   .mapBoard .onCable circle { fill: #31363f; stroke: var(--cable); stroke-width: 1.5; }
   .mapBoard .wire .onCable text { fill: var(--text); stroke: none; font-size: 13px; }
   .mapBoard .onCable:hover circle { fill: var(--cable); }
-  .mapScroll { position: relative; flex: 1; overflow: auto; background-color: #15171b; background-image: linear-gradient(#1d2026 1px, transparent 1px), linear-gradient(90deg, #1d2026 1px, transparent 1px); background-size: 20px 20px; }
-  .mapBoard { display: block; min-width: 100%; min-height: 100%; touch-action: none; user-select: none; }
-  .mapBoard text { font: 11px system-ui, sans-serif; fill: var(--text); text-anchor: middle; }
-  .mapBoard path { fill: none; }
   .mapBoard .wire { --cable: var(--hue, var(--accent)); cursor: pointer; }
   .mapBoard .wire.mute { opacity: .35; }
   .mapBoard .hit { stroke: transparent; stroke-width: 14; }
@@ -603,30 +604,23 @@
   .mapBoard .cable { stroke: var(--cable); stroke-width: 2.5; opacity: .85; }
   .mapBoard .back .cable { stroke-width: 4; stroke-dasharray: 14 3 3 3; }
   .mapBoard .loose { stroke: var(--accent); stroke-dasharray: 5 5; pointer-events: none; }
-  .mapBoard .arrow { fill: var(--cable); }
   .mapBoard .wire text { fill: var(--cable); paint-order: stroke; stroke: #15181d; stroke-width: 3; }
   .mapBoard .flow { stroke: #fff; stroke-width: 2.4; stroke-linecap: round; stroke-dasharray: 2 22; opacity: 0; }
   .device.map.playing .mapBoard .flow { opacity: .8; animation: flow .6s linear infinite; }
   @keyframes flow { to { stroke-dashoffset: -24; } }
   @media (prefers-reduced-motion: reduce) { .device.map.playing .mapBoard .flow { animation: none; } }
-  .mapBoard .node { cursor: grab; }
-  .mapBoard .node { filter: drop-shadow(0 3px 5px #0007); }
-  .mapBoard .node .body { fill: #2a2e36; stroke: #0b0d10; }
-  .mapBoard .node .stripe { stroke: var(--hue); stroke-width: 3; stroke-linecap: round; }
-  .mapBoard .node .head { fill: none; }
-  .mapBoard .node.picked .body { stroke: #fff8; stroke-width: 2; }
-  .mapBoard .node .name { font-weight: 600; text-anchor: start; fill: var(--hue); }
-  .mapBoard .node .glyph { stroke: var(--hue); stroke-width: 1.3; stroke-linejoin: round; stroke-linecap: round; }
-  .mapBoard .node .power { fill: var(--accent); stroke: #000; cursor: pointer; }
-  .mapBoard .node.off .power { fill: #555b65; }
-  .mapBoard .node.off .glyph { stroke: #555b65; }
-  .mapBoard .node.off .name { fill: var(--dim); }
-  .mapBoard .port { fill: #111; stroke: var(--hue, #8b95a3); stroke-width: 2; }
-  .mapBoard .port.from { cursor: crosshair; }
-  .mapBoard .port:hover { fill: #fff; }
-  .mapBoard .end { cursor: grab; }
-  .mapBoard .end rect { fill: #2a2e36; stroke: #8b95a3; stroke-width: 2; }
-  .mapBoard .end path { stroke: #cfd8e3; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+  .device.patchModule.mapModule { position: absolute; width: 196px; min-width: 196px; max-width: none; overflow: visible; }
+  .device.patchModule.mapModule.wide { width: 420px; }
+  .device.patchModule.mapModule.graphDevice { width: 340px; }
+  .device.patchModule.mapModule.reverbDevice { width: 660px; min-width: 650px; resize: none; }
+  .patchModule.mapModule.end { width: 100px; }
+  .device.patchModule.mapModule > .body { padding: 3px 5px 5px; overflow: visible; grid-template-columns: 1fr 1fr; gap: 4px; }
+  .device.patchModule.mapModule.wide > .body { grid-template-columns: repeat(4, 1fr); }
+  .device.patchModule.mapModule.reverbDevice > .body { display: flex; }
+  .device.patchModule.mapModule > .body > * { grid-column: 1 / -1; min-width: 0; }
+  .device.patchModule.mapModule > .body > label:not(.check) { grid-column: auto; display: flex; flex-direction: column; align-items: center; gap: 1px; text-align: center; font-size: 11px; }
+  .device.patchModule.mapModule > .body > label > select { width: 100%; font-size: 11px; }
+  .device.patchModule.mapModule > .body > label > output { text-align: center; }
   .lane > canvas { align-self: start; }
   #rollCanvas { touch-action: none; cursor: crosshair; }
   #empty { padding: 60px 12px; }
