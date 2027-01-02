@@ -25,18 +25,38 @@
   // the export doesn't).
   const fixedStages = (fixed, linear) => {
     if (!fixed.length) return [];
-    if (linear) return [{ type: 'linear', bands: fixed.map(({ mods, ...b }) => b) }];
+    // (A band that moves is worked after the linear-phase filter, as the export does.)
+    if (linear) {
+      const still = fixed.filter((b) => !(b.mods && b.mods.length)), moving = fixed.filter((b) => b.mods && b.mods.length);
+      return [still.length && { type: 'linear', bands: still }, moving.length && { type: 'sections', bands: moving }].filter(Boolean);
+    }
     return [{ type: 'sections', bands: fixed }];
   };
   // The graph equalizer's bands, as the player can take them a moment at a time: null if it can't
   // (added harmonics are shaped by the whole recording). `quick` takes it anyway, without them, to
   // hear while the exact one is worked out.
-  const liveEq = ({ bands, linear }, quick) => {
-    const on = bands.filter((b) => b.on !== false);
+  // The graph equalizer's bands with what modulators outside them move (fx.driven, each naming its
+  // band). Bands in a group move together.
+  const movedBands = (p) => {
+    const own = (p.driven || []).length ? p.bands.map((b) => {
+      const add = p.driven.filter((l) => b.id !== undefined && l.band === b.id);
+      return add.length ? { ...b, mods: [...(b.mods || []), ...add] } : b;
+    }) : p.bands;
+    return own.map((b, i) => {
+      if (!b.group) return b;
+      const follow = own.flatMap((a, j) => (j === i || a.group !== b.group ? []
+        : (a.mods || []).filter((m) => m.on !== false && m.kind !== 'shift' && ['freq', 'gain', 'q'].includes(m.key))
+          .map((m) => ({ kind: 'shift', key: m.key, of: { freq: p.bands[j].freq, gain: p.bands[j].gain, q: p.bands[j].q }, mods: (a.mods || []).filter((x) => x.key === m.key) }))));
+      // (One for each setting of each other band.)
+      return follow.length ? { ...b, mods: [...(b.mods || []), ...follow] } : b;
+    });
+  };
+  const liveEq = (p, quick) => {
+    const { linear } = p, on = movedBands(p).filter((b) => b.on !== false);
     const added = on.filter((b) => b.add && b.add !== 'off'), kept = on.filter((b) => !added.includes(b));
     if (!quick && added.some((b) => b.add === 'harmonics')) return null;
     const fixed = kept.filter((b) => !b.spectral);
-    const acting = kept.filter((b) => b.spectral && b.mode !== 'distort' && (b.mode === 'compress' || (b.mode === 'transient' && b.solo) || Math.abs(b.gain || 0) >= 0.1));
+    const acting = kept.filter((b) => b.spectral && b.mode !== 'distort' && (b.mode === 'compress' || (b.mods && b.mods.length) || (b.mode === 'transient' && b.solo) || Math.abs(b.gain || 0) >= 0.1));
     const struck = acting.filter((b) => b.mode === 'transient' && b.noFft), moving = acting.filter((b) => !struck.includes(b));
     const dynamic = fixed.filter((b) => b.mode === 'compress');
     const changed = [...fixedStages(fixed, linear), dynamic.length && { type: 'dyneq', bands: dynamic },
@@ -65,7 +85,7 @@
     graph: {
       name: 'Equalizer (graph)', controls: [], params: () => ({ bands: [], linear: false }),
       live: liveEq,
-      apply: (DSP, t, sr, p, onsets) => (p.bands.length ? DSP.applyEq(t, sr, p.bands, { linear: p.linear, onsets }) : t),
+      apply: (DSP, t, sr, p, onsets) => (p.bands.length ? DSP.applyEq(t, sr, movedBands(p), { linear: p.linear, onsets }) : t),
     },
     gain: {
       name: 'Gain', controls: [['db', 'Level', -36, 24, 0.5, 0, ' dB']],
@@ -366,7 +386,7 @@
   // undefined when the effect can't be played as it goes.
   // Effects that take modulator assignments in with their settings (the others that can be moved are
   // the ones with a `stream`, worked a block at a time).
-  const TAKES_DRIVEN = ['eq', 'filter', 'transient', 'shifter'];
+  const TAKES_DRIVEN = ['eq', 'filter', 'transient', 'shifter', 'graph'];
   // The settings of an effect that modulators can be assigned to: every number of one worked a block
   // at a time, and these of the others.
   const MOVABLE = { eq: ['low', 'mid', 'midHz', 'high'], filter: ['lowHz', 'highHz'], shifter: ['lowMs', 'midMs', 'highMs'],
@@ -1174,7 +1194,7 @@
     };
   }
 
-  const api = { createEngine, start, FX, applyChain, chainSpan, liveStages, canLive, modKeys, eqStages: liveEq };
+  const api = { movedBands, createEngine, start, FX, applyChain, chainSpan, liveStages, canLive, modKeys, eqStages: liveEq };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Engine = api;
 })(this);

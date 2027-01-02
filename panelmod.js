@@ -57,6 +57,10 @@ const PanelMod = (() => {
     if (t.path.length === 1 && a === 'mute') return { kind: 'mute', holder };
     if (a === 'fx' && b && typeof b === 'object') {
       const fx = fxAt(holder, b);
+      if (fx && fx.type === 'graph' && t.path[3] === 'bands' && ['freq', 'gain', 'q'].includes(t.path[5])) {
+        const seg = t.path[4], band = typeof seg === 'object' ? fx.params.bands.find((x) => x.id === seg.id) : fx.params.bands[seg];
+        return band ? { kind: 'band', holder, fx, band, key: t.path[5] } : null;
+      }
       if (fx && t.path.length === 3 && c === 'on') return { kind: 'onoff', holder, fx };
       return fx && c === 'params' && t.path.length === 4 && Engine.modKeys(fx.type).includes(d) ? { kind: 'fx', holder, fx, key: d } : null;
     }
@@ -106,6 +110,11 @@ const PanelMod = (() => {
     else delete fx.modGate;
     const out = [];
     for (const { t, w, src } of mine) {
+      if (w.kind === 'band') {
+        const [lo, hi] = w.key === 'freq' ? [20, 20000] : w.key === 'gain' ? [-48, 48] : [0.1, 30];
+        w.band.id = w.band.id || newId();
+        out.push({ ...link(w.key, src, { lo, hi, log: w.key !== 'gain' }, w.band[w.key], ...ends(t)), band: w.band.id });
+      }
       if (w.kind !== 'fx') continue;
       const c = Engine.FX[fx.type].controls.find((x) => x[0] === w.key);
       if (!c) continue;

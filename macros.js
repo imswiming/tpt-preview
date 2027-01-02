@@ -98,6 +98,13 @@ function macroPush(m) {
     else if (found.bpm) { macroBpm = v; }
     else if (found.path) {
       // (A list of modes: the number picks one.)
+      const group = t.path.includes('bands') && found.obj.group, was = found.obj[found.last];
+      // (The rest of a band's group goes with it: frequency and Q by ratio, gain by as many dB.)
+      if (group) {
+        for (const other of t.path.slice(0, -2).reduce((o, s) => (typeof s === 'object' ? o.find((x) => (s.id !== undefined ? x.id === s.id : x.mid === s.mid)) : o[s]), found.holder)) {
+          if (other !== found.obj && other.group === group) other[found.last] = found.last === 'gain' ? other.gain + v - was : (other[found.last] * v) / (was || 1);
+        }
+      }
       found.obj[found.last] = t.values ? t.values[Math.max(0, Math.min(t.values.length - 1, Math.round(v)))] : t.bool ? u >= 0.5 : v;
       if (found.holder.midi) macroNotes.add(found.holder);
       if (t.path[0] === 'patch') macroPatched = true;

@@ -484,6 +484,21 @@
       };
     }
 
+    // Where in the song a stage has got to: `run` hands on a block in the pieces the loop cuts it into.
+    const clock = (at, loop) => {
+      let pos = at || 0;
+      return {
+        run(n, piece) {
+          for (let done = 0; done < n;) {
+            const m = loop && pos < loop[1] ? Math.min(n - done, loop[1] - pos) : n - done;
+            piece(done, m, pos);
+            done += m;
+            pos += m;
+            if (loop && pos >= loop[1]) pos = loop[0] + ((pos - loop[0]) % (loop[1] - loop[0]));
+          }
+        },
+      };
+    };
     const STAGES = {
       // Passes the sound on untouched, keeping the latest of it for the Spectrum and Spectrogram devices.
       spectrum: (input) => {
@@ -701,15 +716,18 @@
       },
 
       // Equalizer bands with a compressor on them.
-      dyneq(pull) {
+      dyneq(pull, at = 0, loop = null) {
         const units = [], bands = []; // bands: each one's moving settings and where they are headed
-        let count = 0;
+        const song = clock(at, loop), given = []; // (those moved by modulators are set by where the song is)
+        let count = 0, fresh = true;
         return {
           set(p, glide) {
             count = p.bands.length;
             p.bands.forEach((band, i) => {
               let b = bands[i];
               if (!b) { b = bands[i] = { glide: glider(['freq', 'gain', 'q', 'level', 'ratio']) }; units[i] = DSP.dynamicBand(sr); }
+              given[i] = DSP.isModulated(band) ? band : null;
+              if (given[i]) { fresh = true; b.moving = false; return; }
               b.glide.set(band, glide);
               units[i].set(b.glide.at(0));
               b.moving = true;
@@ -717,43 +735,62 @@
           },
           pull(n) {
             const block = pull(n);
-            for (let u = 0; u < count; u++) {
-              const b = bands[u];
-              for (let i = 0; i < n; i++) {
-                // While it moves, in steps small enough not to be heard as steps.
-                if (b.moving && i % 8 === 0) { units[u].set(b.glide.at(Math.min(8, n - i))); b.moving = !b.glide.still(); }
-                units[u].at(block[0], block[1], i);
+            song.run(n, (from, m, pos) => {
+              for (let u = 0; u < count; u++) {
+                const b = bands[u];
+                for (let j = 0; j < m; j++) {
+                  const i = from + j, p = pos + j;
+                  if (given[u]) { if (p % DSP.EQ_STEP === 0 || (fresh && j === 0)) units[u].set(DSP.bandAt(given[u], p - (p % DSP.EQ_STEP), sr)); }
+                  // While it moves, in steps small enough not to be heard as steps.
+                  else if (b.moving && i % 8 === 0) { units[u].set(b.glide.at(Math.min(8, n - i))); b.moving = !b.glide.still(); }
+                  units[u].at(block[0], block[1], i);
+                }
               }
-            }
+              fresh = false;
+            });
             return block;
           },
         };
       },
       // Transient bands without an FFT, as DSP.hitEq does them.
-      hiteq(pull) {
+      hiteq(pull, at = 0, loop = null) {
         const units = [], glides = [], part = new Float64Array(2);
-        let bands = [];
+        const song = clock(at, loop);
+        let bands = [], moving = [], fresh = true;
         return {
           set(p, glide) {
             bands = p.bands;
             bands.forEach((band, i) => {
               if (!units[i]) { units[i] = DSP.hitBand(sr); glides[i] = glider(['freq', 'gain', 'q', 'threshold', 'release']); }
+              if (DSP.isModulated(band)) return;
               glides[i].set(band, glide);
               units[i].set(glides[i].at(0));
             });
+            moving = bands.flatMap((b, u) => (DSP.isModulated(b) ? [u] : []));
+            fresh = true;
           },
           pull(n) {
             const block = pull(n);
-            for (let i = 0; i < n; i++) {
-              if (i % 8 === 0) for (let u = 0; u < bands.length; u++) if (!glides[u].still()) units[u].set(glides[u].at(Math.min(8, n - i)));
-              DSP.hitSample(units, bands, block[0], block[1], i, part);
-            }
+            song.run(n, (from, m, pos) => {
+              for (let j = 0; j < m; j++) {
+                const i = from + j, p = pos + j;
+                if (moving.length && (p % DSP.EQ_STEP === 0 || fresh)) {
+                  for (const u of moving) units[u].set(DSP.bandAt(bands[u], p - (p % DSP.EQ_STEP), sr));
+                  fresh = false;
+                }
+                if (i % 8 === 0) for (let u = 0; u < bands.length; u++) if (!moving.includes(u) && !glides[u].still()) units[u].set(glides[u].at(Math.min(8, n - i)));
+                DSP.hitSample(units, bands, block[0], block[1], i, part);
+              }
+            });
             return block;
           },
         };
       },
       // Filters in a row (the equalizer, and the filter effect).
-      sections(pull) {
+      sections(pull, at = 0, loop = null) {
+        // (With a band that moves, the export's own filters are run, by where the song is.)
+        const runner = DSP.eqRunner(sr), song = clock(at, loop);
+        let moves = false, had = null;
         // The filters move towards new settings over about 15 ms, a block at a time, so dragging a
         // band doesn't click.
         const UNITY = [1, 0, 0, 0, 0];
@@ -761,11 +798,22 @@
         const state = [[], []], next = new Float64Array(5);
         return {
           set(p) {
+            moves = p.bands.some(DSP.isModulated);
+            if (moves) {
+              if (!had || !same(had, p.bands)) runner.set((had = copy(p.bands)));
+              return;
+            }
             target = p.bands.flatMap((b) => DSP.eqSections(b, sr));
             if (current === null) current = target.map((c) => Float64Array.from(c));
           },
           pull(n) {
             const block = pull(n), rate = 1 - Math.exp(-n / (sr * 0.015));
+            if (moves) {
+              song.run(n, (from, m, pos) => runner.process(block, from, m, pos));
+              return block;
+            }
+            song.run(n, () => {});
+            if (current === null) return block;
             const count = Math.max(current.length, target.length);
             for (let s = 0; s < count; s++) {
               const to = target[s] || UNITY, from = current[s] || (current[s] = Float64Array.from(UNITY));
@@ -1096,15 +1144,16 @@
       spectralEq(pull, at, loop, { bands }) {
         const moving = []; // how far each band has moved each frequency; kept when a band is changed
         const kept = {}; // and what has been learned of the noise
-        let gainsFor = null, was = null;
+        let gainsFor = null, was = null, made = 0;
         return {
           set(p) {
             if (was && same(was, p.bands)) return;
             was = copy(p.bands);
             while (moving.length < p.bands.length) moving.push(new Float64Array(DSP.stft.SIZE / 2 + 1));
-            gainsFor = DSP.spectralEq(null, sr, p.bands, { live: true, moving, kept });
+            // (`first`: which of the song's frames comes next, for bands that move.)
+            gainsFor = DSP.spectralEq(null, sr, p.bands, { live: true, moving, kept, loop, first: Math.floor((at || 0) / DSP.stft.HOP) + made });
           },
-          pull: framed(pull, (level, looked) => gainsFor(level, looked), at,
+          pull: framed(pull, (level, looked) => (made++, gainsFor(level, looked)), at,
             noisy(bands) ? { measure: (level, silent) => gainsFor.measure(level, silent), look: (frames) => gainsFor.look(frames) } : null),
         };
       },
@@ -1502,7 +1551,8 @@
         return stage.pull(n);
       };
       let level = null; // which of a table's settings the stage has
-      const follows = () => !!base.table || (base.bands ? base.bands.some((b) => b.mods) : !!(base.curves || base.mods));
+      // (Bands that move are seen to by their own stage, sample by sample: see sections and the rest.)
+      const follows = () => !!base.table || (!base.bands && !!(base.curves || base.mods));
       return {
         tap: stage.tap,
         set(settings, glide) {

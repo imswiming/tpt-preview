@@ -154,7 +154,7 @@ const Panels = (() => {
     const label = textNear(input);
     if (input.id === 'bpm') { const now = Number(input.value) || 120; return { track: 'master', node: 'bpm', key: 'bpm', min: Math.max(20, now - 30), max: now + 30 }; }
     if (input.tagName === 'SELECT') return resolveList(input, label);
-    if (spec && spec.where === 'fx' && spec.fx && spec.holder) {
+    if (spec && spec.where === 'fx' && spec.fx && spec.holder && !String(spec.key).startsWith('band:')) {
       spec.fx.mid = spec.fx.mid || macroNextMid();
       return { track: keyOf(spec.holder), node: spec.fx.mid, key: spec.key, min: spec.lo, max: spec.hi };
     }

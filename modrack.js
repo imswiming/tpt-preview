@@ -40,10 +40,16 @@ const ModRack = (() => {
 
   // ------------------------------------------------------------------ targets
   // What of an effect can be moved: [key, label, lo, hi, step, start, unit] rows of its controls.
-  const fxTargets = (fx) => Engine.modKeys(fx.type).map((key) => {
+  // The graph equalizer's are its bands' frequency, gain and Q, each band known by an id of its own.
+  const BAND_KEYS = [['freq', 'Freq', 20, 20000], ['gain', 'Gain', -48, 48], ['q', 'Q', 0.1, 30]];
+  const bandTargets = (fx) => (fx.params.bands || []).flatMap((band, i) => BAND_KEYS.map(([k, name, lo, hi]) => {
+    band.id = band.id || newId();
+    return { key: `band:${band.id}:${k}`, label: `Band ${i + 1} ${name}`, lo, hi, step: 0, unit: '', log: k !== 'gain', base: () => band[k] };
+  }));
+  const fxTargets = (fx) => (fx.type === 'graph' ? bandTargets(fx) : Engine.modKeys(fx.type).map((key) => {
     const [, label, lo, hi, step, start, unit] = Engine.FX[fx.type].controls.find((c) => c[0] === key);
     return { key, label, lo, hi, step, unit, log: lo > 0 && hi / lo >= 50, base: () => fx.params[key] ?? start };
-  });
+  }));
   const instTargets = (track) => (track && track.midi ? Midi.targets(track.instrument, soundOf(track)) : []).map((t) => ({ ...t, base: () => baseOf(track, t.key) }));
   // The setting's own value, where the instrument has one.
   function baseOf(track, key) {
@@ -261,7 +267,9 @@ const ModRack = (() => {
     for (const holder of holders()) {
       for (const fx of holder.fx || []) {
         const wanted = links(holder).filter((l) => l.where === 'fx' && l.fx === fx.id);
-        const made = wanted.length && Engine.modKeys(fx.type).length ? compiled(holder, wanted, fxTargets(fx), (wired = wired || wiring()).blocked) : [];
+        let made = wanted.length && (fx.type === 'graph' || Engine.modKeys(fx.type).length) ? compiled(holder, wanted, fxTargets(fx), (wired = wired || wiring()).blocked) : [];
+        // (A band's setting is named for the band; the equalizer is handed each with whose it is.)
+        if (fx.type === 'graph') made = made.map((e) => { const [, id, key] = e.key.split(':'); return { ...e, band: id, key }; });
         if (typeof macroDriven === 'function') made.push(...macroDriven(fx));
         if (made.length) fx.driven = made;
         else if (fx.driven) delete fx.driven;

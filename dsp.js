@@ -590,7 +590,11 @@
   function hitEq(track, sr, bands) {
     const out = track.map((ch) => Float32Array.from(ch)), part = new Float64Array(2);
     const units = bands.map((band) => { const unit = hitBand(sr); unit.set(band); return unit; });
-    for (let i = 0; i < out[0].length; i++) hitSample(units, bands, out[0], out[1] || out[0], i, part);
+    const moving = bands.flatMap((band, u) => (isModulated(band) ? [u] : []));
+    for (let i = 0; i < out[0].length; i++) {
+      if (i % EQ_STEP === 0) for (const u of moving) units[u].set(bandAt(bands[u], i, sr));
+      hitSample(units, bands, out[0], out[1] || out[0], i, part);
+    }
     return out;
   }
 
@@ -652,7 +656,9 @@
     const unit = dynamicBand(sr);
     unit.set(band);
     const L = track[0], R = track[1] || track[0], out = track.map((ch) => new Float32Array(ch.length));
+    const moves = isModulated(band);
     for (let i = 0; i < L.length; i++) {
+      if (moves && i % EQ_STEP === 0) unit.set(bandAt(band, i, sr));
       const v = unit.push(L[i], R[i]);
       for (let c = 0; c < out.length; c++) out[c][i] = v[c];
     }
@@ -1165,6 +1171,9 @@
   const NOISE_AHEAD = 128;
   function spectralEq(track, sr, bands, probe) {
     const n = SIZE / 2 + 1;
+    const given = bands, movers = given.flatMap((b, i) => (isModulated(b) ? [i] : []));
+    bands = given.slice();
+    let frameAt = (probe && probe.first) || 0; // which of the song's frames comes next
     const shapes = bands.map((band) => Float64Array.from({ length: n }, (_, k) => bandShape(band, sr, (k * sr) / SIZE)));
     // Each band eases into and out of its reduction. Times are in milliseconds.
     const ease = (ms) => (ms > 0 ? Math.exp(-HOP / (sr * ms / 1000)) : 0);
@@ -1297,6 +1306,15 @@
     const gains = new Float64Array(n), hit = bands.map(() => null);
     const alone = bands.some(soloed);
     const gainsFor = (level, looked) => {
+      // Bands moved by modulators are where the song has them at the middle of this frame.
+      let when = HOP - SIZE / 2 + frameAt++ * HOP;
+      const loop = probe && probe.loop;
+      if (loop && when >= loop[1]) when = loop[0] + ((when - loop[0]) % (loop[1] - loop[0]));
+      for (const i of movers) {
+        const now = bandAt(given[i], Math.max(0, when), sr), was = bands[i];
+        if (now.freq !== was.freq || now.q !== was.q || !when) for (let k = 0; k < n; k++) shapes[i][k] = bandShape(now, sr, (k * sr) / SIZE);
+        bands[i] = now;
+      }
       for (let i = 0; i < bands.length; i++) if (bands[i].mode === 'transient') hit[i] = transients(bands[i], i, level);
       // Each frequency's level jumps about from moment to moment even in steady noise, so the
       // floor is learned from the level averaged over a few neighbouring frequencies.
@@ -3354,6 +3372,13 @@
     for (let m of mods || []) {
       if (m.on === false) continue;
       if (m.kind === 'macro') { out[m.key] = linkValue(m, 0, at, sr, voice); continue; }
+      // A band grouped with a modulated one moves as it does: its frequency and Q by ratio, its gain
+      // by as many dB.
+      if (m.kind === 'shift') {
+        const v = modValues(m.mods, at, sr, m.of, voice)[m.key] ?? m.of[m.key], base = out[m.key] ?? (now && now[m.key]);
+        out[m.key] = m.key === 'gain' ? base + v - m.of[m.key] : (base * v) / (m.of[m.key] || 1);
+        continue;
+      }
       if (m.kind === 'link') {
         out[m.key] = linkValue(m, out[m.key] ?? (now && now[m.key]) ?? m.base, at, sr, voice);
         continue;
@@ -3778,42 +3803,71 @@
     };
   }
 
-  // A band whose frequency, gain or Q is moved by LFOs or followers (`band.mods`): worked through in
-  // short blocks, each with the settings the modulators give at its middle. Done in place.
-  function modulatedBand(out, sr, band) {
-    const BLOCK = quick(band.mods) ? HIT_BLOCK : 256, n = out[0].length, memory = out.map(() => []);
-    for (let i = 0; i < n; i += BLOCK) {
-      const len = Math.min(BLOCK, n - i), sections = eqSections({ ...band, ...modValues(band.mods, i + len / 2, sr, band) }, sr);
-      out.forEach((ch, c) => {
-        sections.forEach(([b0, b1, b2, a1, a2], s) => {
-          const z = memory[c][s] || (memory[c][s] = [0, 0]);
-          let [z1, z2] = z;
-          for (let k = i; k < i + len; k++) {
-            const x = ch[k], y = b0 * x + z1;
-            z1 = b1 * x - a1 * y + z2;
-            z2 = b2 * x - a2 * y;
-            ch[k] = y;
+  // A band whose frequency, gain or Q is moved by modulators (`band.mods`), and what it is at sample `at`.
+  const isModulated = (b) => !!b.mods && b.mods.some((m) => m.on !== false);
+  const bandAt = (b, at, sr) => (isModulated(b) ? { ...b, ...modValues(b.mods, at, sr, b) } : b);
+  // Filters some of which move: used by the player and the export alike, so they agree sample for
+  // sample. The filters are worked out every EQ_STEP samples of the song, and their numbers run in a
+  // straight line from one to the next, so there are no steps to hear.
+  const EQ_STEP = 32, EQ_UNITY = [1, 0, 0, 0, 0];
+  function eqRunner(sr) {
+    let bands = [], k = null, from = null, to = null;
+    const memory = [[], []];
+    const coefficients = (at) => bands.flatMap((b) => eqSections(bandAt(b, at, sr), sr));
+    return {
+      set(list) { bands = list; k = null; }, // (a change made by hand is run up to as well)
+      // `n` samples from `start` of each channel, in place; `pos` is where the first is in the song.
+      process(channels, start, n, pos) {
+        for (let i = 0; i < n;) {
+          const p = pos + i, g = Math.floor(p / EQ_STEP);
+          if (g !== k) {
+            from = to && (k === null || k === g - 1) ? to : coefficients(g * EQ_STEP);
+            to = coefficients((g + 1) * EQ_STEP);
+            k = g;
           }
-          z[0] = z1;
-          z[1] = z2;
-        });
-      });
-    }
-    return out;
+          const m = Math.min(n - i, (g + 1) * EQ_STEP - p), count = Math.max(from.length, to.length);
+          for (let s = 0; s < count; s++) {
+            const a = from[s] || EQ_UNITY, b = to[s] || EQ_UNITY;
+            for (let c = 0; c < channels.length; c++) {
+              const ch = channels[c], z = memory[c][s] || (memory[c][s] = new Float64Array(2));
+              let z1 = z[0], z2 = z[1];
+              for (let j = 0; j < m; j++) {
+                const t = (p + j - g * EQ_STEP + 1) / EQ_STEP, x = ch[start + i + j];
+                const y = (a[0] + (b[0] - a[0]) * t) * x + z1;
+                z1 = (a[1] + (b[1] - a[1]) * t) * x - (a[3] + (b[3] - a[3]) * t) * y + z2;
+                z2 = (a[2] + (b[2] - a[2]) * t) * x - (a[4] + (b[4] - a[4]) * t) * y;
+                ch[start + i + j] = y;
+              }
+              z[0] = z1;
+              z[1] = z2;
+            }
+          }
+          i += m;
+        }
+      },
+    };
   }
   function applyEq(track, sr, bands, { linear = false, onsets = [] } = {}) {
     const active = bands.filter((b) => b.on !== false && !(b.add && b.add !== 'off'));
     const added = bands.filter((b) => b.on !== false && b.add && b.add !== 'off');
     let out = track.map((ch) => Float32Array.from(ch));
     let still = active.filter((b) => !b.spectral);
-    if (linear && still.length) {
-      const fir = linearPhaseFir(still, sr);
+    // (A band that moves can't be part of the one long linear-phase filter: it is worked after it.)
+    const fixed = linear ? still.filter((b) => !isModulated(b)) : [];
+    if (fixed.length) {
+      const fir = linearPhaseFir(fixed, sr);
       out = out.map((ch) => convolve(ch, fir));
+      still = still.filter(isModulated);
+    }
+    const plain = still.filter((b) => !isDynamic(b));
+    if (plain.some(isModulated)) {
+      const runner = eqRunner(sr);
+      runner.set(plain);
+      runner.process(out, 0, out[0].length, 0);
       still = [];
     }
     for (const band of still) {
       if (isDynamic(band)) continue;
-      if (band.mods && band.mods.some((m) => m.on !== false)) { modulatedBand(out, sr, band); continue; }
       for (const [b0, b1, b2, a1, a2] of eqSections(band, sr)) {
         for (const ch of out) {
           let z1 = 0, z2 = 0;
@@ -3827,9 +3881,9 @@
       }
     }
     for (const band of active.filter(isDynamic)) out = dynamicEq(out, sr, band);
-    const spectral = active.filter((b) => b.spectral && !isDistort(b) && !isHit(b) && spectralActs(b));
+    const spectral = active.filter((b) => b.spectral && !isDistort(b) && !isHit(b) && (spectralActs(b) || isModulated(b)));
     if (spectral.length) out = spectralEq(out, sr, spectral);
-    const struck = active.filter((b) => isHit(b) && spectralActs(b));
+    const struck = active.filter((b) => isHit(b) && (spectralActs(b) || isModulated(b)));
     if (struck.length) out = hitEq(out, sr, struck);
     for (const band of active.filter(isDistort)) out = distortTones(out, sr, band);
     // New sound is made from the input and laid on top, the same in every channel.
@@ -4811,7 +4865,7 @@
     return v.buffer;
   }
 
-  const api = { autoLive, onAt, onEnvelope, curves, bankSections, bankDetector, bankLevels, seqAt, seqHits, windowed, partValue, modSignal, noteSteps, pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, transientDrive, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, REVERB_MODES, REVERB_PRESETS, REVERB_START, reverbUpgrade, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, withCurves, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, fastLink, fadeGain, lfoFade, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, moved, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, entryAt, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, bandEdited, bandReach, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, shiftTones, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
+  const api = { isModulated, bandAt, eqRunner, EQ_STEP, autoLive, onAt, onEnvelope, curves, bankSections, bankDetector, bankLevels, seqAt, seqHits, windowed, partValue, modSignal, noteSteps, pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, transientDrive, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, REVERB_MODES, REVERB_PRESETS, REVERB_START, reverbUpgrade, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, withCurves, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, fastLink, fadeGain, lfoFade, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, moved, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, entryAt, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, bandEdited, bandReach, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, shiftTones, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
   api.source = String(dspModule); // for the background worker
   if (typeof module !== 'undefined') module.exports = api;
   else root.DSP = api;
