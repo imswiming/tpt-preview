@@ -27,10 +27,13 @@ const NotesView = (() => {
     const beats = rollStep() || 1;
     return Math.max(0, Math.round(beatsToSample(Math.round(sampleToBeats(s) / beats) * beats)));
   };
-  // How far it can be scrolled: the song or the notes, and four bars of room after.
+  // How far it goes: the last note and a beat more, never less than a bar. (An open clip with no
+  // notes yet is shown to its end.)
   function total() {
-    const track = rollTrack(), last = track ? track.notes.reduce((m, n) => Math.max(m, n.start + n.length), 0) : 0;
-    return Math.max(length(), beatsToSample(last)) + 4 * BAR * beatSamples();
+    const track = rollTrack(), c = clipNow(), notes = track ? track.notes : [];
+    let last = notes.reduce((m, n) => Math.max(m, n.start + n.length), 0);
+    if (c && !notes.some((n) => MidiClips.inside(c, n))) last = Math.max(last, c.start + c.length);
+    return Math.max(beatsToSample(BAR), beatsToSample(last + 1));
   }
   function setTime(start, size = time.length) {
     const all = total();
@@ -546,7 +549,7 @@ const NotesView = (() => {
   }
 
   // The notes' map covers the whole of what the roll can scroll over.
-  const ovTotal = () => Math.max(total(), time.start + time.length);
+  const ovTotal = () => total();
 
   function ovPaint(canvas, signature, paintIt) {
     const key = `${signature} ${canvas.clientWidth}`;
@@ -566,6 +569,8 @@ const NotesView = (() => {
     el('ovNotes').hidden = !track;
     if (track) {
       const all = ovTotal(), open = mode === 'notes';
+      // Notes taken away can leave the view with nothing of them in sight: brought back.
+      if (open && time.start > all - beatSamples()) setTime(time.start);
       const notes = track.notes.map((n) => [beatsToSample(n.start) / all, (n.length * beatSamples()) / all, n.pitch]);
       ovPaint(el('ovNotes'), JSON.stringify([notes, open && time.start / all, open && time.length / all]), (g, w, h) => {
         const pitches = notes.map((n) => n[2]), low = Math.min(...pitches) - 1, high = Math.max(...pitches) + 1;
@@ -598,6 +603,19 @@ const NotesView = (() => {
       overviews();
     };
     go(down);
+    if (which === 'ovNotes') {
+      // Sideways moves along; up and down zooms about the point held.
+      const box = canvas.getBoundingClientRect();
+      let point = ((down.clientX - box.left) / box.width) * ovTotal();
+      stripDrag(canvas, down, (dx, dy) => {
+        const was = time.length, size = Math.max(beatSamples(), Math.min(total() * 2, was * stripZoom(dy)));
+        const keep = Math.max(0, Math.min(1, (point - time.start) / was));
+        point = Math.max(0, Math.min(ovTotal(), point + (dx / box.width) * ovTotal()));
+        setTime(point - keep * size, size);
+        overviews();
+      });
+      return;
+    }
     const end = () => { window.removeEventListener('pointermove', go); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end); };
     window.addEventListener('pointermove', go);
     window.addEventListener('pointerup', end);

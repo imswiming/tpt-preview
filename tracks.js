@@ -1847,7 +1847,9 @@ function writeNote(track, note) {
       const next = { ...seq, patterns }, key = (x) => `${x.pitch} ${x.start.toFixed(4)}`;
       // Only what the new step adds: notes drawn or moved by hand are left as they are.
       const had = new Set(BeatSynth.notes(seq).map(key));
-      notes = [...track.notes, ...BeatSynth.notes(next).filter((x) => !had.has(key(x)))];
+      const clips = track.midiClips || [];
+      const fresh = BeatSynth.notes(next).filter((x) => !had.has(key(x)) && (!clips.length || clips.some((c) => x.start >= c.start - 0.002 && x.start < c.start + c.length - 0.002)));
+      notes = fresh.length ? [...track.notes, ...fresh] : null;
       track.kit = { ...track.kit, seq: next };
       break;
     }
@@ -2034,6 +2036,10 @@ $('rollCanvas').onpointerdown = (down) => {
   const group = track.notes.filter((n) => rollPicked.has(n)).map((note) => ({ note, start: note.start, length: note.length, row: pitches.indexOf(note.pitch) }));
   const held = group.find((g) => g.note === under);
   const earliest = Math.min(...group.map((g) => g.start));
+  // With one clip open, its notes stay in it: dragged past an end they would join the next one.
+  const clip = typeof NotesView !== 'undefined' && typeof MidiClips !== 'undefined' && MidiClips.find(track, NotesView.editing(track));
+  const first = clip ? clip.start : 0, last = clip ? clip.start + (clip.loop || clip.length) - 0.01 : Infinity;
+  const latest = Math.max(...group.map((g) => g.start));
   const rows = group.map((g) => g.row), up = -Math.min(...rows), down2 = pitches.length - 1 - Math.max(...rows);
   let changed = false;
   audition(track, under.pitch, under);
@@ -2046,7 +2052,7 @@ $('rollCanvas').onpointerdown = (down) => {
       // (A drum hit stretched by hand is held for that long; the others ring as they will.)
       if (track.instrument === 'Eight drum' || track.instrument === 'Drum sound') for (const g of group) g.note.hold = true;
     } else {
-      const by = Math.max(-earliest, snapped(held.start + moved) - held.start);
+      const by = Math.min(Math.max(0, last - latest), Math.max(first - earliest, snapped(held.start + moved) - held.start));
       const shift = Math.max(up, Math.min(down2, pitches.indexOf(now.pitch) - held.row));
       const was = under.pitch;
       for (const g of group) {

@@ -63,7 +63,10 @@ const BeatUI = (() => {
     else {
       // (Notes drawn by hand stay until an edit changes what the steps themselves make.)
       track.sample.seq = seq;
-      if (JSON.stringify(written(old)) !== JSON.stringify(written(seq))) write(seq);
+      if (JSON.stringify(written(old)) === JSON.stringify(written(seq))) { /* nothing new */ }
+      // (Several clips keep their own notes: only what the change is about is touched.)
+      else if ((track.midiClips || []).length > 1) { rewrite(old, seq); notesChanged(track); if (state.selected === track) showRoll(); }
+      else write(seq);
     }
     show();
   }
@@ -101,8 +104,15 @@ const BeatUI = (() => {
   const swungBy = (seq, i) => (i % 2 ? seq.swing * rateOf(seq) * 0.5 : 0);
   const anchors = () => {
     const clips = (track.midiClips || []).slice().sort((a, b) => a.start - b.start);
-    return clips.length ? clips.map((c) => ({ at: c.start, end: c.start + c.length, cut: !!c.cut })) : [{ at: 0, end: Infinity }];
+    return clips.length ? clips.map((c) => ({ at: c.start - (c.phase || 0), from: c.start, end: c.start + c.length, cut: !!c.cut })) : [{ at: 0, from: 0, end: Infinity }];
   };
+  // Whether the pattern may write a note at a beat: in a clip (or past an end that was pulled in,
+  // where it is put by). Nothing is written between clips, which would join or bring them back.
+  function allowed(start) {
+    const clips = track.midiClips || [];
+    return !clips.length || clips.some((c) => start >= c.start - NEAR && start < c.start + c.length - NEAR)
+      || clips.some((c) => c.cut && start >= c.start + c.length - NEAR && start < c.cut - NEAR);
+  }
   // The stretches of the song that are pattern `which`.
   function windows(seq, which) {
     const out = [], rate = rateOf(seq), total = seq.loops * seq.chain.reduce((n, w) => n + seq.patterns[w].len * rate, 0);
@@ -111,7 +121,7 @@ const BeatUI = (() => {
       const stop = a.end < Infinity ? a.end : a.at + total;
       for (let n = 0; n < 512 && t < stop - NEAR; n++) {
         const idx = seq.chain[n % seq.chain.length], size = seq.patterns[idx].len * rate;
-        if (idx === which && !out.some((w) => Math.abs(w.at - t) < NEAR)) out.push({ at: t, size });
+        if (idx === which && t + size > a.from + NEAR && !out.some((w) => Math.abs(w.at - t) < NEAR)) out.push({ at: t, size });
         t += size;
       }
     }
@@ -177,7 +187,7 @@ const BeatUI = (() => {
       if (there.length) { if (long > 1) holdNote(there[0], rate, long); continue; }
       const note = { pitch: B.BASE + ch, start: w.at + i * rate + swungBy(seq, i), length: rate * 0.9, velocity: 0.7, pat: seq.at };
       holdNote(note, rate, long);
-      track.notes.push(note);
+      if (allowed(note.start)) track.notes.push(note);
     }
     notesEdited();
   }
@@ -214,11 +224,11 @@ const BeatUI = (() => {
     const timing = JSON.stringify(old.patterns.map((p) => p.rows.map((r) => [r.t, r.a, r.f]))) === JSON.stringify(seq.patterns.map((p) => p.rows.map((r) => [r.t, r.a, r.f])));
     const index = new Map(track.notes.map((n) => [at(n), n])), gone = new Set(), added = [];
     clips.forEach((a, k) => {
-      const generated = (s) => B.notes(s).map((n) => ({ ...n, start: n.start + a.at }));
+      const generated = (s) => written(s).map((n) => ({ ...n, start: n.start + a.at }));
       const had = generated(old), want = generated(seq);
       const total = had.reduce((n, x) => Math.max(n, x.start + x.length), a.at);
-      const stop = clips[k + 1] ? clips[k + 1].at : a.cut || a.end < total - NEAR ? a.end : Infinity;
-      const inside = (n) => n.start < stop - NEAR;
+      const stop = clips[k + 1] ? clips[k + 1].from : a.cut || a.end < total - NEAR ? a.end : Infinity;
+      const inside = (n) => n.start >= a.from - NEAR && n.start < stop - NEAR && allowed(n.start);
       const sorted = (l) => l.filter(inside).sort((x, y) => x.pitch - y.pitch || x.start - y.start);
       const was = sorted(had), now = sorted(want);
       if (timing && was.length === now.length && was.every((n, j) => n.pitch === now[j].pitch)) {

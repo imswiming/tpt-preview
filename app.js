@@ -1364,11 +1364,6 @@ function paintRuler() {
 
 function paintLanes() {
   if (!state.tracks.length) return;
-  // The master's lane shows the mix under its automation.
-  document.querySelectorAll('#lanes canvas.masterBase').forEach((canvas) => {
-    const { g, w, h } = fit(canvas);
-    if (made.heard) wave(g, made.heard[0], w, h, '#6b7380');
-  });
   document.querySelectorAll('#lanes canvas[data-index]').forEach((canvas) => {
     const track = state.tracks[Number(canvas.dataset.index)];
     if (!Frame.visible(canvas, draw)) return;
@@ -1422,6 +1417,9 @@ function paintLanes() {
         shown = kept.data;
       }
       wave(g, shown, w, h, state.hear === 'difference' ? '#ff7ab0' : 'rgba(76, 194, 255, .8)');
+    } else if (!track.processed && state.stale && !track.mute && state.hear === 'processed') {
+      // Still being worked out (a long song, just opened): the recording stands in.
+      wave(g, track.audio[0], w, h, 'rgba(76, 194, 255, .8)', track.offset, track.invert ? -1 : 1);
     }
     g.restore();
     const found = state.findings.find((f) => f.track === Number(canvas.dataset.index));
@@ -1592,18 +1590,21 @@ function lanes() {
     if (typeof autoPanel === 'function' && !track.fold) { autoOverlay(track, lane, canvas); lane.append(autoPanel(track, index)); }
     return lane;
   }));
-  // The master has a lane of its own once it has curves.
-  if (typeof autoPanel === 'function' && (curvesOf(state.masterTrack).length || OnOff.count(state.masterTrack))) {
-    const master = state.masterTrack;
-    const head = make('div', { className: 'head' }, make('div', { className: 'name', textContent: 'Master' }), autoToggle(master));
-    const picture = make(master.autoOpen ? 'canvas' : 'div', { className: master.autoOpen ? 'masterBase' : '' });
-    const lane = make('div', { className: 'lane audioLane' }, head, picture);
-    autoOverlay(master, lane, picture);
-    lane.append(autoPanel(master));
-    $('lanes').append(lane);
-  }
+  masterAutomation();
   showSelected();
   draw();
+}
+
+// The master has the one row, on the dock: once it has curves, their button, the chosen curve over
+// its waveform and any lanes of their own are all in it.
+function masterAutomation() {
+  const lane = $('outputLane'), master = state.masterTrack;
+  lane.querySelectorAll('.autoToggle, .autoHead, .autoOverWrap, .autoPanel').forEach((el) => el.remove());
+  lane.classList.remove('automating');
+  if (typeof autoPanel !== 'function' || !(curvesOf(master).length || OnOff.count(master))) return;
+  lane.querySelector('.head').append(autoToggle(master));
+  autoOverlay(master, lane, $('output'));
+  lane.append(autoPanel(master));
 }
 
 function nudge(canvas, track, down) {

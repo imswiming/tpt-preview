@@ -94,7 +94,13 @@
   .menuColumn { display: flex; flex-direction: column; gap: 3px; min-width: 150px; }
   .menuColumn h4 { margin: 4px 0 2px; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--dim); }
   #menuPanel button { text-align: left; white-space: nowrap; }
-  #main { flex: 1; min-height: 0; overflow: auto; }
+  #main { flex: 1; min-height: 0; overflow: auto; scrollbar-width: none; }
+  /* The spectrum is as tall as its graph, however much its header says. */
+  #spectrumLane > .head { contain: size; overflow: hidden; min-height: 0; }
+  #spectrumLane > .head > * { flex: none; }
+  .stripMark { position: fixed; z-index: 200; transform: translate(-50%, -50%); pointer-events: none; color: var(--accent); font-size: 22px; text-shadow: 0 0 3px #000; }
+  #main > #outputLane.onTop { box-shadow: 0 2px 0 var(--accent) inset; }
+  #outputLane.folded > .autoOverWrap, #outputLane.folded > .autoPanel, #outputLane.folded .autoHead { display: none; }
   #dock { flex: none; height: 262px; min-height: min(230px, 45vh); display: flex; gap: 3px; padding: 4px; overflow-x: auto; overflow-y: hidden; background: #0e1013; border-top: 2px solid #000; }
   .device { flex: none; display: flex; flex-direction: column; background: #262a31; border: 1px solid #000; border-radius: var(--radius-s); min-width: 250px; max-width: 640px; overflow: hidden; }
   .device.wide { width: 560px; }
@@ -877,7 +883,10 @@
   #dockNav button.on { background: var(--accent); color: #000; }
   /* What is left of the tab row: the edge the dock is sized by. (Its buttons are pressed by the
      scripts only; Mix devices is moved into the Menu.) */
-  #dockTabs#dockTabs { height: 5px; min-height: 0; padding: 0; overflow: hidden; }
+  #dockTabs#dockTabs { height: 5px; min-height: 0; padding: 0; overflow: visible; position: relative; z-index: 30; cursor: ns-resize; }
+  /* Taken hold of well either side of the line itself. */
+  #dockTabs::before { content: ''; position: absolute; left: 0; right: 0; top: -5px; bottom: -4px; }
+  #dockTabs#dockTabs:hover { background: var(--accent); }
   #dockTabs > * { display: none; }
 
   /* The look: compact dark (or light) bars, flat buttons, the transport in the middle. */
@@ -1401,9 +1410,9 @@
     <button id="masterSpec" title="The spectrum of what comes out at the end of the Master, at the right of whichever chain is shown">Spectrum</button>
   </span>
   <span class="footDiv">Song</span>
-  <canvas id="ovSong" title="The whole song. Press or drag to move along it; drag an edge of the box to zoom. Mouse wheel scrolls, Ctrl+wheel zooms. Click a waveform to set where playback starts. In multi-track mode, hold Shift and drag a track to move it by hand. Space plays and stops." hidden></canvas>
+  <canvas id="ovSong" title="The whole song. Press or drag to move along it; drag up or down to zoom (or drag an edge of the box). Mouse wheel scrolls, Ctrl+wheel zooms. Click a waveform to set where playback starts. In multi-track mode, hold Shift and drag a track to move it by hand. Space plays and stops." hidden></canvas>
   <span class="footDiv">Notes</span>
-  <canvas id="ovNotes" title="The track's notes. Press or drag to move along them." hidden></canvas>
+  <canvas id="ovNotes" title="The track's notes. Press or drag to move along them; drag up or down to zoom." hidden></canvas>
   <span class="footDiv">Effects</span>
   <canvas id="ovChain" title="The devices. Press or drag to move along them."></canvas>
 </div>

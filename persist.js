@@ -322,7 +322,7 @@
     lastSignature = signature(snapshot());
     if (snap.imported) lastSignature = ''; // save it again without what only the file needed
     audioChanged(); // the first picture was made before every setting was back
-    status(snap.imported ? 'Scene imported.' : 'Your last session is back.');
+    status(`${snap.imported ? 'Scene imported.' : 'Your last session is back.'}${state.stale ? ' Preparing the sound…' : ''}`);
     return true;
   }
 

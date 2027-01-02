@@ -529,11 +529,9 @@ function dropRange(range, drag, copy) {
   select(to);
   if (from.midi) {
     const [a, b] = rangeBeats(range), by = sampleToBeats(drag.span[0]) - a;
-    const added = notesIn(from, a, b).map((n) => ({ ...n, start: Math.max(0, n.start + by) }));
-    if (!added.length) return draw();
-    if (!copy) from.notes = withoutNotes(from.notes, a, b);
-    MidiClips.span(from, a, b, to, by, copy);
-    to.notes = addNotes(to.notes, added);
+    const held = MidiClips.pieces(from, a, b, !copy);
+    if (!held.length) return draw();
+    MidiClips.lay(to, held, by);
     return commitNotes(to === from || copy ? [to] : [from, to]);
   }
   const added = drag.moving.map((m) => ({ ...m.clip, at: m.at }));
@@ -614,7 +612,7 @@ function convertRange(how) {
   clipUi.picked.clear();
   notesChanged(track);
   if (from.midi) {
-    from.notes = withoutNotes(from.notes, ...rangeBeats(range));
+    MidiClips.pieces(from, ...rangeBeats(range), true);
     notesChanged(from);
   } else {
     from.clips = clearSpan(clipsOf(from), range.from - from.offset, range.to - from.offset);
@@ -667,12 +665,10 @@ function removePicked() {
   if (!clipUi.picked.size && !range) return false;
   remember();
   if (range && range.track.midi) {
-    const [a, b] = rangeBeats(range), t = range.track, kept = withoutNotes(t.notes, a, b);
+    const [a, b] = rangeBeats(range), t = range.track;
     clipUi.range = null;
-    const clips = (t.midiClips || []).length;
-    MidiClips.span(t, a, b);
-    if (clips === (t.midiClips || []).length && kept.length === t.notes.length && kept.every((n, i) => n === t.notes[i])) draw();
-    else { t.notes = kept; commitNotes([t]); }
+    if (MidiClips.pieces(t, a, b, true).length) commitNotes([t]);
+    else draw();
     return true;
   }
   const touched = audioTracks().filter((t) => pickedOn(t).length || (range && range.track === t));
@@ -700,7 +696,7 @@ function copyPicked() {
   if (range && range.track.midi) {
     const [a, b] = rangeBeats(range);
     clipUi.board = [];
-    clipUi.notes = { track: range.track, span: b - a, first: a, list: notesIn(range.track, a, b).map((n) => ({ ...n, start: n.start - a })) };
+    clipUi.notes = { track: range.track, span: b - a, first: a, list: MidiClips.pieces(range.track, a, b, false) };
     return;
   }
   const found = range
@@ -721,7 +717,7 @@ function pasteRange(at) {
   const held = clipUi.notes, t = state.selected && state.selected.midi ? state.selected : held.track;
   if (!state.tracks.includes(t) || !held.list.length) return;
   remember();
-  t.notes = addNotes(t.notes, held.list.map((n) => ({ ...n, start: Math.max(0, at + n.start) })));
+  MidiClips.lay(t, held.list, at - held.first);
   commitNotes([t]);
 }
 

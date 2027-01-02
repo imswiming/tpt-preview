@@ -19,7 +19,7 @@ function sizeKey(canvas) {
 const sizes = document.head.appendChild(document.createElement('style'));
 function applySizes() {
   document.documentElement.style.setProperty('--track-h', `${layout.heights.track || 120}px`); // automation lanes go by it
-  const selector = (key) => (key === 'track' ? '#lanes canvas[data-index], #lanes canvas.masterBase' : key.startsWith('roll-') ? `#rollCanvas.${key}` : `#${key}`);
+  const selector = (key) => (key === 'track' ? '#lanes canvas[data-index]' : key.startsWith('roll-') ? `#rollCanvas.${key}` : `#${key}`);
   sizes.textContent = Object.entries(layout.heights).filter(([key]) => !key.startsWith('roll-')).map(([key, h]) => `${selector(key)} { height: ${h}px !important; }`).join('\n')
     + (layout.dock ? `\n#dock { height: ${layout.dock}px; }` : '')
     + (layout.notes ? `\n#notesView { height: ${layout.notes}px; }` : '');
@@ -60,16 +60,21 @@ function redraw() {
 
 // The Master stretches upwards, from its top edge, as it sits on the dock; so does the spectrogram.
 function topAt(event) {
+  if (event.target.closest('button, input, select, label, .knob')) return undefined;
   return ['output', 'gram'].find((id) => {
     if (id === 'gram' && event.target.closest('#outputLane')) return false;
     const box = $(id).parentElement.getBoundingClientRect();
-    return box.height && event.clientX >= box.left && event.clientX <= box.right && Math.abs(event.clientY - box.top) <= EDGE;
+    return box.height && event.clientX >= box.left && event.clientX <= box.right && Math.abs(event.clientY - box.top) <= 7;
   });
 }
 
 $('main').addEventListener('pointermove', (event) => {
-  if (!event.buttons) $('main').classList.toggle('onEdge', !!(topAt(event) || edgeAt(event)));
+  if (event.buttons) return;
+  const top = topAt(event);
+  $('main').classList.toggle('onEdge', !!(top || edgeAt(event)));
+  $('outputLane').classList.toggle('onTop', top === 'output');
 }, true);
+$('main').addEventListener('pointerleave', () => $('outputLane').classList.remove('onTop'));
 
 // Caught before the graph itself sees it, so resizing never also draws on it.
 $('main').addEventListener('pointerdown', (down) => {
@@ -99,6 +104,7 @@ $('main').addEventListener('pointerdown', (down) => {
   dragging((e) => {
     e.stopPropagation();
     layout.heights[key] = Math.round(Math.max(50, Math.min(2000, from + e.clientY - down.clientY)));
+    if (key === 'spectrum') canvas.style.height = ''; // (fitted to the room until set by hand)
     applySizes();
     redraw();
   }, keepLayout);
@@ -170,6 +176,32 @@ $('editor').addEventListener('pointerdown', (down) => {
 applySizes();
 applyOrder();
 
+// The spectrum under the tracks takes the room they leave above the Master. With too little left to
+// show anything it starts below the Master instead (a wheel turn brings it up), and the room keeps
+// its beat lines rather than showing a sliver of an empty panel.
+function fitSpectrum() {
+  const panel = $('spectrumLane'), canvas = $('spectrum');
+  let above = 0;
+  for (const el of $('editor').children) {
+    if (el === panel) break;
+    if (el !== gap) above += el.offsetHeight;
+  }
+  const follows = panel.previousElementSibling === gap && !panel.hidden && !$('editor').hidden;
+  const room = follows ? $('main').clientHeight - $('outputLane').offsetHeight - above : 0;
+  const short = room > 0 && room < 90;
+  gap.style.flexBasis = short ? `${room}px` : '';
+  // (A height set by hand is kept.)
+  const height = !short && room >= 90 && !layout.heights.spectrum ? `${Math.min(380, room - 1)}px` : '';
+  if (canvas.style.height !== height) canvas.style.height = height;
+  draw();
+}
+let fitted = '';
+const roomChanged = new ResizeObserver(() => {
+  const now = ['main', 'lanes', 'curvesPanel', 'outputLane'].map((id) => $(id).offsetHeight).join() + $('spectrumLane').hidden + $('editor').hidden;
+  if (now !== fitted) { fitted = now; fitSpectrum(); }
+});
+for (const id of ['main', 'lanes', 'curvesPanel', 'outputLane', 'spectrumLane']) roomChanged.observe($(id));
+
 // The Master folds to one line too, by a double-click on its header.
 (() => {
   const lane = $('outputLane');
@@ -178,7 +210,7 @@ applyOrder();
     try { localStorage.setItem('master-fold', folded ? 'on' : 'off'); } catch (e) { /* not remembered */ }
   };
   try { if (localStorage.getItem('master-fold') === 'on') set(true); } catch (e) { /* open */ }
-  lane.querySelector('.head').addEventListener('dblclick', () => { set(!lane.classList.contains('folded')); redraw(); });
+  lane.querySelector('.head').addEventListener('dblclick', (event) => { if (event.target.closest('button, input, select, .knob')) return; set(!lane.classList.contains('folded')); redraw(); });
 })();
 
 // The hit markers on or off, from the header's Menu (menu.js moves the button there).

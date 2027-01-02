@@ -1,7 +1,9 @@
 // MIDI clips: named boxes of notes on the MIDI lanes.
 // A track's notes stay in one list (track.notes, in beats from the start of the song): that is what
 // plays, exports and goes to the native engine. A clip is a stretch of that list:
-//   track.midiClips = [{ id, name, start, length, loop?, hidden? }]   (beats)
+//   track.midiClips = [{ id, name, start, length, loop?, hidden?, phase? }]   (beats)
+// Clips on a track never overlap: one put over another trims or replaces what it covers. A step
+// pattern starts with its clip; `phase` is how far into it a clip cut from another one begins.
 // A note belongs to the clip it starts in. A looped clip has `loop`, the length of what repeats: the
 // repeats are ordinary notes marked `rep`, made again whenever the first time round changes. Notes
 // a clip has been shortened past are kept on it (`hidden`, counted from its start), not played.
@@ -17,6 +19,8 @@ const MidiClips = (() => {
   const inside = (c, n) => n.start >= c.start - EPS && n.start < end(c) - EPS;
   const floorBar = (b) => Math.floor((b + EPS) / BAR) * BAR;
   const ceilBar = (b) => Math.ceil((b - EPS) / BAR) * BAR;
+  // Whether a step pattern writes this track's notes.
+  const patterned = (track) => !!((track.kit && track.kit.seq) || (track.sample && track.sample.seq));
   const freshId = () => `c${Math.random().toString(36).slice(2, 9)}`;
   const clipsOn = (track) => track.midiClips || [];
   const find = (track, id) => clipsOn(track).find((c) => c.id === id) || null;
@@ -35,6 +39,7 @@ const MidiClips = (() => {
       track.midiClips = [{ id: freshId(), name: track.name.slice(0, 40), start: from, length: Math.max(BAR, to - from) }];
     }
     const clips = track.midiClips;
+    apart(track);
     putBy(track);
     const loose = track.notes.filter((n) => !n.rep && !clips.some((c) => inside(c, n))).sort((a, b) => a.start - b.start);
     const open = typeof NotesView === 'undefined' ? null : NotesView.editing(track);
@@ -58,6 +63,25 @@ const MidiClips = (() => {
     }
     clips.sort((a, b) => a.start - b.start);
     repeats(track);
+  }
+
+  // Clips that lie over one another (from older projects) are trimmed to stop where the next one
+  // begins; no note is moved or shortened, so it sounds as it did.
+  function apart(track) {
+    const clips = track.midiClips;
+    clips.sort((a, b) => a.start - b.start || b.length - a.length);
+    for (let i = 1; i < clips.length; i++) {
+      const before = clips[i - 1], c = clips[i];
+      if (end(before) <= c.start + EPS) continue;
+      if (before.loop) unloop(track, before);
+      const over = end(before) - end(c);
+      if (c.start <= before.start + EPS) { clips.splice(--i, 1); continue; } // the shorter one covers no more
+      before.length = c.start - before.start;
+      if (over > EPS) { // what stuck out past the later clip becomes a clip of its own
+        clips.splice(i + 1, 0, { id: freshId(), name: before.name, start: end(c), length: over });
+        clips.sort((a, b) => a.start - b.start || b.length - a.length);
+      }
+    }
   }
 
   // A step pattern writes all its notes again, also past an end that was pulled in (up to
@@ -134,9 +158,23 @@ const MidiClips = (() => {
     if (at <= c.start + EPS || at >= end(c) - EPS) return null;
     if (c.loop) unloop(track, c);
     const right = { id: freshId(), name: c.name, start: at, length: end(c) - at };
-    const over = (c.hidden || []).map((n) => ({ ...n, start: n.start + c.start - at }));
-    if (over.some((n) => n.start >= 0)) right.hidden = over.filter((n) => n.start >= 0);
+    const kept = (c.hidden || []).map((n) => ({ ...n, start: n.start + c.start - at }));
+    if (kept.some((n) => n.start >= 0)) right.hidden = kept.filter((n) => n.start >= 0);
     delete c.hidden;
+    if (c.cut) { right.cut = c.cut; delete c.cut; }
+    if (c.phase !== undefined || patterned(track)) right.phase = (c.phase || 0) + at - c.start;
+    // A note ringing over the cut stops there; on the other side it is a note of its own (a drum
+    // hit is not struck again).
+    const over = track.notes.filter((n) => !n.rep && inside(c, n) && n.start < at - EPS && n.start + n.length > at + EPS);
+    for (const n of over) {
+      if (!patterned(track)) {
+        const rest = { ...n, start: at, length: n.start + n.length - at };
+        delete rest.full; delete rest.short;
+        track.notes.push(rest);
+      }
+      n.length = at - n.start;
+      delete n.full; delete n.short;
+    }
     c.length = at - c.start;
     track.midiClips.push(right);
     track.midiClips.sort((a, b) => a.start - b.start);
@@ -176,6 +214,7 @@ const MidiClips = (() => {
     if (c.loop) unloop(track, c);
     const all = [...(c.hidden || []).map((n) => ({ ...n, start: n.start + c.start })), ...track.notes.filter((n) => inside(c, n))];
     track.notes = track.notes.filter((n) => !inside(c, n));
+    if (c.phase !== undefined) c.phase += start - c.start;
     c.start = start;
     c.length = to - start;
     track.notes.push(...all.filter((n) => inside(c, n)));
@@ -195,27 +234,41 @@ const MidiClips = (() => {
     return c;
   }
 
-  // Clips wholly inside a stretch of beats go with it when it is deleted (no `to`), moved or copied
-  // `by` beats along; their notes are seen to by the caller.
-  function span(from, a, b, to, by = 0, copying = false) {
-    const whole = clipsOn(from).filter((c) => c.start >= a - EPS && end(c) <= b + EPS);
-    if (!whole.length) return;
-    if (!copying) from.midiClips = clipsOn(from).filter((c) => !whole.includes(c));
-    if (!to) return;
-    to.midiClips = to.midiClips || [];
-    for (const c of whole) {
-      const start = Math.max(0, c.start + by);
-      to.midiClips = to.midiClips.filter((x) => x.start >= start + c.length - EPS || end(x) <= start + EPS);
-      to.midiClips.push({ ...c, id: copying ? freshId() : c.id, start });
+  // What lies in a stretch of beats, as clips of their own: the clips are cut at its ends, and each
+  // piece comes with its notes counted from its start. `away`: taken off the track (else the track
+  // is left as it was).
+  function pieces(track, a, b, away) {
+    ensure(track);
+    const copyOf = () => ({ ...track, midiClips: clipsOn(track).map((c) => ({ ...c, hidden: c.hidden && c.hidden.map((n) => ({ ...n })) })), notes: track.notes.map((n) => ({ ...n })) });
+    const t = away ? track : copyOf();
+    t.midiClips = t.midiClips || [];
+    for (const c of [...t.midiClips]) {
+      if (end(c) <= a + EPS || c.start >= b - EPS) continue;
+      const middle = c.start < a - EPS ? cut(t, c, a) : c;
+      if (end(middle) > b + EPS) cut(t, middle, b);
     }
-    to.midiClips.sort((x, y) => x.start - y.start);
+    const whole = t.midiClips.filter((c) => c.start >= a - EPS && end(c) <= b + EPS);
+    const out = whole.map((c) => ({ clip: { ...c }, notes: notesOf(t, c) }));
+    if (away) for (const c of whole) drop(t, c);
+    return out;
+  }
+
+  // Pieces laid on a track, `by` beats along from where they were cut.
+  function lay(track, held, by) {
+    for (const { clip, notes } of held) put(track, { ...clip, hidden: clip.hidden && clip.hidden.map((n) => ({ ...n })) }, notes, clip.start + by);
+    picked = null;
   }
 
   function create(track, from, length) {
     ensure(track);
     track.midiClips = track.midiClips || [];
-    const after = clipsOn(track).find((c) => c.start > from + EPS);
-    const c = make1(track, Math.max(0, from), Math.max(0.25, Math.min(length, after ? after.start - from : length)));
+    // Only where there is room: after a clip that reaches in, and up to the next one.
+    let at = Math.max(0, from);
+    const until = at + length;
+    for (const c of clipsOn(track)) if (c.start <= at + EPS && end(c) > at) at = end(c);
+    const after = clipsOn(track).find((c) => c.start > at + EPS);
+    if (after && after.start - at < 0.25 - EPS) return after;
+    const c = make1(track, at, Math.max(0.25, Math.min(until - at, after ? after.start - at : until - at)));
     track.midiClips.push(c);
     track.midiClips.sort((a, b) => a.start - b.start);
     picked = { track, id: c.id };
@@ -555,7 +608,7 @@ const MidiClips = (() => {
     if (used) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
 
-  return { reshape, ensure, paint, outline, down, edgeAt, open, find, create, span, remove, copy, paste, duplicate, split, loop, move, cut, setStart, setEnd, clear, end, inside,
+  return { reshape, ensure, paint, outline, down, edgeAt, open, find, create, pieces, lay, remove, copy, paste, duplicate, split, loop, move, cut, setStart, setEnd, clear, end, inside,
     pick: (track, id) => { picked = id ? { track, id } : null; }, picked: () => picked };
 })();
 

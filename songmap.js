@@ -2,6 +2,42 @@
 // and a box round the part in view. It moves and zooms the arrangement. Uses the page's state.
 'use strict';
 
+// A drag on a strip of map, going both ways at once: `step(dx, dy)` gets each move in the page's
+// pixels. Once it is a drag the pointer is locked (where that is allowed), so it can go on for ever:
+// the real cursor is put away and a stand-in goes round the strip.
+function stripDrag(canvas, down, step) {
+  let x = down.clientX, y = down.clientY, at = x, asked = false, mark = null;
+  const locked = () => document.pointerLockElement === canvas;
+  const move = (e) => {
+    const dx = locked() ? e.movementX : e.clientX - x, dy = locked() ? e.movementY : e.clientY - y;
+    x = e.clientX;
+    y = e.clientY;
+    if (!asked && Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) > 3) {
+      asked = true;
+      try { canvas.requestPointerLock()?.catch(() => {}); } catch (error) { /* the drag goes on as it is */ }
+    }
+    if (locked()) {
+      const box = canvas.getBoundingClientRect();
+      at = box.left + ((((at + dx - box.left) % box.width) + box.width) % box.width);
+      if (!mark) document.body.append((mark = Object.assign(document.createElement('div'), { className: 'stripMark', textContent: '✥' })));
+      Object.assign(mark.style, { left: `${at}px`, top: `${box.top + box.height / 2}px` });
+    } else at = e.clientX;
+    if (dx || dy) step(dx, dy);
+  };
+  const end = () => {
+    removeEventListener('pointermove', move, true);
+    removeEventListener('pointerup', end, true);
+    removeEventListener('pointercancel', end, true);
+    if (locked()) document.exitPointerLock();
+    mark?.remove();
+  };
+  addEventListener('pointermove', move, true);
+  addEventListener('pointerup', end, true);
+  addEventListener('pointercancel', end, true);
+}
+// How much longer the stretch in view gets for a move up or down: up zooms out, down zooms in.
+const stripZoom = (dy) => Math.exp(-dy * 0.008);
+
 (() => {
   const canvas = $('ovSong');
   const GRIP = 6; // pixels either side of the box's edge that take hold of it
@@ -98,20 +134,31 @@
       return ((e.clientX - box.left) / box.width) * songEnd();
     };
     const { start, length: span } = state.view, press = at(down);
-    // Where in the box it was pressed; a press outside brings the box's middle there.
-    const held = press >= start && press <= start + span ? press - start : span / 2;
-    const go = (e) => {
-      const to = at(e), end = start + span;
-      if (edge === 'from') { const from = Math.max(0, Math.min(end - 256, to)); setView(from, end - from); }
-      else if (edge === 'to') setView(start, Math.max(256, Math.min(songEnd(), to) - start));
-      else setView(to - held, state.view.length);
+    if (edge) {
+      const go = (e) => {
+        const to = at(e), end = start + span;
+        if (edge === 'from') { const from = Math.max(0, Math.min(end - 256, to)); setView(from, end - from); }
+        else setView(start, Math.max(256, Math.min(songEnd(), to) - start));
+        paint();
+      };
+      const end = () => { removeEventListener('pointermove', go); removeEventListener('pointerup', end); removeEventListener('pointercancel', end); };
+      addEventListener('pointermove', go);
+      addEventListener('pointerup', end);
+      addEventListener('pointercancel', end);
+      return;
+    }
+    // A press outside the box brings its middle there; a drag then moves it, and zooms about the
+    // point that is held.
+    if (press < start || press > start + span) { setView(press - span / 2, span); paint(); }
+    let point = press;
+    stripDrag(canvas, down, (dx, dy) => {
+      const shift = (dx / canvas.getBoundingClientRect().width) * songEnd(), was = state.view.length;
+      const size = Math.max(256, Math.min(widestView(), was * stripZoom(dy)));
+      const keep = Math.max(0, Math.min(1, (point - state.view.start) / was));
+      point = Math.max(0, Math.min(songEnd(), point + shift));
+      setView(point - keep * size, size);
       paint();
-    };
-    const end = () => { removeEventListener('pointermove', go); removeEventListener('pointerup', end); removeEventListener('pointercancel', end); };
-    addEventListener('pointermove', go);
-    addEventListener('pointerup', end);
-    addEventListener('pointercancel', end);
-    if (!edge) go(down);
+    });
   });
 
   setInterval(paint, 100);
