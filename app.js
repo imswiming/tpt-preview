@@ -403,6 +403,7 @@ function tempoToPatches() {
 function audioChanged() {
   if (typeof OnOff !== 'undefined') OnOff.check(); // a switch thrown by hand takes over from its blocks
   if (typeof stampCurves === 'function') stampCurves();
+  if (typeof reenableShown === 'function') reenableShown();
   if (typeof adoptMasterEq === 'function') adoptMasterEq();
   tempoToPatches();
   Triggers.sync();
@@ -1586,6 +1587,7 @@ function lanes() {
     const canvas = document.createElement('canvas');
     canvas.dataset.index = index;
     canvas.onpointerdown = (event) => {
+      if (fadeDown(canvas, track, event)) return;
       select(track);
       // On the selected stretch a drag moves it (Ctrl or Alt: copies it); Ctrl+Shift and Shift do as ever.
       if (event.button === 0 && !event.shiftKey && onSelection(canvas, track, event)) return clipDown(canvas, track, event);
@@ -1600,7 +1602,8 @@ function lanes() {
         const at = sampleAt(canvas, event), slack = (state.view.length / canvas.clientWidth) * 5;
         if (event.shiftKey || Triggers.near(hitsOf(track), at, slack)) return pickMarks(canvas, track, event);
       }
-      if (event.shiftKey && multi && !track.midi) return nudge(canvas, track, event);
+      // (Shift on a clip's edge drags the edge, off the grid; elsewhere it slides the whole track.)
+      if (event.shiftKey && multi && !track.midi && !hit(canvas, track, event).edge) return nudge(canvas, track, event);
       if (track.midi && !track.fold && MidiClips.down(canvas, track, event)) return;
       if (event.button === 2) return clipMenu(canvas, track, event);
       if (event.button === 0) return clipDown(canvas, track, event);
@@ -1614,11 +1617,17 @@ function lanes() {
     head.addEventListener('pointerdown', () => select(track));
     lane.append(head, canvas);
     if (typeof BusUI !== 'undefined') BusUI.head(track, head, lane);
+    // (A height of its own, set with Ctrl+wheel on the header.)
+    if (track.height && !track.fold) {
+      canvas.style.setProperty('height', `${track.height}px`, 'important');
+      lane.style.setProperty('--track-h', `${track.height}px`);
+    }
     if (typeof autoPanel === 'function' && !track.fold) { autoOverlay(track, lane, canvas); lane.append(autoPanel(track, index)); }
     if (typeof WaveView !== 'undefined') WaveView.attach(track, lane, canvas);
     return lane;
   }));
   masterAutomation();
+  if (typeof reenableShown === 'function') reenableShown();
   showSelected();
   draw();
 }
@@ -2272,23 +2281,18 @@ function toggleHit(event) {
   changed(false);
 }
 
-// Middle-button drag pans the timeline on any of the time views.
-const panable = (el) => el instanceof HTMLCanvasElement && !['spectrum', 'eq'].includes(el.id);
+// Middle-button drag on any of the time views (their empty room too): sideways moves along the
+// song, up and down zooms.
+const panable = (el) => el instanceof Element && !['spectrum', 'eq'].includes(el.id) && !el.closest('button, input, select, label, .head');
 // (The Master's lane sits below the editor, over the dock.)
 const timeViews = [$('editor'), $('outputLane')];
 const onTimeViews = (type, listener, options) => timeViews.forEach((el) => el.addEventListener(type, listener, options));
 onTimeViews('mousedown', (e) => { if (e.button === 1 && panable(e.target)) e.preventDefault(); }, true);
 onTimeViews('pointerdown', (down) => {
-  if (down.button !== 1 || !panable(down.target)) return;
+  if (down.button !== 1 || !panable(down.target) || !state.tracks.length) return;
   down.preventDefault();
   down.stopPropagation();
-  const canvas = down.target, begin = state.view.start, x0 = down.clientX;
-  canvas.setPointerCapture(down.pointerId);
-  const move = (e) => setView(begin - ((e.clientX - x0) / canvas.clientWidth) * state.view.length, state.view.length);
-  const end = () => { canvas.removeEventListener('pointermove', move); canvas.removeEventListener('pointerup', end); canvas.removeEventListener('pointercancel', end); };
-  canvas.addEventListener('pointermove', move);
-  canvas.addEventListener('pointerup', end);
-  canvas.addEventListener('pointercancel', end);
+  middleDrag($('editor'), down, () => ({ from: state.view.start, span: state.view.length }), setView, $('ruler'));
 }, true);
 
 // The wheel scrolls the page; with Ctrl (or a pinch on a touch pad) it zooms the timeline.

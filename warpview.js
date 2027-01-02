@@ -449,7 +449,7 @@ const ClipView = (() => {
     const q = spot(e);
     e.preventDefault();
     if (e.button === 1) {
-      drag = { pan: view.slice(), x: q.x };
+      return middleDrag(canvas, e, () => ({ from: view[0], span: view[1] - view[0] }), look);
     } else if (e.button !== 0) {
       return;
     } else if (q.y >= RULER && q.y < RULER + BRACE) {

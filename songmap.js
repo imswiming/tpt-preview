@@ -38,6 +38,17 @@ function stripDrag(canvas, down, step) {
 // How much longer the stretch in view gets for a move up or down: up zooms out, down zooms in.
 const stripZoom = (dy) => Math.exp(-dy * 0.008);
 
+// The middle button on a view of time, as on the song's strip: sideways moves along, up and down
+// zooms about the point taken hold of. `view()` gives { from, span }; `set` puts them; `over` is
+// what the time runs across.
+function middleDrag(element, down, view, set, over = element) {
+  const box = over.getBoundingClientRect(), f = Math.max(0, Math.min(1, (down.clientX - box.left) / (box.width || 1)));
+  stripDrag(element, down, (dx, dy) => {
+    const v = view(), span = v.span * stripZoom(dy), at = v.from + (f + dx / (box.width || 1)) * v.span;
+    set(at - f * span, span);
+  });
+}
+
 (() => {
   const canvas = $('ovSong');
   const GRIP = 6; // pixels either side of the box's edge that take hold of it

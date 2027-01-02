@@ -164,7 +164,7 @@
 
   // A track with a clip drawn on in the waveform editor keeps its pieces here too, so the recording
   // as it was and the layers come back. (The edited sound is made again from them.)
-  const drawnOn = (t) => !t.midi && !!t.clips && t.clips.some((c) => c.wave || c.wx);
+  const drawnOn = (t) => !t.midi && !!t.clips && t.clips.some((c) => c.wave || c.wx || c.fadeIn || c.fadeOut || c.xfade);
   const waves = new Map(); // track id -> which pieces are stored
   // The recordings behind those pieces are written once each, by name, not again with every stroke.
   const recordings = new WeakMap(); // a recording's first channel -> the name it is stored under

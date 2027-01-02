@@ -552,8 +552,7 @@ const WaveView = (() => {
     if (!clip) return;
     if (event.button === 1) {
       event.preventDefault();
-      const start = view.slice(), x0 = event.clientX, k = per();
-      return drag((e) => look(start[0] - (e.clientX - x0) * k, start[1] - start[0]), () => {});
+      return middleDrag(canvas, event, () => ({ from: view[0], span: view[1] - view[0] }), look);
     }
     if (event.button !== 0) return;
     event.preventDefault();

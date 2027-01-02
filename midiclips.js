@@ -454,7 +454,7 @@ const MidiClips = (() => {
   const gridBeats = () => ($('snapBeats').checked && $('ruler').clientWidth ? gridStep(($('ruler').clientWidth / state.view.length) * beatSamples()) : 0); // the grid's lines
   function snapBeat(b, e) {
     const step = gridBeats();
-    return e && e.altKey ? b : step ? Math.round(b / step) * step : b;
+    return e && (e.altKey || e.shiftKey) ? b : step ? Math.round(b / step) * step : b;
   }
 
   // What is under the pointer: a clip, and which part of it.
@@ -514,7 +514,7 @@ const MidiClips = (() => {
       menu(canvas, track, e);
       return true;
     }
-    if (e.button !== 0 || e.shiftKey) return false;
+    if (e.button !== 0 || (e.shiftKey && !hitAt(canvas, track, e).edge)) return false;
     const found = hitAt(canvas, track, e);
     // A title bar over the selected stretch drags just that piece (clips.js does it).
     if (found.title && !found.edge && onSelection(canvas, track, e)) return false;
@@ -610,7 +610,21 @@ const MidiClips = (() => {
     if (used) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
 
-  return { reshape, ensure, paint, outline, down, edgeAt, open, find, create, pieces, lay, remove, copy, paste, duplicate, split, loop, move, cut, setStart, setEnd, clear, end, inside,
+  // The clips a stretch of beats touches, and all of them made into one.
+  const spanned = (track, a, b) => clipsOn(track).filter((c) => end(c) > a + EPS && c.start < b - EPS).sort((x, y) => x.start - y.start);
+  function merge(track, a, b) {
+    const list = spanned(track, a, b);
+    if (list.length < 2) return null;
+    const first = list[0], to = Math.max(...list.map(end));
+    for (const c of list) if (c.loop) unloop(track, c);
+    first.length = to - first.start;
+    delete first.cut;
+    for (const c of list.slice(1)) track.midiClips.splice(track.midiClips.indexOf(c), 1);
+    picked = null;
+    return first;
+  }
+
+  return { spanned, merge, reshape, ensure, paint, outline, down, edgeAt, open, find, create, pieces, lay, remove, copy, paste, duplicate, split, loop, move, cut, setStart, setEnd, clear, end, inside,
     pick: (track, id) => { picked = id ? { track, id } : null; }, picked: () => picked };
 })();
 

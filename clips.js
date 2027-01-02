@@ -29,19 +29,67 @@ function flatten(clips, channels, least) {
   const follows = (a, b) => base(a) === base(b) && a.at + a.len === b.at && a.from + a.len === b.from
     && (a.src === b.src || (plain(a, a.from + a.len - 1) && plain(b, b.from)));
   const out = Array.from({ length: count }, () => new Float32Array(total));
+  // Crossfades: at a join both pieces play on past it (as far as their recordings go), equal power.
+  const into = new Map(), outOf = new Map();
+  for (const a of clips) {
+    if (!a.xfade) continue;
+    const b = clips.find((o) => o !== a && o.at === a.at + a.len);
+    const span = b && crossSpan(a, b);
+    if (!span) continue;
+    const x = { from: b.at - span.back, len: span.back + span.on, bend: a.xfade.bend, on: span.on, back: span.back };
+    outOf.set(a, x);
+    into.set(b, x);
+  }
+  // The gain of one clip at a time on the track.
+  const gainAt = (clip, s, fadeIn, fadeOut) => {
+    let g = 1;
+    const i = s - clip.at, left = clip.at + clip.len - 1 - s;
+    const x = into.get(clip), y = outOf.get(clip);
+    if (x && s < x.from + x.len) g *= Math.sin((Math.PI / 2) * fadeShape((s - x.from) / x.len, x.bend));
+    if (y && s >= y.from) g *= Math.cos((Math.PI / 2) * fadeShape((s - y.from) / y.len, y.bend));
+    if (clip.fadeIn && i < clip.fadeIn.len) g *= fadeShape(i / Math.min(clip.fadeIn.len, clip.len), clip.fadeIn.bend);
+    if (clip.fadeOut && left < clip.fadeOut.len) g *= fadeShape(left / Math.min(clip.fadeOut.len, clip.len), clip.fadeOut.bend);
+    if (fadeIn && i >= 0 && i < fade) g *= i / fade;
+    if (fadeOut && left >= 0 && left < fade) g *= left / fade;
+    return g;
+  };
+  const extra = [];
   for (const clip of clips) {
-    const fadeIn = clip.from > 0 && !clips.some((o) => follows(o, clip));
-    const fadeOut = clip.from + clip.len < clip.src[0].length && !clips.some((o) => follows(clip, o));
+    const soft = !(clip.wx && clip.wx.set.fade === false);
+    const fadeIn = soft && !into.has(clip) && clip.from > 0 && !clips.some((o) => follows(o, clip));
+    const fadeOut = soft && !outOf.has(clip) && clip.from + clip.len < clip.src[0].length && !clips.some((o) => follows(clip, o));
+    const end = clip.at + clip.len;
+    // Only the stretches that fade are gone over sample by sample.
+    const head = Math.min(end, clip.at + Math.max(fadeIn ? fade : 0, clip.fadeIn ? clip.fadeIn.len : 0, into.has(clip) ? into.get(clip).on : 0));
+    const tail = Math.max(head, end - Math.max(fadeOut ? fade : 0, clip.fadeOut ? clip.fadeOut.len : 0, outOf.has(clip) ? outOf.get(clip).back : 0));
     out.forEach((ch, c) => {
       const src = clip.src[Math.min(c, clip.src.length - 1)];
       ch.set(src.subarray(clip.from, clip.from + clip.len), clip.at);
-      for (let i = 0; i < Math.min(fade, clip.len); i++) {
-        if (fadeIn) ch[clip.at + i] *= i / fade;
-        if (fadeOut) ch[clip.at + clip.len - 1 - i] *= i / fade;
-      }
+      for (let s = clip.at; s < head; s++) ch[s] *= gainAt(clip, s, fadeIn, fadeOut);
+      for (let s = tail; s < end; s++) ch[s] *= gainAt(clip, s, fadeIn, fadeOut);
+    });
+    if (outOf.has(clip)) extra.push([clip, end, end + outOf.get(clip).on]);
+    if (into.has(clip)) extra.push([clip, clip.at - into.get(clip).back, clip.at]);
+  }
+  for (const [clip, a, b] of extra) {
+    out.forEach((ch, c) => {
+      const src = clip.src[Math.min(c, clip.src.length - 1)];
+      for (let s = Math.max(0, a); s < Math.min(b, total); s++) ch[s] += src[clip.from + s - clip.at] * gainAt(clip, s, false, false);
     });
   }
   return out;
+}
+
+// A fade's rise from 0 to 1; `bend` from -1 to 1 bows it down or up.
+const fadeShape = (t, bend) => Math.pow(Math.max(0, Math.min(1, t)), Math.pow(4, -(bend || 0)));
+
+// How far either side of a join the two pieces can run on into each other: as long as asked for,
+// as far as each has sound past its edge.
+function crossSpan(a, b) {
+  const half = Math.round(a.xfade.len / 2);
+  const on = Math.max(0, Math.min(half, a.src[0].length - a.from - a.len, b.len));
+  const back = Math.max(0, Math.min(half, b.from, a.len));
+  return on + back ? { on, back } : null;
 }
 
 function rebuild(track) {
@@ -52,7 +100,13 @@ function rebuild(track) {
 }
 
 // The piece of a clip between two times on its track.
-const piece = (clip, from, to) => ({ ...clip, from: clip.from + (from - clip.at), at: from, len: to - from });
+// (A fade stays with the end it was set on.)
+const piece = (clip, from, to) => {
+  const part = { ...clip, from: clip.from + (from - clip.at), at: from, len: to - from };
+  if (from !== clip.at) delete part.fadeIn;
+  if (to !== clip.at + clip.len) { delete part.fadeOut; delete part.xfade; }
+  return part;
+};
 const splitAt = (clips, at) => clips.flatMap((c) => (at > c.at && at < c.at + c.len ? [piece(c, c.at, at), piece(c, at, c.at + c.len)] : [c]));
 // Takes the time from `from` to `to` out of the clips.
 const clearSpan = (clips, from, to) => splitAt(splitAt(clips, from), to).filter((c) => c.at + c.len <= from || c.at >= to);
@@ -250,7 +304,223 @@ function drawClips(g, w, h, track) {
       box(m.clip, m.at, 0.6, true);
     }
   }
+  if (!drag && !track.fold) drawFades(g, w, h, track);
   drawGrip();
+}
+
+// ---- fades and crossfades: dots at a picked clip's ends, an X under them where two clips meet
+
+const FADE_INSET = 9; // a dot rests this far in from the edge, clear of the edge's own grip
+const joinedAfter = (track, a) => clipsOf(track).find((b) => b !== a && Math.abs(b.at - (a.at + a.len)) <= Math.round(state.sr * 0.03));
+
+// Where everything is, in screen pixels of the lane.
+function fadeSpots(track, width) {
+  const x = (at) => xOf(at + track.offset, width), out = [];
+  const top = clipBar(track);
+  for (const clip of clipsOf(track)) {
+    const x0 = x(clip.at), x1 = x(clip.at + clip.len), next = joinedAfter(track, clip);
+    if (clipUi.picked.has(clip) && x1 - x0 > FADE_INSET * 3) {
+      out.push({ kind: 'fadeIn', clip, x: Math.max(x0 + FADE_INSET, x(clip.at + (clip.fadeIn?.len || 0))), y: top + 7 });
+      out.push({ kind: 'fadeOut', clip, x: Math.min(x1 - FADE_INSET, x(clip.at + clip.len - (clip.fadeOut?.len || 0))), y: top + 7 });
+    }
+    if (next && (clipUi.picked.has(clip) || clipUi.picked.has(next))) out.push({ kind: 'cross', clip, next, on: !!clip.xfade, x: x(next.at), y: top + 24 });
+  }
+  return out;
+}
+
+// The height of a fade's curve at a pixel, and the stretch it covers.
+function fadeLine(track, clip, kind, width, height) {
+  const x = (at) => xOf(at + track.offset, width), top = clipBar(track);
+  const len = Math.min(clip[kind]?.len || 0, clip.len);
+  if (!len) return null;
+  const from = x(kind === 'fadeIn' ? clip.at : clip.at + clip.len - len), to = x(kind === 'fadeIn' ? clip.at + len : clip.at + clip.len);
+  const y = (px) => {
+    const t = (px - from) / (to - from || 1);
+    return height - (height - top) * fadeShape(kind === 'fadeIn' ? t : 1 - t, clip[kind].bend);
+  };
+  return { from, to, y };
+}
+
+function crossLines(track, clip, next, width, height) {
+  const span = clip.xfade && crossSpan(clip, next);
+  if (!span) return null;
+  const x = (at) => xOf(at + track.offset, width), top = clipBar(track);
+  const from = x(next.at - span.back), to = x(next.at + span.on);
+  const at = (px) => (Math.PI / 2) * fadeShape((px - from) / (to - from || 1), clip.xfade.bend);
+  return { from, to, up: (px) => height - (height - top) * Math.sin(at(px)), down: (px) => height - (height - top) * Math.cos(at(px)) };
+}
+
+function drawFades(g, w, h, track) {
+  const ratio = window.devicePixelRatio || 1, width = w / ratio, height = h / ratio;
+  const path = (from, to, y) => {
+    g.beginPath();
+    for (let px = from; px < to; px += 2) g.lineTo(px * ratio, y(px) * ratio);
+    g.lineTo(to * ratio, y(to) * ratio);
+    g.stroke();
+  };
+  g.save();
+  g.lineWidth = 1.5 * ratio;
+  g.strokeStyle = '#ff9d2e';
+  for (const clip of clipsOf(track)) {
+    for (const kind of ['fadeIn', 'fadeOut']) {
+      const line = fadeLine(track, clip, kind, width, height);
+      if (line) path(line.from, line.to, line.y);
+    }
+    const next = clip.xfade && joinedAfter(track, clip);
+    const cross = next && crossLines(track, clip, next, width, height);
+    if (cross) {
+      g.fillStyle = 'rgba(255, 157, 46, .14)';
+      g.fillRect(cross.from * ratio, clipBar(track) * ratio, (cross.to - cross.from) * ratio, h - clipBar(track) * ratio);
+      path(cross.from, cross.to, cross.up);
+      path(cross.from, cross.to, cross.down);
+    }
+  }
+  for (const spot of fadeSpots(track, width)) {
+    const x = spot.x * ratio, y = spot.y * ratio, r = 3 * ratio;
+    g.fillStyle = spot.kind === 'cross' && !spot.on ? '#343536' : '#ff9d2e';
+    g.strokeStyle = '#d1d2d3';
+    g.beginPath();
+    g.arc(x, y, (spot.kind === 'cross' ? 7 : 4.5) * ratio, 0, 7);
+    g.fill();
+    g.stroke();
+    if (spot.kind !== 'cross') continue;
+    g.beginPath();
+    g.moveTo(x - r, y - r); g.lineTo(x + r, y + r);
+    g.moveTo(x + r, y - r); g.lineTo(x - r, y + r);
+    g.stroke();
+  }
+  g.restore();
+}
+
+// What of the above is under the pointer.
+function fadeAt(canvas, track, event) {
+  if (track.midi || track.fold) return null;
+  const box = canvas.getBoundingClientRect(), px = event.clientX - box.left, py = event.clientY - box.top;
+  const spot = fadeSpots(track, box.width).find((s) => Math.hypot(s.x - px, s.y - py) <= (s.kind === 'cross' ? 9 : 7));
+  if (spot) return spot;
+  if (py <= clipBar(track)) return null;
+  const on = (line, y) => line && px > line.from + 5 && px < line.to - 5 && Math.abs(y(px) - py) <= 6;
+  for (const clip of clipsOf(track)) {
+    for (const kind of ['fadeIn', 'fadeOut']) {
+      const line = fadeLine(track, clip, kind, box.width, box.height);
+      if (on(line, line?.y)) return { kind, clip, bend: true };
+    }
+    const next = clip.xfade && joinedAfter(track, clip);
+    const cross = next && crossLines(track, clip, next, box.width, box.height);
+    if (on(cross, cross?.up) || on(cross, cross?.down)) return { kind: 'cross', clip, next, bend: true };
+  }
+  return null;
+}
+
+// A press on a fade or a crossfade: drag it (heard as it moves), right-click to take it away.
+function fadeDown(canvas, track, down) {
+  if (down.button !== 0 && down.button !== 2) return false;
+  const found = fadeAt(canvas, track, down);
+  if (!found) return false;
+  down.preventDefault();
+  let clip = found.clip, moved = false, frame = 0;
+  const key = found.kind === 'cross' ? 'xfade' : found.kind;
+  const set = (value, more) => {
+    const next = { ...clip, ...more, [key]: value };
+    if (!value) delete next[key];
+    track.clips = clipsOf(track).map((c) => (c === clip ? next : c));
+    if (clipUi.picked.delete(clip)) clipUi.picked.add(next);
+    clip = next;
+  };
+  if (down.button === 2) {
+    canvas.oncontextmenu = (e) => e.preventDefault();
+    if (clip[key]) { set(null); commitWave(track); }
+    return true;
+  }
+  const was = clip[key], x0 = down.clientX, y0 = down.clientY;
+  // Making a crossfade closes any sliver of a gap first, then needs sound past the join.
+  const cross = () => {
+    const gap = found.next.at - (clip.at + clip.len);
+    const more = gap ? { len: clip.len + gap } : {};
+    const value = { len: Math.round(beatSamples() / 2), bend: 0 };
+    if (clip.from + clip.len + gap > clip.src[0].length || !crossSpan({ ...clip, ...more, xfade: value }, found.next)) {
+      status('Neither clip has sound past the join to crossfade with: pull one of the edges back to leave some.');
+      return false;
+    }
+    set(value, more);
+    return true;
+  };
+  const apply = () => { frame = 0; rebuildPatched(track); updateLive(); draw(); };
+  const go = (e) => {
+    if (!moved && Math.hypot(e.clientX - x0, e.clientY - y0) < 3) return;
+    if (!moved) { moved = true; state.previewing = true; if (key === 'xfade' && !clip.xfade) cross(); }
+    const now = clip[key] || (key !== 'xfade' && { len: 0, bend: 0 });
+    if (!now) return;
+    if (found.bend) set({ ...now, bend: Math.max(-1, Math.min(1, (was.bend || 0) + (y0 - e.clientY) / 60)) });
+    else if (key === 'xfade') set({ ...now, len: Math.max(64, 2 * Math.abs(sampleAt(canvas, e) - track.offset - found.next.at)) });
+    else {
+      const at = sampleAt(canvas, e) - track.offset;
+      const len = Math.round(Math.max(0, Math.min(clip.len, key === 'fadeIn' ? at - clip.at : clip.at + clip.len - at)));
+      set(len > (state.view.length / canvas.clientWidth) * FADE_INSET ? { ...now, len } : null);
+    }
+    frame = frame || requestAnimationFrame(apply);
+  };
+  const up = () => {
+    window.removeEventListener('pointermove', go);
+    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', up);
+    cancelAnimationFrame(frame);
+    state.previewing = false;
+    // A click on the X puts a crossfade there, or takes it away.
+    if (!moved) {
+      if (key !== 'xfade' || found.bend) return;
+      if (clip.xfade) set(null); else if (!cross()) return;
+    }
+    commitWave(track);
+  };
+  window.addEventListener('pointermove', go);
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up);
+  return true;
+}
+
+// ---- several pieces made into one
+
+// What Combine would work on: on each track, the pieces under the selection, or the picked ones.
+function combinable() {
+  const range = clipUi.range && state.tracks.includes(clipUi.range.track) ? clipUi.range : null;
+  if (range) {
+    const t = range.track, a = range.from - t.offset, b = range.to - t.offset;
+    const count = t.midi ? MidiClips.spanned(t, ...rangeBeats(range)).length : clipsOf(t).filter((c) => c.at < b && c.at + c.len > a).length;
+    return count > 1 ? [{ t, a: Math.max(0, Math.round(a)), b: Math.round(b) }] : [];
+  }
+  return audioTracks().map((t) => ({ t, list: pickedOn(t) })).filter((x) => x.list.length > 1)
+    .map(({ t, list }) => ({ t, a: Math.min(...list.map((c) => c.at)), b: Math.max(...list.map((c) => c.at + c.len)) }));
+}
+
+function combine() {
+  const jobs = combinable();
+  if (!jobs.length) return false;
+  remember();
+  const made = new Set(), audio = [];
+  let notes = false;
+  for (const { t, a, b } of jobs) {
+    if (t.midi) {
+      MidiClips.merge(t, ...rangeBeats(clipUi.range));
+      notesChanged(t);
+      notes = true;
+      continue;
+    }
+    // What is heard of the pieces (fades, crossfades, warping and gain as they are), not the effects.
+    const whole = flatten(clipsOf(t), t.audio.length, t.audio[0].length);
+    const src = whole.map((ch) => { const out = new Float32Array(b - a); out.set(ch.subarray(a, Math.min(b, ch.length))); return out; });
+    const first = clipsOf(t).find((c) => c.at + c.len > a);
+    const one = { src, from: 0, len: b - a, at: a, name: first ? first.name : t.name };
+    t.clips = lay(clipsOf(t), [one]);
+    made.add(one);
+    audio.push(t);
+  }
+  clipUi.picked = made;
+  if (audio.length) commit(audio);
+  if (notes) { lanes(); showRoll(); changed(true); remember(); }
+  draw();
+  status('Combined into one clip.');
+  return true;
 }
 
 // ---- a clip's window onto its sound, moved from the editors in the dock
@@ -355,10 +625,10 @@ function clipMenu(canvas, track, event) {
   closeModMenu();
   const item = (textContent, run) => make('button', { textContent, onclick: () => { closeModMenu(); run(); } });
   modMenuBox = make('div', { className: 'modMenu' }, ...(selected
-    ? [...(track.midi ? [item('Create MIDI clip', () => { const [a, b] = rangeBeats(clipUi.range); clipUi.range = null; MidiClips.create(track, a, b - a); })] : [item('Edit waveform', () => WaveView.openRange(clipUi.range))]),
+    ? [...(combinable().length ? [item('Combine', combine)] : []), ...(track.midi ? [item('Create MIDI clip', () => { const [a, b] = rangeBeats(clipUi.range); clipUi.range = null; MidiClips.create(track, a, b - a); })] : [item('Edit waveform', () => WaveView.openRange(clipUi.range))]),
       item('Delete selection', removePicked), item('Convert to instrument (sampler)', () => convertRange('instrument')),
       item('Convert to slices (pads)', () => convertRange('slices'))]
-    : [item('Edit waveform', () => WaveView.open(track, clip)), item('Draw on waveform here', () => WaveView.arrange(track, clip, Math.max(0, (clip.wave?.layers.length || 0) - 1))), item('Convert to drum sampler', () => toDrumSampler(track, clip))]));
+    : [...(combinable().length ? [item('Combine', combine)] : []), item('Edit waveform', () => WaveView.open(track, clip)), item('Draw on waveform here', () => WaveView.arrange(track, clip, Math.max(0, (clip.wave?.layers.length || 0) - 1))), item('Convert to drum sampler', () => toDrumSampler(track, clip))]));
   Object.assign(modMenuBox.style, { left: `${Math.min(event.clientX, innerWidth - 220)}px`, top: `${event.clientY}px` });
   canvas.oncontextmenu = (e) => e.preventDefault(); // or the browser's own menu would cover this one
   document.body.append(modMenuBox);
@@ -452,20 +722,23 @@ function clipDown(canvas, track, down) {
     newLane(drag.fresh && drag.moving.map((m) => [m.at + m.from.offset, m.at + m.from.offset + m.clip.len]));
   };
 
+  // A clip's edge may be drawn out over its neighbours, as far as its recording goes: what it
+  // covers is trimmed or taken away (shown as it will be while dragging).
+  let beside = null;
   const trim = (e) => {
-    const c = found.clip, to = free(e) - track.offset;
-    const others = clipsOf(track).filter((o) => o !== c);
+    const c = found.clip, to = (e.shiftKey ? Math.round(sampleAt(canvas, e)) : free(e)) - track.offset;
+    beside = beside || clipsOf(track).filter((o) => o !== c);
     if (found.edge === 'left') {
       const end = c.at + c.len;
-      const lowest = Math.max(0, c.at - c.from, ...others.filter((o) => o.at + o.len <= c.at).map((o) => o.at + o.len));
-      const at = Math.max(lowest, Math.min(end - 64, to));
+      const at = Math.max(0, c.at - c.from, Math.min(end - 64, to));
       c.from += at - c.at;
       c.len = end - at;
       c.at = at;
     } else {
-      const highest = Math.min(c.at + c.src[0].length - c.from, ...others.filter((o) => o.at >= c.at + c.len).map((o) => o.at));
+      const highest = c.at + c.src[0].length - c.from;
       c.len = Math.max(64, Math.min(highest, to) - c.at);
     }
+    track.clips = [...clearSpan(beside, c.at, c.at + c.len), c].sort((a, b) => a.at - b.at);
   };
 
   const pick = (a, b) => {
@@ -578,6 +851,8 @@ const hoverLane = (canvas, track) => (event) => {
     const when = sampleAt(canvas, event), near = (state.view.length / canvas.clientWidth) * 6;
     cursor = Math.abs(when - range.from) < near || Math.abs(when - range.to) < near ? 'ew-resize' : 'grab';
   }
+  const over = !track.midi && event.type !== 'pointerleave' && fadeAt(canvas, track, event);
+  if (over) cursor = over.bend ? 'ns-resize' : over.kind === 'cross' ? 'pointer' : 'ew-resize';
   // A clip's end under the pointer shows a grip.
   let grip = null;
   if (!cursor && event.type !== 'pointerleave') {
@@ -660,21 +935,25 @@ function convertRange(how) {
 // A little bar of buttons while a stretch is selected.
 let selTools = null;
 function showSelTools() {
-  const range = clipUi.range, want = !!range && !clipUi.drag && state.tracks.includes(range.track);
+  const range = clipUi.range, want = !clipUi.drag && (range ? state.tracks.includes(range.track) : combinable().length > 0);
   if (!selTools) {
     if (!want) return;
     const button = (textContent, title, onclick) => make('button', { textContent, title, onclick });
     selTools = make('div', { id: 'selTools' }, make('span', { textContent: 'Selection' }),
       button('Edit waveform', 'Draw on the samples of the selection', () => WaveView.openRange(clipUi.range)),
       button('Delete', 'Remove what is selected (Delete)', () => removePicked()),
+      button('Combine', 'Make the clips under the selection into one (Ctrl+J)', () => combine()),
       button('To instrument', 'Put the selected sound on a new sampler, playing where it was', () => convertRange('instrument')),
       button('To slices', 'Cut the selected sound at its hits onto pads, playing where it was', () => convertRange('slices')),
       button('✕', 'Deselect (Esc)', () => { clipUi.range = null; draw(); }));
-    selTools.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:10px;z-index:40;display:flex;gap:6px;align-items:center;padding:6px 10px;background:#22262d;border:1px solid #ffbe46;border-radius:6px;box-shadow:0 6px 18px #0008';
+    selTools.style.cssText = 'color:#d1d2d3;position:fixed;left:50%;transform:translateX(-50%);bottom:10px;z-index:40;display:flex;gap:6px;align-items:center;padding:6px 10px;background:#22262d;border:1px solid #ffbe46;border-radius:6px;box-shadow:0 6px 18px #0008';
     document.body.append(selTools);
   }
   selTools.style.display = want ? 'flex' : 'none';
-  if (want) selTools.children[1].hidden = !!range.track.midi; // no waveform to edit on a MIDI track
+  if (!want) return;
+  for (const i of [1, 2, 4, 5, 6]) selTools.children[i].hidden = !range; // (picked clips: only Combine)
+  if (range) selTools.children[1].hidden = !!range.track.midi; // no waveform to edit on a MIDI track
+  selTools.children[3].hidden = !combinable().length;
 }
 $('rollCanvas').addEventListener('pointerdown', () => { if (clipUi.range && clipUi.range.track.midi) { clipUi.range = null; draw(); } });
 
@@ -777,6 +1056,7 @@ document.addEventListener('keydown', (event) => {
   const ctrl = event.ctrlKey || event.metaKey, key = event.key.toLowerCase();
   let used = true;
   if (key === 'delete' || key === 'backspace') used = removePicked();
+  else if (ctrl && key === 'j') combine();
   else if (ctrl && key === 'e') splitHere();
   else if (ctrl && key === 'd') {
     const range = clipUi.range;

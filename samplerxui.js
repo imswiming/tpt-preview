@@ -313,6 +313,14 @@ const SamplerXUI = (() => {
     };
     const under = (x) => list.filter((l) => x >= l.at && x <= l.end).sort((a, b) => a.end - a.at - (b.end - b.at));
     canvas.onpointerdown = (down) => {
+      if (down.button === 1) {
+        down.preventDefault();
+        return middleDrag(canvas, down, () => viewOf(s), (from, size) => {
+          const span = Math.max(Math.min(1, 64 / s.data.length), Math.min(1, size));
+          zooms.set(s.data, { from: Math.max(0, Math.min(1 - span, from)), span });
+          paint();
+        });
+      }
       if (down.button) return;
       down.preventDefault();
       canvas.focus({ preventScroll: true });

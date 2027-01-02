@@ -250,12 +250,13 @@ const PitchUI = (() => {
       // The middle button pans, with any tool, and touches nothing (no autoscroll: see preventDefault).
       if (down.button === 1) {
         if (opts.view) return; // (the arrangement pans itself)
-        let from = down.clientX;
-        drag((e) => {
-          CurveView.pan(view, whole(), ((from - e.clientX) / Math.max(1, canvas.clientWidth)) * CurveView.of(view, whole()).span);
-          from = e.clientX;
+        const box = canvas.getBoundingClientRect(), f = (down.clientX - box.left) / (box.width || 1);
+        stripDrag(canvas, down, (dx, dy) => {
+          const now = CurveView.of(view, whole());
+          CurveView.zoom(view, whole(), stripZoom(dy), now.from + f * now.span);
+          CurveView.pan(view, whole(), (dx / (box.width || 1)) * now.span);
           paint();
-        }, () => {});
+        });
         return;
       }
       // Shift and drag picks a stretch of time, for the owner to work on.

@@ -33,6 +33,43 @@ const normal = (entry, value) => {
 const autoCanvases = new Map(); // canvas -> what it draws
 const PAD = 6;
 
+// Everything set by hand over its automation, on all tracks and the Master ("frozen": it does not
+// follow): the button by the transport lights while there is any, and the headers and lanes of it are
+// marked. (Muted automation is not among them.)
+const takenOver = (a) => !!(a && a.off && !a.muted);
+const frozenOf = (track) => ({
+  curves: curvesOf(track).filter((c) => takenOver(c.entry)).map((c) => ({ ...c, track })),
+  switches: OnOff.itemsOf(track).filter((it) => takenOver(it.get())),
+});
+function overridden() {
+  const all = [...state.tracks, state.masterTrack].map(frozenOf);
+  return { curves: all.flatMap((f) => f.curves), switches: all.flatMap((f) => f.switches) };
+}
+function reenableShown() {
+  const { curves, switches } = overridden(), count = curves.length + switches.length, button = $('reenableAll');
+  button.disabled = !count;
+  button.classList.toggle('frozen', !!count);
+  button.textContent = count ? `↺ Re-enable (${count})` : '↺ Re-enable';
+  button.title = count ? `Re-enable automation: ${count} set by hand and not following ${count === 1 ? 'its' : 'their'} curve or blocks (muted ones stay muted)` : 'Re-enable automation: lights when something with automation has been set by hand';
+  for (const toggle of document.querySelectorAll('.autoToggle')) {
+    const lane = toggle.closest('.lane'), canvas = lane?.querySelector('canvas[data-index]');
+    const track = canvas ? state.tracks[Number(canvas.dataset.index)] : state.masterTrack;
+    const frozen = !!track && Object.values(frozenOf(track)).some((list) => list.length);
+    toggle.classList.toggle('frozen', frozen);
+  }
+}
+$('reenableAll').onclick = () => {
+  const { curves, switches } = overridden();
+  for (const it of switches) OnOff.enable(it);
+  for (const { entry } of curves) delete entry.off;
+  lanes();
+  audioChanged();
+  for (const { fx, track } of curves) if (!fx) Instruments.moved(track);
+  if (curves.some((c) => c.fx)) showChain();
+  draw();
+  status('Automation re-enabled.');
+};
+
 // Curves with bends or LFOs count time in ms, and LFOs may keep to the tempo: kept with each curve.
 function stampCurves() {
   for (const track of [...state.tracks, state.masterTrack]) {
@@ -374,7 +411,7 @@ function autoPanel(track) {
     const drawn = { track, entry, readout, now, knob: what.querySelector('input') };
     autoCanvases.set(canvas, drawn);
     drawn.editor = editCurve(canvas, drawn);
-    const row = make('div', { className: 'autoRow' }, what, canvas);
+    const row = make('div', { className: `autoRow${takenOver(entry) ? ' frozen' : ''}` }, what, canvas);
     laneHeight(row, canvas, entry);
     panel.append(row);
   }
@@ -415,6 +452,9 @@ document.head.append(Object.assign(document.createElement('style'), { textConten
   .autoRow > canvas { min-height: 0; }
   .autoEdge { position: absolute; left: 0; right: 0; bottom: 0; height: 5px; cursor: row-resize; z-index: 3; }
   .autoRow button.reenable, .autoTools button.reenable { color: #ff9d2e; }
+  #reenableAll:disabled { opacity: .45; }
+  #reenableAll.frozen, .autoToggle.frozen, .head button.autoToggle.frozen { background: var(--accent); color: #000; font-weight: 600; }
+  .autoRow.frozen > .what, .lane:has(.autoToggle.frozen) > .head .autoHead > select { box-shadow: inset 3px 0 0 var(--accent); }
 ` }));
 
 // The drawn curve's editor (see pitchui.js), over the song's own view: points are [sample, 0..1] with,
@@ -692,6 +732,7 @@ function follow() {
 function takeOver(entry) {
   if (!drawnAuto(entry) || entry.off) return false;
   entry.off = true;
+  reenableShown();
   status(`${entry.label} is yours: use Re-enable in its lane, or right-click it, to follow the curve again.`);
   return true;
 }

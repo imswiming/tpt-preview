@@ -516,11 +516,7 @@ const NotesView = (() => {
     if (down.button !== 1 || !['rollCanvas', 'rollRuler', 'velCanvas'].includes(down.target.id)) return;
     down.preventDefault();
     down.stopPropagation();
-    const canvas = down.target, begin = time.start, x0 = down.clientX;
-    const move = (e) => setTime(begin - ((e.clientX - x0) / canvas.clientWidth) * time.length);
-    const end = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', end);
+    middleDrag(down.target, down, () => ({ from: time.start, span: time.length }), (from, span) => { zoomTime(span / time.length, from); setTime(from); });
   }
 
   // ------------------------------------------------------------------- overviews

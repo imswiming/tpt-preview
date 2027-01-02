@@ -25,6 +25,44 @@ function applySizes() {
     + (layout.notes ? `\n#notesView { height: ${layout.notes}px; }` : '');
 }
 
+// The wheel over a track's header (or the Master's) makes every track taller or shorter, down to one
+// line; with Ctrl, only that track. Over the lanes themselves it scrolls, as ever.
+const SHORTEST = 40;
+document.addEventListener('wheel', (event) => {
+  const head = event.target instanceof Element && event.target.closest('#lanes .head, #outputLane .head');
+  if (!head || !event.deltaY || event.target.closest('input, select, .knob, .autoPanel')) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const lane = head.closest('.lane'), canvas = lane.querySelector('canvas[data-index]'), by = event.deltaY < 0 ? 1.12 : 1 / 1.12;
+  const grown = (h) => Math.round(Math.min(2000, Math.max(SHORTEST, h * by)));
+  if (event.ctrlKey || event.metaKey) {
+    const track = canvas && state.tracks[Number(canvas.dataset.index)];
+    if (!track) return;
+    const now = track.height || canvas.getBoundingClientRect().height;
+    if (track.fold) { if (by < 1) return; track.fold = false; track.height = SHORTEST + 10; }
+    else if (now * by < SHORTEST) track.fold = true;
+    else track.height = grown(now);
+  } else {
+    const open = state.tracks.filter((t) => !t.fold);
+    const now = layout.heights.track || 120;
+    if (!open.length && state.tracks.length) {
+      if (by < 1) return;
+      for (const t of state.tracks) { t.fold = false; delete t.height; }
+      layout.heights.track = SHORTEST + 10;
+    } else if (now * by < SHORTEST) for (const t of state.tracks) t.fold = true;
+    else {
+      layout.heights.track = grown(now);
+      for (const t of open) if (t.height) t.height = grown(t.height);
+    }
+    const master = layout.heights.output || $('output').getBoundingClientRect().height;
+    if (master) layout.heights.output = Math.round(Math.min(2000, Math.max(50, master * by)));
+    keepLayout();
+  }
+  applySizes();
+  lanes();
+  redraw();
+}, { capture: true, passive: false });
+
 // The graph whose bottom border is under the pointer.
 function edgeAt(event) {
   // (Not the lanes hidden behind the Master or the ruler.)
