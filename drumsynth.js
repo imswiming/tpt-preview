@@ -21,7 +21,7 @@
     tone: {
       label: 'Tone',
       controls: [
-        ['wave', 'Wave (sine, triangle, saw)', 0, 2, 1, 0, ''],
+        ['wave', 'Wave (sine, triangle, saw, square)', 0, 3, 1, 0, ''],
         ['freq', 'Settled pitch', 20, 12000, 1, 120, ' Hz', true],
         ['attack', 'Fade in', 0, 50, 0.5, 0, ' ms'],
         ['decay', 'Body decay', 3, 4000, 1, 250, ' ms', true],
@@ -235,7 +235,11 @@
       let v;
       if (b.wave === 1) v = 1 - 4 * Math.abs(x - 0.5);
       else if (b.wave === 2) { v = 2 * x - 1; if (x < dt) { const r = x / dt; v -= r + r - r * r - 1; } else if (x > 1 - dt) { const r = (x - 1) / dt; v -= r * r + r + r + 1; } }
-      else v = Math.sin(TAU * x);
+      else if (b.wave === 3) {
+        // A square: a saw less the same saw half a turn on, each with its jump rounded off.
+        const saw = (u) => { let s = 2 * u - 1; if (u < dt) { const r = u / dt; s -= r + r - r * r - 1; } else if (u > 1 - dt) { const r = (u - 1) / dt; s -= r * r + r + r + 1; } return s; };
+        v = saw(x) - saw((x + 0.5) % 1);
+      } else v = Math.sin(TAU * x);
       const env = b.loud ? curveAt(b.loud, ms) : Math.exp(-ms / 1000 / tau);
       out[i] += amp * v * Math.min(1, i / rise) * env;
     }

@@ -142,11 +142,12 @@ const Instruments = (() => {
 
   // A note that had to be worked out on the page is sent to the same place as the ones played as
   // they go, so it too goes through the effects. Returns its note off, or null if it can't.
-  function ring(track, channels, loop) {
+  // With 'key', it first goes through the effects of that sound under the instrument.
+  function ring(track, channels, loop, key) {
     const to = keys();
     if (!to || audioContext.sampleRate !== state.sr) return null;
-    const id = ++presses;
-    tell(to, track, new Map(), { ring: { id, track: track.id, data: [channels[0], channels[1] || channels[0]], loop } });
+    const id = ++presses, through = key === undefined ? track.id : `${key}|${track.id}`;
+    tell(to, { id: through }, new Map(), { ring: { id, track: through, data: [channels[0], channels[1] || channels[0]], loop } });
     return (release) => to.node.port.postMessage({ off: { id, release } });
   }
 

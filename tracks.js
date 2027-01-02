@@ -232,8 +232,7 @@ function hitPad(track, i) {
   const length = Math.max(1, Math.round(Math.min(10, seconds) * state.sr));
   hitDown(track, pitch, length / beatSamples());
   if (!Instruments.press(track, { pitch, start: 0, length: (length / state.sr) * 2 }, length)) {
-    const made = throughOwnFx(Midi.channels([{ pitch, start: 0, length: (length / state.sr) * 2 }], 'Sampler', state.sr, 120, 0, length, sample), ownFx(track, { pitch }));
-    if (!Instruments.ring(track, made)) playOnce(made);
+    tryOut(track, { pitch }, Midi.channels([{ pitch, start: 0, length: (length / state.sr) * 2 }], 'Sampler', state.sr, 120, 0, length, sample));
   }
 }
 
@@ -1229,7 +1228,8 @@ function subsSchedule(track) {
   subTimer = setTimeout(() => {
     if (!state.tracks.includes(track)) return;
     subBusy = true;
-    try { renderMidi(track); audioChanged(); } finally { subBusy = false; }
+    const before = track.audio;
+    try { renderMidi(track); if (track.audio !== before) audioChanged(); } finally { subBusy = false; }
   }, 120);
 }
 
@@ -1246,31 +1246,109 @@ function activateSound(track, note) {
 }
 
 // The notes as the channels of a track: the sounds with effects of their own are made apart, put
-// through those effects, and mixed back in.
-function renderSubs(track, bpm, offset, length) {
-  const sound = soundOf(track), noteEdit = track.instrument === 'Note edit';
-  // The leftover sound of a recording is not part of any one note.
-  const drive = noteEdit || typeof ModRack === 'undefined' ? undefined : ModRack.drive(track);
-  if (typeof ModRack !== 'undefined') ModRack.note(track, drive);
-  const make1 = (notes, leftover = true) => Midi.channels(notes, track.instrument, state.sr, bpm, offset, length, noteEdit && !leftover ? { ...sound, keepResidual: false } : sound, drive);
-  const subs = subsFor(track) ? Object.entries(track.subs || {}).filter(([, s]) => s.fx.some((f) => f.on && !Engine.FX[f.type]?.looks)) : [];
-  if (!subs.length) return make1(track.notes);
-  const own = new Set(subs.map(([k]) => k));
-  let mix = make1(track.notes.filter((n) => !own.has(subKeyOf(track, n))));
-  for (const [key, s] of subs) {
-    const mine = track.notes.filter((n) => subKeyOf(track, n) === key);
-    if (!mine.length) continue;
-    const onsets = mine.map((n) => Math.round(offset * state.sr + n.start * beatSamples()));
-    const part = Engine.applyChain(DSP, make1(mine, false), state.sr, s.fx, onsets);
+// through those effects, and mixed back in. Long reverbs take seconds to work out, so this is done
+// out of the way: the dry notes a slice at a time, the effects in a worker of their own, and what has
+// not changed is kept. The old sound stays till the new one is ready.
+const subCache = new WeakMap(); // track -> { parts: key -> { sig, audio }, sig, out, job, line }
+let subEngine = null;
+const arrayIds = new WeakMap();
+let arrayCount = 0;
+const subStamp = (value) => JSON.stringify(value, (k, v) => (ArrayBuffer.isView(v) ? `a${arrayIds.get(v) || (arrayIds.set(v, ++arrayCount), arrayCount)}` : v));
+
+// The parts of an instrument's sound that some notes are played from, so that a knob turned on one
+// drum or pad does not have the others worked out again.
+function soundFor(track, sound, notes) {
+  const used = new Set(notes.map((n) => n.pitch - (track.instrument === 'Eight drum' ? BeatSynth.BASE : Midi.SLICE_BASE)));
+  if (track.instrument === 'Eight drum') {
+    return { ...sound, channels: sound.channels.map((c, i) => (used.has(i) ? c : null)), seq: sound.seq?.patterns.map((p) => p.sounds && [...used].map((i) => p.sounds[i])) };
+  }
+  if (track.instrument === 'Sampler' && sound?.pads) return { ...sound, sel: 0, seq: 0, pads: sound.pads.map((p, i) => (used.has(i) ? p : null)) };
+  return sound;
+}
+
+function mixParts(groups, parts, length) {
+  let mix = null;
+  for (const g of groups) {
+    const part = parts.get(g.key).audio;
+    if (!mix) { mix = part; continue; }
     const count = Math.max(mix.length, part.length), sum = [];
     for (let c = 0; c < count; c++) {
       const a = mix[Math.min(c, mix.length - 1)], b = part[Math.min(c, part.length - 1)], out = new Float32Array(length);
-      for (let i = 0; i < length; i++) out[i] = (mix.length > c || mix.length === 1 ? a[i] : 0) + (i < b.length ? b[i] : 0);
+      for (let i = 0; i < length; i++) out[i] = (i < a.length ? a[i] : 0) + (i < b.length ? b[i] : 0);
       sum.push(out);
     }
     mix = sum;
   }
   return mix;
+}
+
+// A part's effects: in the worker, but for plug-ins, ducking and wired maps, which stay in the page.
+async function subEffects(dry, fx, onsets) {
+  const here = () => Engine.applyChain(DSP, dry, state.sr, fx, onsets);
+  if (fx.some((f) => f.type === 'vst' || f.type === 'duck' || f.type === 'map')) return here();
+  subEngine = subEngine || Engine.start(DSP);
+  try { return await subEngine('chain', { track: dry, sr: state.sr, fx, onsets }); }
+  catch (e) { console.warn(e); return here(); }
+}
+
+function renderSubs(track, bpm, offset, length) {
+  const sound = soundOf(track), noteEdit = track.instrument === 'Note edit';
+  const drive = noteEdit || typeof ModRack === 'undefined' ? undefined : ModRack.drive(track);
+  if (typeof ModRack !== 'undefined') ModRack.note(track, drive);
+  const subs = subsFor(track) ? Object.entries(track.subs || {}).filter(([, s]) => s.fx.some((f) => f.on && !Engine.FX[f.type]?.looks)) : [];
+  const own = new Set(subs.map(([k]) => k));
+  // (The first group is everything without effects of its own; only it has a recording's leftover.)
+  const groups = [{ key: '', notes: track.notes.filter((n) => !own.has(subKeyOf(track, n))), fx: [], sound }];
+  for (const [key, s] of subs) {
+    const notes = track.notes.filter((n) => subKeyOf(track, n) === key);
+    if (notes.length) groups.push({ key, notes, fx: s.fx, sound: noteEdit ? { ...sound, keepResidual: false } : sound });
+  }
+  for (const g of groups) {
+    g.onsets = g.notes.map((n) => Math.round(offset * state.sr + n.start * beatSamples()));
+    g.sig = subStamp([g.notes, soundFor(track, g.sound, g.notes), g.fx.map(({ id, ...f }) => f), bpm, offset, length, drive, state.sr]);
+  }
+  const cache = subCache.get(track) || { parts: new Map(), line: Promise.resolve() };
+  subCache.set(track, cache);
+  const sig = groups.map((g) => g.sig).join();
+  // Nothing has changed: what is there, or what is being worked out, stands.
+  if (cache.sig === sig && (track.audio === cache.out || (track.waiting && track.job === cache.job))) return;
+  cache.sig = sig;
+  const done = (g) => cache.parts.get(g.key)?.sig === g.sig;
+  const finish = () => {
+    cache.out = mixParts(groups, cache.parts, length);
+    setAudio(track, cache.out);
+  };
+  const job = cache.job = track.job = {};
+  track.waiting = null;
+  if (groups.every(done)) return finish();
+  const work = async () => {
+    for (const g of groups) {
+      if (track.job !== job) return false;
+      if (done(g)) continue;
+      const making = Midi.work(g.notes.slice(), track.instrument, state.sr, bpm, offset, length, g.sound, drive);
+      let step, since = performance.now();
+      while (!(step = making.next()).done) {
+        if (performance.now() - since < 8) continue;
+        await nextTask();
+        if (track.job !== job) return false;
+        since = performance.now();
+      }
+      const audio = g.fx.length ? await subEffects(step.value, g.fx, g.onsets) : step.value;
+      cache.parts.set(g.key, { sig: g.sig, audio });
+    }
+    return track.job === job;
+  };
+  // (One at a time, so that a knob being dragged does not pile work up behind itself.)
+  track.waiting = cache.line = cache.line.then(work).then((ready) => {
+    if (!ready) return;
+    finish();
+    track.waiting = null;
+    if (!state.tracks.includes(track)) return;
+    subBusy = true; // (or being heard would ask for it all again)
+    try { heard(); } finally { subBusy = false; }
+  }).catch((e) => { console.error(e); if (track.job === job) { track.waiting = null; cache.sig = null; } });
+  // A track that has never been this long needs something of the right length meanwhile.
+  if (track.audio[0].length < length) setAudio(track, track.audio.map((ch) => { const a = new Float32Array(length); a.set(ch); return a; }));
 }
 
 // ----------------------------------------------------------------- MIDI tracks
@@ -1306,12 +1384,9 @@ const setAudio = (track, audio) => {
 // sounds with effects of their own are still made in one go.)
 function renderMidi(track) {
   const { bpm, offset } = grid(), length = midiLength(track);
-  track.job = track.waiting = null; // whatever was being worked out is out of date
   const grains = track.instrument === 'Granular';
-  if (!grains && (track.instrument === 'Note edit' || (subsFor(track) && subHasFx(track)))) {
-    setAudio(track, renderSubs(track, bpm, offset, length));
-    return;
-  }
+  if (!grains && (track.instrument === 'Note edit' || (subsFor(track) && subHasFx(track)))) return renderSubs(track, bpm, offset, length);
+  track.job = track.waiting = null; // whatever was being worked out is out of date
   // (A copy of the notes: one added or taken away meanwhile starts again, rather than upsetting this.)
   const drive = ModRack.drive(track);
   ModRack.note(track, drive);
@@ -1366,7 +1441,7 @@ function instrumentMoved(track, taste) {
     turning = null;
     if (!state.tracks.includes(track)) return;
     // One still being worked out is left to finish, or a long one would never be heard until let go.
-    if (track.waiting) { instrumentMoved(track, taste); return; }
+    if (track.waiting && source) { instrumentMoved(track, taste); return; }
     const began = performance.now();
     if (source) { renderMidi(track); audioChanged(); }
     else if (taste !== undefined) audition(track, taste);
@@ -1658,9 +1733,9 @@ function playNote(track, pitch, held, seconds, holding) {
   // A looping painted sound held down goes round till the key comes up, however long that is.
   const painted = holding && track.instrument === 'Paint' ? soundOf(track) : null;
   const round = painted?.mode === 'loop' ? Paint.loopBuffer(painted, state.sr, grid().bpm, pitch - painted.root) : null;
-  const made = throughOwnFx(round ? [round.data] : holding ? Midi.channels([{ pitch, start: 0, length: held }], track.instrument, state.sr, 120, 0, times.length, soundOf(track)) : oneNote(track, pitch, held, seconds), ownFx(track, { pitch }));
+  const made = round ? [round.data] : holding ? Midi.channels([{ pitch, start: 0, length: held }], track.instrument, state.sr, 120, 0, times.length, soundOf(track)) : oneNote(track, pitch, held, seconds);
   const loop = round ? [round.intro, round.data.length] : undefined;
-  const stop = Instruments.ring(track, made, loop) || playOnce(made, loop);
+  const stop = tryOut(track, { pitch }, made, loop);
   if (track.instrument !== 'Resynth') return stop;
   // Its screen shows how far through the sound the note is.
   const released = ResynthUI.heard(track, times.held / 2);
@@ -1670,14 +1745,20 @@ function playNote(track, pitch, held, seconds, holding) {
 // The effects of its own that a sound under an instrument has on, as playback applies them.
 const ownFx = (track, note) => (subsFor(track) ? subFx(track, subKeyOf(track, note)).filter((f) => f.on && !Engine.FX[f.type]?.looks) : []);
 
-// A sound tried by itself, put through those, with room for echoes and tails to ring out.
-function throughOwnFx(made, fx) {
-  if (!fx.length) return made;
-  const length = made[0].length + state.sr * 8;
-  const out = Engine.applyChain(DSP, made.map((ch) => { const a = new Float32Array(length); a.set(ch); return a; }), state.sr, fx, [0]);
-  let end = out[0].length;
-  while (end > made[0].length && out.every((ch) => Math.abs(ch[end - 1]) < 1e-4)) end--;
-  return out.map((ch) => ch.slice(0, end));
+// A sound tried by itself, put through those: by the player as it goes, where every one of them can
+// be (nothing to wait for, and the tails ring on); else worked out in the worker first. Returns what
+// lets it go early.
+function tryOut(track, note, made, loop) {
+  const fx = ownFx(track, note);
+  if (!fx.length) return Instruments.ring(track, made, loop) || playOnce(made, loop);
+  if (fx.every(playableLive)) {
+    const stop = Instruments.ring(track, made, loop, subKeyOf(track, note));
+    if (stop) return stop;
+  }
+  let stop = null, gone = false;
+  const room = made.map((ch) => { const a = new Float32Array(ch.length + state.sr * 4); a.set(ch); return a; });
+  subEffects(room, fx, [0]).then((out) => { if (!gone) stop = Instruments.ring(track, out) || playOnce(out); });
+  return (release) => { gone = true; stop?.(release); };
 }
 
 // A short taste of the note being placed.
@@ -1688,8 +1769,7 @@ function audition(track, pitch, note) {
   if (track.instrument === 'Note edit') {
     if (!note || note.src === undefined) return;
     const bpm = grid().bpm, seconds = Math.min(3, (note.length * 60) / bpm + 0.25);
-    const made = throughOwnFx(Midi.channels([{ ...note, start: 0 }], 'Note edit', state.sr, bpm, 0, Math.round(state.sr * seconds), { ...soundOf(track), keepResidual: false }), ownFx(track, note));
-    if (!Instruments.ring(track, made)) playOnce(made);
+    tryOut(track, note, Midi.channels([{ ...note, start: 0 }], 'Note edit', state.sr, bpm, 0, Math.round(state.sr * seconds), { ...soundOf(track), keepResidual: false }));
     return;
   }
   playNote(track, pitch, 0.5, track.instrument === 'Drum sound' ? 3 : 0.6);

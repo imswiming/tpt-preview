@@ -672,18 +672,26 @@ const masterStages = (fx, list, eq, quick) => [
   fx.widen && { type: 'widen', ...fx.widen },
 ].filter(Boolean);
 
+// Whether an effect can work on sound as it goes, with nothing else to listen to.
+const playableLive = (f) => f.type !== 'duck' && f.type !== 'vst' && !!Engine.FX[f.type]?.live && Engine.FX[f.type].live(f.params, true) !== null;
+
 // What notes played from the keyboard go through: their track's effects, then the master's. Those
 // that can't work as the sound goes are left out, as are ducking and plug-ins.
 function keysGraph(ids) {
   const fx = fxNow();
-  const playable = (f) => f.on && f.type !== 'duck' && f.type !== 'vst' && !!Engine.FX[f.type].live && Engine.FX[f.type].live(f.params, true) !== null;
+  const playable = (f) => f.on && playableLive(f);
   // (Automation follows the song, which these notes are not on.)
   const still = (f) => ({ ...f, auto: undefined });
   const named = (list, where) => versioned(list.map(({ curves, ...f }) => f), where, [], () => state.sr);
-  const stems = state.tracks.filter((t) => ids.has(t.id)).map((t) => ({
-    id: t.id, keys: true, gain: t.gain,
-    fx: named(chainOf(t).filter(playable).flatMap((f) => Engine.liveStages(still(f), true)), `keys track ${t.id}`),
-  }));
+  // (An id is a track's, or `sound|track` for one sound under an instrument, which goes through its
+  // own effects before the track's.)
+  const stems = [...ids].flatMap((id) => {
+    const [key, of] = String(id).includes('|') ? String(id).split('|') : [null, id];
+    const t = state.tracks.find((x) => String(x.id) === String(of));
+    if (!t) return [];
+    const own = key === null ? [] : subFx(t, key).filter((f) => !Engine.FX[f.type]?.looks);
+    return [{ id, keys: true, gain: t.gain, fx: named([...own, ...chainOf(t)].filter(playable).flatMap((f) => Engine.liveStages(still(f), true)), `keys track ${id}`) }];
+  });
   const master = masterStages(fx, fx.master && fx.master.filter(playable).map(still), fx.eq, true);
   return { stems, master: named(master, 'keys master'), original: 'silence', length: Number.MAX_SAFE_INTEGER, trim: 1, wet: 1, hear: 'processed', mono: $('monoCheck').checked };
 }

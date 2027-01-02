@@ -6,7 +6,7 @@
 
   const TAU = 2 * Math.PI, BASE = 36, OVER = 4, MOST = 32; // (a kit starts with eight sounds and takes up to MOST)
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-  const WAVES = ['Sine', 'Triangle', 'Saw'], MODS = ['Falling', 'Wobble', 'Random', 'Envelope'], FILTERS = ['Low-pass', 'Band-pass', 'High-pass'], ENVS = ['Curved', 'Straight', 'Bursts'];
+  const WAVES = ['Sine', 'Triangle', 'Saw', 'Square'], MODS = ['Falling', 'Wobble', 'Random', 'Envelope'], FILTERS = ['Low-pass', 'Band-pass', 'High-pass'], ENVS = ['Curved', 'Straight', 'Bursts'];
 
   const PLAIN = { wave: 0, freq: 110, mod: 0, modAmt: 0, modRate: 60, oA: 0, oD: 300, filt: 0, nFreq: 6000, nQ: 0.7, stereo: 0, nEnv: 0, nA: 0, nD: 200,
     mix: 0, dist: 0, eqF: 1000, eqG: 0, level: 0, pan: 0, choke: 0, vOsc: 0.5, vNoise: 0.5, vMod: 0, pitchEnv: 0, envs: 0,
@@ -140,8 +140,11 @@
     return { l, r };
   }
 
-  const wave = (kind, p) => {
+  // (`dt`: how far round it goes in a sample, for rounding off the square's two jumps.)
+  const round = (u, dt) => (u < dt ? u / dt + u / dt - (u / dt) ** 2 - 1 : u > 1 - dt ? ((u - 1) / dt) ** 2 + (u - 1) / dt + (u - 1) / dt + 1 : 0);
+  const wave = (kind, p, dt) => {
     const u = p - Math.floor(p);
+    if (kind === 3) return (u < 0.5 ? 1 : -1) + (dt > 0 ? round(u, dt) - round((u + 0.5) % 1, dt) : 0);
     return kind === 0 ? Math.sin(TAU * u) : kind === 1 ? 1 - 4 * Math.abs(((u + 0.25) % 1) - 0.5) : 2 * ((u + 0.5) % 1) - 1;
   };
   // A layer's oscillator, `long` samples' worth at OVER times the rate. It can be frequency
@@ -172,12 +175,13 @@
       if (c.fm > 0 || fmEnv) {
         const amount = fmEnv ? clamp(c.fm + pitchAt(fmEnv, t * 1000, bpm, (long * 1000) / sr), 0, 2000) : c.fm;
         // (Its own feedback goes round smoothed over two samples, or it breaks into noise.)
-        const m = wave(c.fmWave, modPhase + (c.fmFb * 1.2 * last) / TAU);
+        const turn = c.fmMode ? clamp(c.fmHz / fast, 0, 0.49) : Math.min(0.49, step * c.fmRatio);
+        const m = wave(c.fmWave, modPhase + (c.fmFb * 1.2 * last) / TAU, turn);
         last = (last + m) / 2;
         shift += (amount * m * envelope(0, t, c.fmA, c.fmD)) / TAU;
-        modPhase = (modPhase + (c.fmMode ? clamp(c.fmHz / fast, 0, 0.49) : Math.min(0.49, step * c.fmRatio))) % 1;
+        modPhase = (modPhase + turn) % 1;
       }
-      raw[i] = wave(c.wave, p + shift) * envelope(0, t, c.oA, c.oD);
+      raw[i] = wave(c.wave, p + shift, step) * envelope(0, t, c.oA, c.oD);
       phase = (p + step) % 1;
     }
     return raw;

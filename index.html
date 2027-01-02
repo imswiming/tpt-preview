@@ -397,6 +397,8 @@
   .patchModule .drawn small { color: #98a0ab; padding: 0 6px; }
   #beatPanel { position: fixed; inset: 0; z-index: 60; background: #13272b; color: #e8f1f2; overflow: auto; padding: 10px 14px; font-size: 12px; }
   #beatPanel[hidden] { display: none; }
+  /* The strip scrolls inside itself: its knobs' hidden boxes would otherwise widen the whole panel. */
+  #beatPanel #dock { position: relative; min-width: 0; }
   #beatPanel button.on, #beatPanel .seg button.on { background: #ffb454; color: #1b1206; }
   .beatHead, .beatBar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
   .beatHead strong { letter-spacing: 3px; color: #ffb454; margin-right: 8px; }
