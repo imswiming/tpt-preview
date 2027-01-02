@@ -232,7 +232,7 @@ async function analyse(redetect) {
   status(`${state.onsets.length} hits. ${single || worked.length > 1 ? 'Processed.' : 'Add a second track to align.'}`);
   if (state.gridAuto && state.onsets.length > 2) {
     state.gridAuto = false;
-    if (reply.grid) { $('bpm').value = reply.grid.bpm; $('beatOffset').value = reply.grid.offset; tempoMoved(); }
+    if (reply.grid) { $('bpm').value = reply.grid.bpm; $('beatOffset').value = reply.grid.offset; tempoIs(); tempoMoved(); }
   }
   lanes();
   audioChanged();
@@ -976,7 +976,7 @@ function play(from = state.cursor, waited = false) {
     }
   }
   const was = source;
-  if (was) { was.onended = null; stop(15); }
+  if (was) { was.onended = null; stop(15); } else heardAt = null; // starting from stopped: nothing to move
   // A few milliseconds of fade-in so restarting while a slider moves doesn't click.
   const fade = audioContext.createGain();
   fade.gain.setValueAtTime(0, audioContext.currentTime);
@@ -1076,7 +1076,6 @@ $('bpmTop').onchange = () => {
   $('bpm').value = $('bpmTop').value = bpm;
   state.gridAuto = false; // a tempo typed in is not to be replaced by a guess
   gridChanged();
-  hush();
 };
 
 // ---------------------------------------------------------------------- view
@@ -1231,8 +1230,9 @@ function pickMarks(canvas, track, down) {
 }
 
 function paintRuler() {
-  // The tempo at the top shows the beat grid's, however that was set.
-  if (document.activeElement !== $('bpmTop')) $('bpmTop').value = $('bpm').value;
+  // The tempo at the top shows the beat grid's, however that was set. Only written when that
+  // changes: while playing this runs every frame, and would undo a knob being turned.
+  if ($('bpm').value !== tempoShown) tempoShown = $('bpmTop').value = $('bpm').value;
   if (!state.tracks.length) return;
   const ruler = fit($('ruler'));
   marks(ruler.g, ruler.w, ruler.h);
@@ -1614,12 +1614,48 @@ function findTempo() {
   status(`Tempo ${found.bpm} BPM, first beat at ${found.offset} s.`);
 }
 
+// The loop, the cursor and the selection are places in the music, not times: they stay on their
+// bars and beats when the tempo changes. Their sample positions were set at `tempoAt`; `heardAt` is
+// the tempo of the sound still playing, until the remade one is in.
+let tempoShown, tempoAt = 120, heardAt = null, retimes = 0;
+const tempoIs = () => { tempoAt = grid().bpm; heardAt = null; }; // positions and tempo loaded together
+function retime() {
+  const { bpm, offset } = grid(), was = tempoAt;
+  tempoAt = bpm;
+  if (bpm === was || !state.tracks.length) return null;
+  const first = offset * state.sr;
+  const moved = (at, from = was) => Math.max(0, Math.round(first + ((at - first) * from) / grid().bpm));
+  if (state.loop) state.loop = state.loop.map((at) => moved(at));
+  state.cursor = moved(state.cursor);
+  const range = clipUi.range;
+  if (range) clipUi.range = { ...range, from: moved(range.from), to: moved(range.to) };
+  hush(); // clicks booked at the old tempo, and the new ones from now on (not from where it began)
+  if (source) { clickedFor = source; clickedTo = audioContext.currentTime; }
+  if (source) heardAt ??= was;
+  const mine = ++retimes, view = { ...state.view };
+  // Once everything that follows the tempo has been made again. A recording that isn't warped keeps
+  // its speed, so with nothing else the playing sound just carries on (with the loop moved).
+  return async (warped) => {
+    const bound = state.tracks.some((t) => t.midi || (t.clips || []).some((c) => c.raw));
+    await warped;
+    await settled();
+    if (mine !== retimes) return;
+    if (bound) setView(moved(view.start), Math.round((view.length * was) / grid().bpm));
+    const from = heardAt;
+    heardAt = null;
+    if (source && (bound ? from : state.loop)) play(bound ? moved(position(), from) : position());
+    else draw();
+  };
+}
+
 function gridChanged() {
+  const retimed = retime();
   if (!state.tracks.length) return;
   tempoMoved();
-  followTempo();
-  if (tempoToPatches() || $('quantize').checked || state.tracks.some((t) => t.midi)) audioChanged();
+  const warped = followTempo();
+  if (tempoToPatches() || retimed || $('quantize').checked || state.tracks.some((t) => t.midi)) audioChanged();
   draw();
+  retimed?.(warped);
 }
 for (const id of ['bpm', 'beatOffset', 'qStrength']) {
   $(id).onchange = gridChanged;
@@ -1697,6 +1733,7 @@ function loadDemo(id) {
     $('bpm').value = demo.bpm;
     $('beatOffset').value = 0;
     state.gridAuto = false;
+    tempoIs(); // a new song: there is nothing of the last one to move
     gridChanged();
   }
 }

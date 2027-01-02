@@ -93,6 +93,7 @@
       state.ignored = other.ignored || [];
       $('bpm').value = other.bpm;
       $('beatOffset').value = other.offset;
+      const retimed = retime(); // the loop and cursor go back to the same bars
       state.reference = Math.min(snap.reference, state.tracks.length - 1);
       state.selected = state.tracks.includes(snap.selected) ? snap.selected : null;
       if (typeof rollPicked !== 'undefined') rollPicked.clear();
@@ -110,6 +111,7 @@
       if (typeof showRoll === 'function') showRoll();
       if (typeof PatchUI !== 'undefined') PatchUI.refresh();
       heard();
+      retimed?.();
     } finally {
       current = take();
       currentSig = lastSeen = sigOf(current);

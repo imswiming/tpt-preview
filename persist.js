@@ -252,6 +252,7 @@
     state.ignored = snap.ignored || [];
     state.cursor = snap.cursor || 0;
     state.loop = snap.loop || null;
+    tempoIs();
     setView(snap.view.start, snap.view.length);
     if (snap.hear && snap.hear !== state.hear) document.querySelector(`[data-hear="${snap.hear}"]`)?.click();
     if (snap.selected >= 0 && state.tracks[snap.selected]) select(state.tracks[snap.selected]);
