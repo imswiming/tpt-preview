@@ -466,16 +466,35 @@ document.head.append(Object.assign(document.createElement('style'), { textConten
 // The drawn curve's editor (see pitchui.js), over the song's own view: points are [sample, 0..1] with,
 // where there are any, a bend and an LFO.
 const picked = new WeakMap(); // curve -> the stretch picked with shift, ms
-let copied = null; // points, from the start of what they were copied from
+let copied = null; // a piece of a curve (DSP.curves.take), and whether it came off a layer
 const picks = new WeakMap(); // curve or layer -> { nodes, segs } picked on it
-let keysFor = null; // the editor Delete and the arrows go to
+let keysFor = null; // the curve (its entry) the keys go to
 addEventListener('pointerdown', (e) => { if (!e.target.closest?.('.autoOver, #autoStrip, .autoRow')) keysFor = null; }, true);
 addEventListener('keydown', (e) => {
-  if (!keysFor || e.ctrlKey || e.metaKey || typingIn(e.target) || !/^(Delete|Backspace|Arrow)/.test(e.key)) return;
-  if (!keysFor.key?.(e)) return;
+  if (!keysFor || typingIn(e.target)) return;
+  const drawn = [...autoCanvases].find(([canvas, d]) => canvas.isConnected && d.entry === keysFor)?.[1];
+  if (!drawn?.key(e)) return;
   e.preventDefault();
   e.stopImmediatePropagation();
 }, true);
+// The curve's editor at (x, y), for a piece dropped there: a lane of its own, or a track's lane (its
+// automation shown first, if it has one). A string says why there is none.
+function curveAtPoint(x, y) {
+  const under = document.elementFromPoint(x, y);
+  if (!under) return '';
+  if (autoCanvases.has(under)) return autoCanvases.get(under);
+  const row = under.closest('.autoRow');
+  const lane = under.closest('.lane');
+  const canvas = row ? row.querySelector('canvas[data-auto]') : lane?.querySelector('canvas.autoOver');
+  if (canvas) return autoCanvases.get(canvas) || 'Only a curve can take a curve.';
+  if (!lane) return '';
+  const own = lane.querySelector('canvas[data-index]'), track = own ? state.tracks[Number(own.dataset.index)] : state.masterTrack;
+  const chosen = track && pickedOf(track, automationsOf(track));
+  if (!chosen?.curve) return `${track?.name || 'That track'} has no automation curve: right-click one of its knobs and choose Create automation first.`;
+  track.autoOpen = true;
+  lanes();
+  return [...autoCanvases].find(([c, d]) => c.isConnected && d.entry === chosen.curve.entry)?.[1] || '';
+}
 const layerOn = new WeakMap(); // curve -> the layer being drawn on (none: the base)
 const layerOf = (entry) => { const i = layerOn.get(entry) ?? -1; return entry.layers && i < entry.layers.length ? i : -1; };
 function editCurve(canvas, drawn) {
@@ -502,7 +521,7 @@ function editCurve(canvas, drawn) {
   if (!picks.has(holder)) picks.set(holder, { nodes: new Set(), segs: new Set() });
   const mine = picks.get(holder);
   const letGo_ = () => { mine.nodes.clear(); mine.segs.clear(); };
-  // What the buttons work on: a stretch Shift-dragged, else the lines picked, else what lies between the
+  // What the buttons work on: a stretch picked, else the lines picked, else what lies between the
   // picked nodes. Nothing picked, nothing changed.
   const spans = () => {
     const points = read(), end = (i) => points[i + 1]?.[0] ?? view().from + view().span;
@@ -511,15 +530,112 @@ function editCurve(canvas, drawn) {
     list = list.filter(([a, b]) => b - a >= 1).sort((a, b) => a[0] - b[0]);
     const joined = [];
     for (const [a, b] of list) { const last = joined[joined.length - 1]; if (last && a <= last[1] + 1) last[1] = Math.max(last[1], b); else joined.push([a, b]); }
-    if (!joined.length) status('Pick a line first: click it (Shift adds), or Shift-drag a stretch.');
+    if (!joined.length) status('Pick a line first: click it (Shift adds), or drag a stretch from empty room.');
     return joined;
   };
-  const lineAt = (points, ms) => (ms < points[0][0] ? points[0][1] : C.line(points, C.stretch(points, ms), ms));
-  // A shape in place of [a, b], the curve to either side left as it was.
-  const within = (a, b) => {
-    const points = read();
-    return [[a, lineAt(points, a), 0], ...points.filter((p) => p[0] > a && p[0] < b), [b, lineAt(points, b), 0]];
+  // A piece taken off this curve; laid on one, its values keep their place between the ends of the
+  // setting (a layer's run -1 to 1 for the curve's 0 to 1).
+  const taken = (a, b) => ({ list: C.take(read(), a, b), layer: !!layer });
+  const fitted = (piece) => {
+    if (piece.layer === !!layer) return piece.list;
+    const v = layer ? (x) => 2 * x - 1 : (x) => (x + 1) / 2, k = layer ? 2 : 0.5;
+    return piece.list.map((p) => [p[0], v(p[1]), p[2] || 0, ...(p[3] ? [{ ...p[3], depth: p[3].depth * k }] : [])]);
   };
+  const laid = (piece, a) => {
+    write(C.lay(read(), a, fitted(piece)));
+    letGo_();
+    selection.set([a, a + piece.list[piece.list.length - 1][0]]);
+  };
+  const changed = () => { audioChanged(); draw(); el.refresh(); };
+  const copy = () => {
+    const chosen = spans();
+    if (!chosen.length) return false;
+    copied = taken(chosen[0][0], chosen[chosen.length - 1][1]);
+    status('Curve copied.');
+    return true;
+  };
+  const paste = () => {
+    if (!copied) return false;
+    const a = selection.get()?.[0] ?? (mine.segs.size || mine.nodes.size > 1 ? spans()[0]?.[0] : undefined) ?? (source ? position() : state.cursor) * per();
+    laid(copied, a);
+    changed();
+    return true;
+  };
+  const clear = () => {
+    const [a, b] = selection.get();
+    write(C.flat(read(), a, b));
+    letGo_();
+    changed();
+  };
+  // The keys, on what is picked here.
+  const key = (e) => {
+    const ctrl = e.ctrlKey || e.metaKey, letter = (e.key || '').toLowerCase(), range = selection.get();
+    if (ctrl) {
+      if (letter === 'v') return paste();
+      if (!range && !mine.segs.size && mine.nodes.size < 2) return false;
+      if (letter === 'c') return copy();
+      if (letter === 'x' && range) { copy(); clear(); return true; }
+      if (letter === 'd') {
+        const chosen = spans();
+        if (!chosen.length) return false;
+        const a = chosen[0][0], b = chosen[chosen.length - 1][1];
+        laid(taken(a, b), b);
+        changed();
+        return true;
+      }
+      return false;
+    }
+    if (range && (letter === 'delete' || letter === 'backspace')) { clear(); return true; }
+    if (range && letter === 'escape') { selection.set(null); el.repaint(); return true; }
+    return /^(delete|backspace|arrow)/.test(letter) && !!el.key(e);
+  };
+  // The piece picked, dragged: along this lane it moves (Ctrl: a copy does), over another curve's
+  // lane a copy is dropped there. Shift: off the grid. `click` when it was not dragged after all.
+  const piece = (down, [a, b], click) => {
+    const box = canvas.getBoundingClientRect(), before = holder.points, points = read(), held = taken(a, b), len = b - a;
+    const msAt = (e) => view().from + ((e.clientX - box.left) / (box.width || 1)) * view().span;
+    const grab = msAt(down) - a;
+    const startAt = (e) => { const t = Math.max(0, msAt(e) - grab); return e.shiftKey ? t : snap(t / per(), box.width) * per(); };
+    let moved = false, over = null, to = a;
+    const lit = (el_) => { if (over !== el_) { if (over) over.style.outline = ''; over = el_; if (over) over.style.outline = '2px solid rgba(255, 190, 70, .9)'; } };
+    const away = (e) => e.clientY < box.top - 8 || e.clientY > box.bottom + 8;
+    const move = (e) => {
+      if (!moved && Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 4) return;
+      moved = true;
+      to = startAt(e);
+      if (away(e)) { // (over another lane: this curve as it was)
+        holder.points = before;
+        selection.set([a, b]);
+        const under = document.elementFromPoint(e.clientX, e.clientY);
+        lit(under?.closest('.autoRow, .lane') || null);
+        heard();
+      } else {
+        lit(null);
+        write(C.lay(down.ctrlKey || down.metaKey ? points : C.flat(points, a, b), to, held.list));
+        selection.set([to, to + len]);
+      }
+      letGo_();
+      el.repaint();
+    };
+    const up = (e) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      lit(null);
+      if (!moved) return click();
+      if (e.type === 'pointerup' && away(e)) {
+        const there = curveAtPoint(e.clientX, e.clientY);
+        if (typeof there === 'string') { if (there) status(there); } else if (there.entry !== entry) { there.drop(held, to); selection.set(null); keysFor = there.entry; }
+      }
+      changed();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  };
+  drawn.key = key;
+  drawn.drop = (dropped, at) => { laid(dropped, at); changed(); };
+  const lineAt = (points, ms) => (ms < points[0][0] ? points[0][1] : C.line(points, C.stretch(points, ms), ms));
   const SHAPES = {
     'Ramp up': [[0, 0], [1, 1]], 'Ramp down': [[0, 1], [1, 0]], 'Flat, full': [[0, 1], [1, 1]], 'Flat, middle': [[0, 0.5], [1, 0.5]],
     Triangle: [[0, 0], [0.5, 1], [1, 0]], Square: [[0, 1], [0.4999, 1], [0.5, 0], [1, 0]],
@@ -546,21 +662,10 @@ function editCurve(canvas, drawn) {
       read().forEach((p, i) => { if (chosen.some(([a, b]) => p[0] >= a - 1 && p[0] < b - 1)) mine.segs.add(i); });
       el.refresh();
     }),
-    button('Copy', 'Copy the picked stretch', () => { const chosen = spans(); if (!chosen.length) return; const a = chosen[0][0], b = chosen[chosen.length - 1][1]; copied = within(a, b).map((p) => [p[0] - a, ...p.slice(1)]); status('Curve copied.'); }),
-    button('Paste', 'Paste at the picked stretch, or at the playback bar', () => {
-      if (!copied) return;
-      const a = (selection.get() || mine.segs.size ? spans()[0]?.[0] : undefined) ?? (source ? position() : state.cursor) * per();
-      write(C.put(read(), a, a + copied[copied.length - 1][0], copied.map((p) => [p[0] + a, ...p.slice(1)])));
-      letGo_();
-      el.refresh();
-    }),
-    button('Delete', 'Delete the picked nodes (a line: both its ends), or the points in a Shift-dragged stretch', () => {
-      if (!selection.get()) { if (!el.key({ key: 'Delete' })) status('Pick a line or nodes first.'); return; }
-      const [a, b] = selection.get();
-      write(read().filter((p) => p[0] < a || p[0] > b));
-      selection.set(null);
-      letGo_();
-      el.refresh();
+    button('Copy', 'Copy the picked stretch (Ctrl+C)', copy),
+    button('Paste', 'Paste at the picked stretch, or at the playback bar (Ctrl+V)', paste),
+    button('Delete', 'Delete the picked points (a line: both its ends), or flatten a picked stretch', () => {
+      if (selection.get()) clear(); else if (!el.key({ key: 'Delete' })) status('Pick a line or points first.');
     })];
   const target = layer ? { name: layer.name, unit: '', min: -1, most: 1, reach: 1, depth: 0.25, swing: 1, step: 0.001, show: (u) => `${Math.round(u * 100)}%`, swingShow: (d) => `${Math.round(d * 100)}%` } : { name: entry.label, unit: '', min: 0, most: 1, reach: 1, depth: 0.25, swing: 1, step: 0.001,
     show: (u) => settingText(entry, settingAt(entry, u)), swingShow: (d) => `${Math.round(d * 100)}%` };
@@ -571,7 +676,7 @@ function editCurve(canvas, drawn) {
     where: (ms) => { const beats = sampleToBeats(ms / per()); return `${Math.floor(beats / 4) + 1}.${Math.floor((beats % 4) * 100) / 100 + 1}`; },
     bpm: () => Number($('bpm').value) || 120,
     longest: Math.max(1, length() * per()),
-    snap: (ms, e) => snapAt(canvas, e) * per(),
+    snap: (ms, e) => (e.shiftKey ? ms : snapAt(canvas, e) * per()), piece, rangeFill: 'rgba(255, 190, 70, .22)',
     reset: () => { holder.points = []; },
     resetTitle: layer ? 'Take what is drawn on this layer away' : 'Take the curve away',
     ...(layer ? { rest: 0 } : null),
@@ -581,8 +686,8 @@ function editCurve(canvas, drawn) {
   });
   el.querySelector('.bar').after(layerBar(entry, now));
   // Delete and the arrows are the curve's after a press on it (or on its tools), until one elsewhere.
-  for (const part of [canvas, el]) part.addEventListener('pointerdown', () => { keysFor = el; }, true);
-  canvas.title = `${entry.label}: double-click adds or removes a point. Click a line or point to pick it (Shift adds), drag a rectangle round points; drag picked ones to move them (Shift: fine). Alt-drag a line to bend it; right-click it for an LFO; Shift-drag picks a stretch of time. Delete and arrows work on what is picked`;
+  for (const part of [canvas, el]) part.addEventListener('pointerdown', () => { keysFor = entry; }, true);
+  canvas.title = `${entry.label}: double-click adds or removes a point. Click a line or point to pick it (Shift adds), drag picked ones to move them (Shift: fine). Drag from empty room to pick a stretch of time (Shift: off the grid): drag inside it to move it (Ctrl: copy), also onto another track’s curve; Ctrl+D repeats it, Ctrl+C/V copy and paste, Delete flattens it. Alt-drag a line to bend it; right-click it for an LFO`;
   return el;
 }
 

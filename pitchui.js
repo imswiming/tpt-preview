@@ -47,7 +47,6 @@ const PitchUI = (() => {
     kept.set(key, state_);
     const B = BeatSynth, view = state_.view;
     const picks = opts.picks;
-    let box = null; // the rectangle being dragged round nodes
     // What a change to stretch `i` goes to: every picked line, if it is one of them.
     const alike = (i) => (picks?.segs.has(i) ? [...picks.segs] : [i]);
     // Laid over the arrangement (`bare`): the song's own view (`view`), no grid of its own, no ends
@@ -139,7 +138,7 @@ const PitchUI = (() => {
         g.fill();
       }
       const chosenSpan = opts.selection?.get();
-      if (chosenSpan) { g.fillStyle = 'rgba(111, 211, 193, .22)'; g.fillRect(X(chosenSpan[0]), 0, Math.max(1, X(chosenSpan[1]) - X(chosenSpan[0])), h); }
+      if (chosenSpan) { g.fillStyle = opts.rangeFill || 'rgba(111, 211, 193, .22)'; g.fillRect(X(chosenSpan[0]), 0, Math.max(1, X(chosenSpan[1]) - X(chosenSpan[0])), h); }
       // The line each LFO swings about.
       g.strokeStyle = '#6fd3c1';
       g.setLineDash([4, 3]);
@@ -183,7 +182,8 @@ const PitchUI = (() => {
           for (let k = 0; k <= 60; k++) { const ms = p[0] + ((to - p[0]) * k) / 60; g[k ? 'lineTo' : 'moveTo'](X(ms), Y(line(points, i, ms))); }
           g.stroke();
         }
-        const lit = new Set([...picks.nodes, ...[...picks.segs].flatMap((i) => [i, i + 1])]);
+        const inRange = chosenSpan ? points.flatMap((p, i) => (p[0] >= chosenSpan[0] - 1 && p[0] <= chosenSpan[1] + 1 ? [i] : [])) : [];
+        const lit = new Set([...picks.nodes, ...inRange, ...[...picks.segs].flatMap((i) => [i, i + 1])]);
         g.lineWidth = 2;
         for (const i of lit) {
           const p = points[i];
@@ -193,13 +193,6 @@ const PitchUI = (() => {
           g.arc(X(p[0]), Y(p[1]), 6, 0, 2 * Math.PI);
           g.fill();
           g.stroke();
-        }
-        if (box) {
-          g.fillStyle = 'rgba(111, 211, 193, .18)';
-          g.strokeStyle = '#6fd3c1';
-          g.lineWidth = 1;
-          g.fillRect(box.x, box.y, box.w, box.h);
-          g.strokeRect(box.x, box.y, box.w, box.h);
         }
       }
       const now = opts.mark?.();
@@ -408,6 +401,20 @@ const PitchUI = (() => {
         }, settled);
         return;
       }
+      // A press inside the stretch picked takes hold of that piece of the curve (the owner's to move).
+      const range = opts.selection?.get();
+      if (picks && opts.piece && state_.tool === 'curves' && range && p.ms >= range[0] && p.ms <= range[1]) {
+        const i = n >= 0 ? -1 : nearLine(p);
+        return opts.piece(down, range, () => { // (only a click after all: what is under it is picked)
+          opts.selection.set(null);
+          picks.nodes.clear();
+          picks.segs.clear();
+          if (n >= 0) picks.nodes.add(n); else if (i >= 0) picks.segs.add(i);
+          state_.chosen = Math.max(0, n >= 0 ? n : i);
+          fill();
+          paint();
+        });
+      }
       if (picks && state_.tool === 'curves') return pickDrag(down, p, n);
       const i = n >= 0 ? -1 : nearLine(p), from = i >= 0 ? get()[i].slice() : null, next = i >= 0 ? get()[i + 1]?.slice() : null;
       let moved = false, panned = down.clientX;
@@ -438,29 +445,25 @@ const PitchUI = (() => {
         if (n >= 0 || i >= 0) { state_.chosen = n >= 0 ? n : i; fill(); }
       });
     };
-    // Nodes and lines are picked (click; Shift adds or takes away; a rectangle dragged from empty room
-    // takes the nodes in it) and what is picked moves together: lines up and down, nodes both ways,
-    // Shift for fine. Alt and drag on a line bends it.
+    // Nodes and lines are picked (click; Shift adds or takes away) and what is picked moves together:
+    // lines up and down, nodes both ways, Shift for fine. Alt and drag on a line bends it. A drag
+    // from empty room picks a stretch of time.
     function pickDrag(down, p, n) {
       const i = n >= 0 ? -1 : nearLine(p), shift = down.shiftKey;
       let moved = false;
       const far = (e) => Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) >= 4;
       opts.selection?.set(null);
       if (n < 0 && i < 0) { // empty room
-        const before = shift ? [...picks.nodes] : [];
         picks.nodes.clear();
         picks.segs.clear();
-        before.forEach((k) => picks.nodes.add(k));
+        const from = snapped(p.ms, down);
         drag((e) => {
           if (!moved && !far(e)) return;
           moved = true;
-          const q = at(e);
-          box = { x: Math.min(p.x, q.x), y: Math.min(p.y, q.y), w: Math.abs(q.x - p.x), h: Math.abs(q.y - p.y) };
-          picks.nodes.clear();
-          before.forEach((k) => picks.nodes.add(k));
-          get().forEach(([ms, v], k) => { const x = X(ms), y = Y(v); if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) picks.nodes.add(k); });
+          const to = snapped(at(e).ms, e);
+          opts.selection?.set(to === from ? null : [Math.min(from, to), Math.max(from, to)]);
           paint();
-        }, () => { box = null; fill(); paint(); });
+        }, () => { fill(); paint(); });
         paint();
         return;
       }

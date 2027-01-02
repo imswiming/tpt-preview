@@ -2722,8 +2722,11 @@
       if (points.some((p) => Math.abs(p[0] - t) < 1)) return points;
       if (t < points[0][0]) return [[t, points[0][1], 0], ...points];
       const i = stretch(points, t), p = points[i];
-      const made = [t, line(points, i, t), p[2] || 0, ...(p[3] ? [{ ...p[3], cont: 1 }] : [])];
-      return [...points.slice(0, i + 1), made, ...points.slice(i + 1)];
+      // (A bent stretch cut in two keeps its shape: each part gets its share of the bend.)
+      const next = points[i + 1], f = next ? (t - p[0]) / (next[0] - p[0]) : 0, c = p[2] || 0;
+      const made = [t, line(points, i, t), next ? c * (1 - f) : c, ...(p[3] ? [{ ...p[3], cont: 1 }] : [])];
+      const first = next && c ? [p[0], p[1], c * f, ...p.slice(3)] : p;
+      return [...points.slice(0, i), first, made, ...points.slice(i + 1)];
     }
     // (The stretch from `b` on is no longer carried on from what was before it.)
     const alone = (p, b) => {
@@ -2743,10 +2746,27 @@
     // `shape` (points from `a` to `b`) in place of what was between them.
     function put(points, a, b, shape) {
       const whole = cut(cut(points, a), b);
-      return [...whole.filter((p) => p[0] <= a - 1), ...(a > 1 ? [[a - 0.5, at(points, a - 0.5), 0]] : []), ...shape,
+      const cutAt = whole.findIndex((p) => Math.abs(p[0] - a) < 1);
+      return [...whole.filter((p) => p[0] <= a - 1), ...(a > 1 ? [[a - 0.5, cutAt > 0 ? line(whole, cutAt - 1, a - 0.5) : whole[0][1], 0]] : []), ...shape,
         ...whole.filter((p) => p[0] >= b - 1).map((p) => alone(p, b))];
     }
-    return { SHAPES, bend, wave, clean, brush, cut, lfoOver, put, run, swing, stretch, line, at, drawn, fastest };
+    // The piece of the curve over [a, b], its times from `a`: bends and LFOs as they are.
+    function take(points, a, b) {
+      const whole = cut(cut(points, a), b), inner = whole.filter((p) => p[0] > a - 1 && p[0] < b - 1);
+      while (inner.length > 1 && Math.abs(inner[1][0] - a) < 1) inner.shift(); // (a step at the edge: the inside of it)
+      const last = whole.indexOf(inner[inner.length - 1]);
+      const out = inner.map((p) => [Math.max(0, p[0] - a), ...p.slice(1)]);
+      if (out[0][3]) { const { cont, ...own } = out[0][3]; out[0] = [out[0][0], out[0][1], out[0][2], own]; }
+      return [...out, [b - a, line(whole, last, b - 1e-6), 0]];
+    }
+    // A piece (from `take`) laid at `a`, over what was there.
+    const lay = (points, a, piece) => put(points, a, a + piece[piece.length - 1][0], piece.map((p) => [p[0] + a, ...p.slice(1)]));
+    // [a, b] cleared: a straight line from what is just before it to what is just after.
+    function flat(points, a, b) {
+      const beside = (t) => (t < points[0][0] ? points[0][1] : line(points, stretch(points, t), t));
+      return put(points, a, b, [[a, beside(Math.max(0, a - 2)), 0], [b, beside(b + 2), 0]]);
+    }
+    return { SHAPES, bend, wave, clean, brush, cut, lfoOver, put, take, lay, flat, run, swing, stretch, line, at, drawn, fastest };
   })();
 
   // ------------------------------------------------------------- modulation curves
