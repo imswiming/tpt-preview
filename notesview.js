@@ -72,6 +72,14 @@ const NotesView = (() => {
 
   function apply() {
     const track = rollTrack(), notes = !!track && mode === 'notes';
+    // The waveform editor (waveeditview.js) takes the dock's place while it is open.
+    if (typeof WaveView !== 'undefined' && WaveView.shown()) {
+      el('notesView').hidden = el('dock').hidden = true;
+      el('dockNotes').hidden = true;
+      el('dockDevices').hidden = false;
+      el('dockNotes').className = el('dockDevices').className = '';
+      return;
+    }
     el('notesView').hidden = !notes;
     el('dock').hidden = notes;
     el('dockNotes').hidden = el('dockDevices').hidden = !track;

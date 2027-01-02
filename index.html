@@ -672,6 +672,24 @@
   /* The Notes view, in the dock in place of the devices. */
   #notesView { flex: none; height: min(380px, 48vh); display: flex; gap: 4px; padding: 4px; background: var(--panel); overflow: hidden; }
   #notesView[hidden], #dock[hidden] { display: none; }
+  #waveView { flex: none; height: min(400px, 52vh); display: flex; gap: 4px; padding: 4px; background: var(--panel); overflow: hidden; }
+  #waveView[hidden] { display: none; }
+  #wvLayers { flex: none; width: 196px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; font-size: 11px; padding: 2px 4px; }
+  #wvLayers > * { flex: none; }
+  .wvLayer { border: 1px solid var(--line); border-radius: var(--radius-s); padding: 3px; display: flex; flex-direction: column; gap: 3px; }
+  .wvLayer > div { display: flex; gap: 3px; align-items: center; }
+  .wvLayer > div:first-child > button:first-of-type { flex: 1; min-width: 0; overflow: hidden; }
+  .wvLayer input[type="range"] { flex: 1; min-width: 0; }
+  .wvMain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .wvRow { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; font-size: 11px; }
+  #waveView button, #waveView select { font-size: 11px; padding: 1px 6px; }
+  #waveView .wvRow input[type="range"] { width: 70px; vertical-align: middle; }
+  #waveView button.on { background: var(--accent); color: #000; }
+  .wvStage { flex: 1; min-height: 60px; position: relative; }
+  .wvStage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+  .wvStage canvas.wvHead { pointer-events: none; }
+  .wvScroll { flex: none; height: 14px; overflow-x: scroll; overflow-y: hidden; }
+  .wvScroll div { height: 1px; }
   #clipCol { flex: none; width: 196px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; padding: 4px 6px; font-size: 11px; border: 1px solid #000; border-radius: var(--radius-s); }
   #clipCol > * { flex: none; }
   #clipCol small { color: var(--dim); }
@@ -952,6 +970,7 @@
   <button id="chainDevices" title="The devices that work on the whole mix: beat grid, de-flange, equalizer, limiters, widener and the rest">Mix devices</button>
   <button id="chainTrack" hidden></button>
   <button id="dockNotes" hidden title="The selected track's notes, on a piano roll">Notes</button>
+  <button id="dockWave" class="on" hidden title="The waveform editor">Waveform</button>
   <button id="dockDevices" hidden title="The selected track's instrument and effects">Devices</button>
   <button id="mapToggle" hidden title="The selected track's effects as boxes and cables: split the sound into paths, or feed it back">Chain map</button>
   <small>Click a track to see its chain.</small>
@@ -1207,6 +1226,7 @@
 <script src="beatlib.js"></script>
 <script src="resynth.js"></script>
 <script src="paint.js"></script>
+<script src="waveedit.js"></script>
 <script src="midi.js"></script>
 <script src="instruments.js"></script>
 <script src="frame.js"></script>
@@ -1269,5 +1289,6 @@
 <script src="menu.js"></script>
 <script src="midiclips.js"></script>
 <script src="notesview.js"></script>
+<script src="waveeditview.js"></script>
 </body>
 </html>

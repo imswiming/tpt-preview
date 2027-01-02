@@ -122,8 +122,20 @@
     masterEq: plain(masterEq),
     macros: plain(state.macros),
     trackIds: typeof trackIds !== 'undefined' ? trackIds : 0,
-    tracks: state.tracks.map((t) => ({ ...plain(t), audioId: t.midi ? null : serialOf(t.audio) })),
+    tracks: state.tracks.map((t) => ({ ...plain(t), audioId: t.midi ? null : serialOf(t.audio), ...(drawnOn(t) ? { waved: true } : {}) })),
   });
+
+  // A track with a clip drawn on in the waveform editor keeps its pieces here too, so the recording
+  // as it was and the layers come back. (The edited sound is made again from them.)
+  const drawnOn = (t) => !t.midi && !!t.clips && t.clips.some((c) => c.wave);
+  const waves = new Map(); // track id -> which pieces are stored
+  async function putWaves(t) {
+    if (!drawnOn(t)) return;
+    const list = t.clips.map((c) => (c.wave ? { ...c, src: undefined } : c)), sig = signature(list);
+    if (waves.get(t.id) === sig) return;
+    await put('project', `waves/${t.id}`, list);
+    waves.set(t.id, sig);
+  }
 
   // What changed, without comparing every sample: recordings count by which one they are.
   const signature = (snap) => JSON.stringify(snap, (k, v) => (ArrayBuffer.isView(v) ? `~${serialOf(v)}.${v.length}` : v));
@@ -151,6 +163,7 @@
         written.set(t.id, serial);
         replaced = true;
       }
+      for (const t of state.tracks) await putWaves(t);
       await put('project', LAST, snap);
       const live = new Set(state.tracks.map((t) => String(t.id)));
       for (const id of written.keys()) if (!live.has(String(id))) { written.delete(id); replaced = true; }
@@ -195,13 +208,18 @@
       const t = { ...newTrack(saved.name, [new Float32Array(1)]), ...saved, processed: null, info: '' };
       delete t.audioId;
       delete t.clipList;
+      delete t.waved;
       if (!t.midi) {
         const audio = await getAudio(String(saved.id));
         if (!audio) continue; // its recording is gone: leave the track out
         t.audio = audio;
         await Peaks.prepare(audio); // for its picture, a piece at a time
         // A saved file also holds the pieces the recording was cut into.
-        if (saved.clipList) Object.assign(t, { clips: saved.clipList, built: audio });
+        const list = saved.clipList || (saved.waved && await get('project', `waves/${saved.id}`).catch(() => null));
+        if (list) {
+          const made = new Map(), again = (wave) => made.get(wave) || made.set(wave, window.WaveEdit.bake(wave, snap.sr)).get(wave);
+          Object.assign(t, { clips: list.map((c) => (c.wave && !c.src ? { ...c, src: again(c.wave) } : c)), built: audio });
+        }
       }
       tracks.push(t);
     }

@@ -23,7 +23,10 @@ function flatten(clips, channels, least) {
   const total = Math.max(1, clips.length ? clips.reduce((n, c) => Math.max(n, c.at + c.len), 0) : least);
   const count = clips.reduce((n, c) => Math.max(n, c.src.length), channels);
   const fade = Math.round(0.002 * state.sr);
-  const follows = (a, b) => a.src === b.src && a.at + a.len === b.at && a.from + a.len === b.from;
+  // (A piece drawn on in the waveform editor still follows on if the join itself is as recorded.)
+  const base = (c) => (c.wave ? c.wave.src : c.src), plain = (c, i) => c.src.every((ch, n) => ch[i] === base(c)[n][i]);
+  const follows = (a, b) => base(a) === base(b) && a.at + a.len === b.at && a.from + a.len === b.from
+    && (a.src === b.src || (plain(a, a.from + a.len - 1) && plain(b, b.from)));
   const out = Array.from({ length: count }, () => new Float32Array(total));
   for (const clip of clips) {
     const fadeIn = clip.from > 0 && !clips.some((o) => follows(o, clip));
@@ -161,10 +164,10 @@ function clipMenu(canvas, track, event) {
   closeModMenu();
   const item = (textContent, run) => make('button', { textContent, onclick: () => { closeModMenu(); run(); } });
   modMenuBox = make('div', { className: 'modMenu' }, ...(selected
-    ? [...(track.midi ? [item('Create MIDI clip', () => { const [a, b] = rangeBeats(clipUi.range); clipUi.range = null; MidiClips.create(track, a, b - a); })] : []),
+    ? [...(track.midi ? [item('Create MIDI clip', () => { const [a, b] = rangeBeats(clipUi.range); clipUi.range = null; MidiClips.create(track, a, b - a); })] : [item('Edit waveform', () => WaveView.openRange(clipUi.range))]),
       item('Delete selection', removePicked), item('Convert to instrument (sampler)', () => convertRange('instrument')),
       item('Convert to slices (pads)', () => convertRange('slices'))]
-    : [item('Convert to drum sampler', () => toDrumSampler(track, clip))]));
+    : [item('Edit waveform', () => WaveView.open(track, clip)), item('Convert to drum sampler', () => toDrumSampler(track, clip))]));
   Object.assign(modMenuBox.style, { left: `${Math.min(event.clientX, innerWidth - 220)}px`, top: `${event.clientY}px` });
   canvas.oncontextmenu = (e) => e.preventDefault(); // or the browser's own menu would cover this one
   document.body.append(modMenuBox);
@@ -425,6 +428,7 @@ function showSelTools() {
     if (!want) return;
     const button = (textContent, title, onclick) => make('button', { textContent, title, onclick });
     selTools = make('div', { id: 'selTools' }, make('span', { textContent: 'Selection' }),
+      button('Edit waveform', 'Draw on the samples of the selection', () => WaveView.openRange(clipUi.range)),
       button('Delete', 'Remove what is selected (Delete)', () => removePicked()),
       button('To instrument', 'Put the selected sound on a new sampler, playing where it was', () => convertRange('instrument')),
       button('To slices', 'Cut the selected sound at its hits onto pads, playing where it was', () => convertRange('slices')),
@@ -433,6 +437,7 @@ function showSelTools() {
     document.body.append(selTools);
   }
   selTools.style.display = want ? 'flex' : 'none';
+  if (want) selTools.children[1].hidden = !!range.track.midi; // no waveform to edit on a MIDI track
 }
 $('rollCanvas').addEventListener('pointerdown', () => { if (clipUi.range && clipUi.range.track.midi) { clipUi.range = null; draw(); } });
 
@@ -585,9 +590,9 @@ $('detectBpm').onclick = () => {
 
 // The piece of the original recording that a clip (warped or not) plays.
 function original(clip) {
-  if (!clip.raw) return { src: clip.src, from: clip.from, len: clip.len };
+  if (!clip.raw) return { src: clip.src, from: clip.from, len: clip.len, wave: clip.wave };
   const scale = clip.raw.len / clip.src[0].length;
-  return { src: clip.raw.src, from: clip.raw.from + Math.round(clip.from * scale), len: Math.max(1, Math.round(clip.len * scale)) };
+  return { src: clip.raw.src, wave: clip.raw.wave, from: clip.raw.from + Math.round(clip.from * scale), len: Math.max(1, Math.round(clip.len * scale)) };
 }
 
 // Stretches each clip from its original to `bpm`. Never from an earlier stretch.
@@ -611,7 +616,7 @@ async function warpClips(list, bpm) {
       cache.set(key, engine('warp', { track: part, sr: state.sr, ratio: own / bpm, hits }));
     }
     const src = await cache.get(key);
-    made2.push({ t, clip, next: { ...clip, src, from: 0, len: src[0].length, raw, warp: own, to: bpm } });
+    made2.push({ t, clip, next: { ...clip, wave: undefined, src, from: 0, len: src[0].length, raw, warp: own, to: bpm } });
   }
   return made2;
 }

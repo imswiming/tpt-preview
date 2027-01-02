@@ -42,7 +42,9 @@
   };
   const sigOf = (snap) => signature({ data: { t: snap.dataObject, o: snap.other }, tracks: snap.tracks }) + textOf([...snap.clips.values()]);
   // A track's clips (one never cut is its whole recording as one).
-  const clipsNow = (t) => (t.clips || [{ src: t.audio, from: 0, len: t.audio[0].length, at: 0, name: t.name }]).map((c) => ({ ...c }));
+  // (A clip drawn on in the waveform editor is made again from its recording and layers, so each
+  // step of history need not keep a whole copy of the sound.)
+  const clipsNow = (t) => (t.clips || [{ src: t.audio, from: 0, len: t.audio[0].length, at: 0, name: t.name }]).map((c) => (c.wave ? { ...c, src: undefined } : { ...c }));
 
   // Called every moment; a change that has stopped moving is kept as a step.
   // (`now`: the change is complete, so it needn't be waited on to stop moving.)
@@ -69,7 +71,8 @@
       let recut = false;
       for (const [t, clips] of snap.clips) {
         if (textOf(clipsNow(t)) === textOf(clips)) continue;
-        t.clips = clips.map((c) => ({ ...c }));
+        const made = new Map(), again = (wave) => made.get(wave) || made.set(wave, window.WaveEdit.bake(wave, state.sr)).get(wave);
+        t.clips = clips.map((c) => (c.wave ? { ...c, src: again(c.wave) } : { ...c }));
         rebuild(t);
         recut = true;
       }
