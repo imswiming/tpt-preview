@@ -17,13 +17,36 @@ const Browser = (() => {
   const multi = () => { if (state.mode !== 'multi') setMode('multi'); };
   const drumTrack = (t) => t && t.midi && t.instrument === 'Eight drum';
 
-  function hitSound(channel) {
-    const h = BeatSynth.hit(channel, 1, rate(), 1, grid().bpm);
-    return { data: [h.l, h.r], sr: rate() };
+  // A built-in sound is named by a recipe (see browserwork.js), which the worker can follow.
+  const made_of = (kind, name) => ({ recipe: { kind, name }, audio: () => BrowserWork.render({ kind, name }, rate(), grid().bpm) });
+
+  // The worker that makes sounds and listens to them, off the screen's thread. Without one, the page does it.
+  let worker = null, jobs = 0;
+  const waiting = new Map(), ready = new Map(); // job -> its promise's ends; recipe -> sound made
+  function ask(job) {
+    return new Promise((done, fail) => {
+      try {
+        if (!worker) {
+          worker = new Worker('browserwork.js');
+          worker.onmessage = ({ data }) => { const w = waiting.get(data.n); waiting.delete(data.n); if (w) (data.error ? w.fail(new Error(data.error)) : w.done(data.result)); };
+          worker.onerror = (e) => { e.preventDefault(); for (const w of waiting.values()) w.fail(new Error(e.message)); waiting.clear(); };
+        }
+        const n = ++jobs;
+        waiting.set(n, { done, fail });
+        worker.postMessage({ ...job, n });
+      } catch (e) { fail(e); }
+    });
   }
-  function playedNotes(instrument, sound, notes, seconds) {
-    const sr = rate();
-    return { data: Midi.channels(notes, instrument, sr, 120, 0, Math.round(sr * seconds), sound), sr };
+  // An item's sound, without holding up the screen. The last few dozen are kept.
+  async function sound(item) {
+    if (!item.recipe) return item.audio();
+    const key = `${item.recipe.kind}/${item.recipe.name}/${rate()}/${grid().bpm}`;
+    let got = ready.get(key);
+    if (got) ready.delete(key);
+    else got = await ask({ recipe: item.recipe, sr: rate(), bpm: grid().bpm }).catch((e) => { console.error(e); return item.audio(); });
+    ready.set(key, got);
+    if (ready.size > 40) ready.delete(ready.keys().next().value);
+    return got;
   }
 
   // A drum machine to put something on: the one aimed at, or a new one.
@@ -46,15 +69,15 @@ const Browser = (() => {
     status(`${channel.name} is on ${track.name}.`);
   }
 
-  function asFile(item) {
-    const { data, sr } = item.audio();
+  async function asFile(item) {
+    const { data, sr } = await sound(item);
     return new File([DSP.encodeWav(data, sr)], `${item.name}.wav`, { type: 'audio/wav' });
   }
   // A sound goes where the selected track (or the drop) can take it.
   async function useSound(item, target) {
     const track = target.track;
     if (drumTrack(track) && item.channel) { addChannel(track, item.channel()); return; }
-    const file = item.file ? await item.file() : asFile(item);
+    const file = item.file ? await item.file() : await asFile(item);
     if (track && track.midi) {
       if (track.instrument === 'Sampler') {
         if (!track.sample) track.sample = emptySampler();
@@ -138,10 +161,9 @@ const Browser = (() => {
     if (made) return made;
     const out = [], B = BeatSynth;
     const add = (section, group, name, more) => out.push({ id: `${section}/${group}/${name}`, section, group, name, ...more });
-    const chord = [48, 55, 60].map((pitch, i) => ({ pitch, start: i * 0.5, length: 1 }));
     for (const name of Midi.instruments()) {
       if (!(Synth.PRESETS[name] || ['Sine', 'Triangle', 'Saw', 'Square'].includes(name))) continue;
-      add('Sounds', 'Synth sounds', name, { audio: () => playedNotes(name, undefined, chord, 1.8), load: (t) => setInstrument(name, t) });
+      add('Sounds', 'Synth sounds', name, { ...made_of('synth', name), load: (t) => setInstrument(name, t) });
     }
     for (const [id, name] of INSTRUMENTS) {
       if (!$(id)) continue;
@@ -149,15 +171,7 @@ const Browser = (() => {
     }
     for (const name of Object.keys(B.KITS)) {
       add('Drums', 'Drum machine kits', name, {
-        audio: () => {
-          const sr = rate(), channels = B.KITS[name](), order = [0, 2, 1, 2, 0, 3, 1, 4], step = Math.round(sr * 0.18);
-          const l = new Float32Array(step * order.length + sr), r = new Float32Array(l.length);
-          order.forEach((ch, i) => {
-            const h = B.hit(channels[ch], 1, sr, ch + 1, 120), at = i * step;
-            for (let j = 0; j < h.l.length && at + j < l.length; j++) { l[at + j] += h.l[j] * 0.7; r[at + j] += h.r[j] * 0.7; }
-          });
-          return { data: [l, r], sr };
-        },
+        ...made_of('kit', name),
         load: (t) => useKit(B.KITS[name], t),
       });
     }
@@ -168,32 +182,22 @@ const Browser = (() => {
     for (const [category, list] of Object.entries(B.SOUNDS)) {
       for (const sound of list) {
         const channel = () => B.sound(sound.name);
-        const item = { channel, audio: () => hitSound(channel()), sound: true };
+        const item = { channel, ...made_of('drum', sound.name), sound: true };
         add(library.has(category) ? 'Percussion' : 'Drums', category, sound.name, { ...item, load(t) { return useSound(this, t); } });
       }
     }
     for (const name of Object.keys(DrumSynth.PRESETS)) {
-      add('Drums', 'Drum designer sounds', name, { sound: true, audio: () => ({ data: [DrumSynth.render(DrumSynth.voiceOf(name), rate())], sr: rate() }), load(t) { return useSound(this, t); } });
+      add('Drums', 'Drum designer sounds', name, { sound: true, ...made_of('designer', name), load(t) { return useSound(this, t); } });
     }
     for (const [group, list] of AddMenu.effectGroups(Engine.FX)) {
       for (const [type, name] of list) add('Effects', group, name, { effect: type, load: (t) => addEffect(type, t) });
     }
     for (const name of Object.keys(Modular.PRESETS.synth)) {
       const make = () => Modular.PRESETS.synth[name]();
-      add('Presets', 'Patch synth', name, { audio: () => playedNotes('Patch synth', make(), chord, 1.8), load: (t) => usePatch(make, t) });
+      add('Presets', 'Patch synth', name, { ...made_of('patch', name), load: (t) => usePatch(make, t) });
     }
-    for (const [name, loop] of [['Piano chords', () => Demo.piano(48000)], ['Drum and bass', () => Demo.dnb(48000)]]) {
-      add('Sounds', 'Demo loops', name, {
-        sound: true, loop: true,
-        audio: () => {
-          const got = loop(), flat = Array.isArray(got[0]) && typeof got[0][0] === 'string' ? got.map((g) => g[1]) : [got];
-          const parts = flat.map((p) => (ArrayBuffer.isView(p) ? [p] : ArrayBuffer.isView(p[0]) ? p : [p]));
-          const long = Math.max(...parts.map((p) => p[0].length)), mix = [new Float32Array(long), new Float32Array(long)];
-          for (const p of parts) for (let c = 0; c < 2; c++) { const ch = p[c] || p[0]; for (let i = 0; i < ch.length; i++) mix[c][i] += ch[i]; }
-          return { data: mix, sr: 48000 };
-        },
-        load(t) { return useSound(this, t); },
-      });
+    for (const name of ['Piano chords', 'Drum and bass']) {
+      add('Sounds', 'Demo loops', name, { sound: true, loop: true, ...made_of('loop', name), load(t) { return useSound(this, t); } });
     }
     return (made = out);
   }
@@ -214,22 +218,25 @@ const Browser = (() => {
 
   // ------------------------------------------------------------------ hearing one
   let context = null, playing = null, gain = null;
-  function stopPreview() { try { playing?.stop(); } catch { /* ended */ } playing = null; }
+  let wanted = 0; // which sound was asked for last
+  function stopPreview() { wanted++; try { playing?.stop(); } catch { /* ended */ } playing = null; }
   async function hear(item) {
     stopPreview();
     if (!item.audio && !item.file) return;
+    const turn = wanted;
     try {
       context = context || new AudioContext();
       context.resume();
       let buffer;
       if (item.audio) {
-        const { data, sr } = item.audio();
+        const { data, sr } = await sound(item);
+        if (turn !== wanted) return;
         buffer = context.createBuffer(data.length, Math.max(1, data[0].length), sr);
         data.forEach((ch, c) => buffer.copyToChannel(ch, c));
       } else buffer = await context.decodeAudioData(await (await item.file()).arrayBuffer());
       if (!gain) { gain = context.createGain(); gain.connect(context.destination); }
       gain.gain.value = ui.volume;
-      stopPreview();
+      if (turn !== wanted) return;
       playing = context.createBufferSource();
       playing.buffer = buffer;
       playing.connect(gain);
@@ -238,11 +245,11 @@ const Browser = (() => {
   }
 
   // ------------------------------------------------------------------ the panel
-  let panel, edge, list, side, crumbs, picked = null, shown = [], dragged = null, leaving = 0;
+  let panel, edge, list, side, crumbs, above, picked = null, shown = [], dragged = null, leaving = 0, listed = '';
   let where = { section: 'Sounds', group: '' };
   const history = [where];
   let at = 0;
-  const hooks = { sides: [], filters: [], rows: [], keys: [], redraw: [], sources: [], mine: [], notes: [] }; // for browserplaces.js and browserfind.js
+  const hooks = { sides: [], filters: [], rows: [], keys: [], redraw: [], picks: [], sources: [], mine: [], notes: [] }; // for browserplaces.js and browserfind.js
 
   function go(next, record = true) {
     where = next;
@@ -263,19 +270,43 @@ const Browser = (() => {
     try { await item.load(target || targetSelected()); } catch (e) { console.error(e); status(`Couldn't load ${item.name}.`); }
   }
 
-  function choose(item, row, listen = true) {
+  const ROW = 21, SPARE = 8;
+  let view = [], inner = null, drawn = '';
+  // Marks one as picked and tries it out. The list is not made again.
+  function choose(item, listen = true) {
     picked = item;
-    list.querySelector('.picked')?.classList.remove('picked');
-    row.classList.add('picked');
-    row.scrollIntoView({ block: 'nearest' });
+    for (const row of list.querySelectorAll('.libRow')) row.classList.toggle('picked', row.libItem.id === item.id);
     if (listen && ui.preview) hear(item);
+    for (const more of hooks.picks) more(item);
   }
-
+  // The next or last one from the picked, brought into view.
+  function move(by) {
+    const items = view.filter((v) => v.item);
+    if (!items.length) return;
+    const at = items.findIndex((v) => v.item.id === picked?.id);
+    const next = items[Math.max(0, Math.min(items.length - 1, at < 0 ? 0 : at + by))];
+    const top = view.indexOf(next) * ROW;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (top + ROW > list.scrollTop + list.clientHeight) list.scrollTop = top + ROW - list.clientHeight;
+    paintRows();
+    choose(next.item);
+  }
+  function paintRows() {
+    const from = Math.max(0, Math.floor(list.scrollTop / ROW) - SPARE);
+    const to = Math.min(view.length, Math.ceil((list.scrollTop + (list.clientHeight || 800)) / ROW) + SPARE);
+    if (drawn === `${from}:${to}`) return;
+    drawn = `${from}:${to}`;
+    const rows = [];
+    for (let i = from; i < to; i++) rows.push(view[i].item ? rowFor(view[i].item) : el('div', { className: 'libHead', textContent: view[i].head }));
+    inner.style.transform = `translateY(${from * ROW}px)`;
+    inner.replaceChildren(...rows);
+  }
   function rowFor(item) {
     const row = el('div', { className: 'libRow', draggable: true, title: item.effect ? 'Double-click or drag to add the effect' : 'Double-click or drag to load' },
       el('span', { className: 'libName', textContent: item.name }));
     row.libItem = item;
-    row.onclick = () => choose(item, row);
+    row.classList.toggle('picked', picked?.id === item.id);
+    row.onclick = () => choose(item);
     row.ondblclick = () => use(item);
     row.ondragstart = (e) => { dragged = item; e.dataTransfer.setData(TYPE, item.id); e.dataTransfer.effectAllowed = 'copy'; };
     row.ondragend = () => { dragged = null; };
@@ -301,16 +332,22 @@ const Browser = (() => {
       el('button', { textContent: '◀', title: 'Back', disabled: at === 0, onclick: () => step(-1) }),
       el('button', { textContent: '▶', title: 'Forward', disabled: at >= history.length - 1, onclick: () => step(1) }),
       group);
-    const rows = [];
+    view = [];
     let heading = '';
     for (const item of items) {
-      if (!where.group && item.group !== heading) rows.push(el('div', { className: 'libHead', textContent: (heading = item.group) }));
-      rows.push(rowFor(item));
+      if (!where.group && item.group !== heading) view.push({ head: (heading = item.group) });
+      view.push({ item });
     }
-    for (const note of hooks.notes) rows.unshift(...note(where));
-    if (!rows.length) rows.push(el('div', { className: 'libHead', textContent: where.section === 'Plug-ins' ? 'No plug-ins: they need the VST companion running.' : 'Nothing here.' }));
-    list.replaceChildren(...rows);
-    if (picked) [...list.children].find((r) => r.libItem?.id === picked.id)?.classList.add('picked');
+    if (!items.length) view.push({ head: where.section === 'Plug-ins' ? 'No plug-ins: they need the VST companion running.' : 'Nothing here.' });
+    above.replaceChildren(...hooks.notes.flatMap((note) => note(where)));
+    // (Back to the top for another list; the same list keeps its place.)
+    const which = JSON.stringify(where);
+    if (which !== listed) { listed = which; list.scrollTop = 0; }
+    const tall = el('div', { className: 'libTall' }, (inner = el('div')));
+    tall.style.height = `${view.length * ROW}px`;
+    list.replaceChildren(tall);
+    drawn = '';
+    paintRows();
   }
 
   function keydown(e) {
@@ -323,10 +360,7 @@ const Browser = (() => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       e.stopPropagation();
-      const rows = [...list.querySelectorAll('.libRow')];
-      const now = rows.findIndex((r) => r.classList.contains('picked'));
-      const next = rows[Math.max(0, Math.min(rows.length - 1, now < 0 ? 0 : now + (e.key === 'ArrowDown' ? 1 : -1)))];
-      if (next) choose(next.libItem, next);
+      move(e.key === 'ArrowDown' ? 1 : -1);
     } else if (e.key === 'Enter' && picked && !typing) {
       e.preventDefault(); e.stopPropagation(); use(picked);
     } else if (e.key !== ' ' && e.key !== 'Tab') e.stopPropagation(); // not a piano key or a track's Delete while in here
@@ -343,12 +377,18 @@ const Browser = (() => {
     document.body.classList.toggle('libPinned', ui.pinned);
   }
   let resizeLater = 0;
-  const resized = () => { cancelAnimationFrame(resizeLater); resizeLater = requestAnimationFrame(() => window.dispatchEvent(new Event('resize'))); };
+  // Lays the song out beside the panel, after the panel itself has been painted.
+  function settle() {
+    clearTimeout(resizeLater);
+    const done = () => { clearTimeout(resizeLater); resizeLater = setTimeout(() => { place(); window.dispatchEvent(new Event('resize')); }); };
+    requestAnimationFrame(done);
+    resizeLater = setTimeout(done, 100); // (a window out of sight draws no frames)
+  }
   function show(open) {
     clearTimeout(leaving);
     const was = !panel.hidden;
     panel.hidden = !(open || ui.pinned);
-    if (!was && !panel.hidden) { place(); draw(); }
+    if (!was && !panel.hidden) { panel.style.width = `${ui.width}px`; if (!panel.style.top) place(); draw(); }
     if (panel.hidden) stopPreview();
   }
   function pin(on) {
@@ -357,8 +397,7 @@ const Browser = (() => {
     panel.querySelector('.libPin').classList.toggle('on', on);
     $('libToggle')?.classList.toggle('on', on);
     show(on);
-    place();
-    resized();
+    settle();
   }
   function hoverOut() {
     clearTimeout(leaving);
@@ -411,7 +450,7 @@ const Browser = (() => {
     if ((item.sound || item.file) && !drumRow && !inLane && (onPad || !inChain)) {
       const { clientX, clientY } = e;
       const carried = new DataTransfer();
-      carried.items.add(item.file ? await item.file() : asFile(item));
+      carried.items.add(item.file ? await item.file() : await asFile(item));
       on.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, clientX, clientY, dataTransfer: carried }));
       return;
     }
@@ -423,6 +462,7 @@ const Browser = (() => {
     document.head.append(el('style', { textContent: `
       #library { position: fixed; left: 0; bottom: 0; z-index: 260; display: flex; flex-direction: column; background: var(--panel); color: var(--text); border-right: 1px solid var(--line); box-shadow: 4px 0 18px #0006; font-size: 13px; outline: none; }
       #library[hidden] { display: none; }
+      #library { contain: layout style; }
       body.libPinned #library { box-shadow: none; z-index: 40; }
       body.libPinned > #main, body.libPinned > #empty, body.libPinned > #dockTabs, body.libPinned > #rollPanel, body.libPinned > #dock, body.libPinned > #dockFoot, body.libPinned > #osk, body.libPinned > #notesView { margin-left: var(--libW); }
       #libEdge { position: fixed; left: 0; bottom: 0; width: 7px; z-index: 250; background: var(--line); cursor: pointer; opacity: .7; }
@@ -440,9 +480,11 @@ const Browser = (() => {
       #library .libSide { display: flex; gap: 5px; align-items: center; width: 100%; text-align: left; background: none; border-color: transparent; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
       #library .libSide.on { background: var(--accent); color: #08121a; }
       .libMain { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-      .libList { flex: 1; overflow-y: auto; }
+      .libList { flex: 1; min-height: 0; overflow-y: auto; contain: strict; }
+      .libTall { position: relative; overflow: hidden; }
+      .libTall .libHead { height: ${ROW}px; box-sizing: border-box; overflow: hidden; white-space: nowrap; }
       .libHead { padding: 6px 8px 2px; font-size: 11px; color: var(--dim); text-transform: uppercase; }
-      .libRow { display: flex; gap: 6px; align-items: baseline; padding: 2px 8px; cursor: default; user-select: none; white-space: nowrap; }
+      .libRow { display: flex; gap: 6px; align-items: center; height: ${ROW}px; box-sizing: border-box; overflow: hidden; padding: 0 8px; cursor: default; user-select: none; white-space: nowrap; }
       .libRow:hover { background: color-mix(in srgb, var(--text) 9%, transparent); }
       .libRow.picked { background: color-mix(in srgb, var(--accent) 35%, transparent); }
       .libName { flex: 1; overflow: hidden; text-overflow: ellipsis; }
@@ -454,6 +496,9 @@ const Browser = (() => {
     side = el('div', { className: 'libSides' });
     crumbs = el('div', { className: 'libCrumbs' });
     list = el('div', { className: 'libList' });
+    above = el('div', { className: 'libAbove' });
+    let scrolling = 0;
+    list.onscroll = () => { if (!scrolling) scrolling = requestAnimationFrame(() => { scrolling = 0; paintRows(); }); };
     const pinButton = el('button', { className: `libPin${ui.pinned ? ' on' : ''}`, textContent: '📌', title: 'Pin beside the arrangement, or leave it to slide out when pointed at', onclick: () => pin(!ui.pinned) });
     const preview = el('input', { type: 'checkbox', checked: ui.preview, onchange: () => { ui.preview = preview.checked; keep(); if (!ui.preview) stopPreview(); } });
     const volume = el('input', { type: 'range', min: 0, max: 1, step: 0.01, value: ui.volume, title: 'How loud sounds are tried out', oninput: () => { ui.volume = Number(volume.value); keep(); if (gain) gain.gain.value = ui.volume; } });
@@ -463,11 +508,11 @@ const Browser = (() => {
       size.setPointerCapture(down.pointerId);
       const zoom = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--zoom')) || 1;
       const from = ui.width - down.clientX / zoom;
-      size.onpointermove = (e) => { ui.width = Math.round(Math.max(220, Math.min(620, from + e.clientX / zoom))); place(); if (ui.pinned) resized(); };
-      size.onpointerup = () => { size.onpointermove = null; keep(); resized(); };
+      size.onpointermove = (e) => { ui.width = Math.round(Math.max(220, Math.min(620, from + e.clientX / zoom))); panel.style.width = `${ui.width}px`; };
+      size.onpointerup = size.onpointercancel = () => { size.onpointermove = size.onpointerup = size.onpointercancel = null; keep(); settle(); };
     };
     panel.append(el('div', { className: 'libTop' }, el('b', { textContent: 'Library' }), pinButton),
-      crumbs, el('div', { className: 'libBody' }, side, el('div', { className: 'libMain' }, list)),
+      crumbs, el('div', { className: 'libBody' }, side, el('div', { className: 'libMain' }, above, list)),
       el('div', { className: 'libFoot' }, el('label', { title: 'Play a sound as soon as it is clicked' }, preview, ' Preview'), volume,
         el('button', { textContent: '■', title: 'Stop the preview', onclick: stopPreview })),
       size);
@@ -495,12 +540,12 @@ const Browser = (() => {
     if (header && typeof ResizeObserver !== 'undefined') new ResizeObserver(place).observe(header);
     panel.hidden = !ui.pinned;
     place();
-    if (ui.pinned) { draw(); resized(); }
+    if (ui.pinned) { draw(); settle(); }
     if (typeof Vst !== 'undefined') Vst.list().then((found) => { plugins = found || []; if (!panel.hidden) draw(); }).catch(() => {});
   }
 
   if (typeof document !== 'undefined' && document.addEventListener) addEventListener('DOMContentLoaded', build);
 
-  return { el, load, save, hooks, builtIn, rowFor, targetSelected, itemsIn, draw: () => draw(), go, use, useSound, hear, stopPreview, pin, show, asFile,
+  return { el, load, save, hooks, builtIn, rowFor, targetSelected, move, sound, ask, itemsIn, draw: () => draw(), go, use, useSound, hear, stopPreview, pin, show, asFile,
     get where() { return where; }, get picked() { return picked; }, get shown() { return shown; }, get panel() { return panel; } };
 })();

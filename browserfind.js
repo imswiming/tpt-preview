@@ -30,8 +30,10 @@ const BrowserFind = (() => {
     return out;
   }
   // `search` is { q, chips: [], key }; `mine` the tags given by hand. Chips of one family widen, families narrow.
+  const known = new WeakMap(); // item -> its own tags, worked out once
+  const tagsOf = (item) => known.get(item) || known.set(item, autoTags(item)).get(item);
   function matches(item, search, mine = []) {
-    const tags = [...autoTags(item), ...mine.map((t) => t.toLowerCase())];
+    const tags = [...tagsOf(item), ...mine.map((t) => t.toLowerCase())];
     const words = `${item.name} ${item.group} ${item.section}`.toLowerCase();
     for (const token of (search.q || '').toLowerCase().split(/\s+/).filter(Boolean)) {
       if (token.startsWith('#') ? token.length > 1 && !tags.some((t) => t.startsWith(token.slice(1))) : !words.includes(token) && !mine.some((t) => t.toLowerCase().includes(token))) return false;
@@ -91,24 +93,30 @@ const BrowserFind = (() => {
   async function similar(item) {
     const run = (alike = { of: item.id, list: [], doing: 'Listening…' });
     Browser.go({ section: 'Similar', group: '' });
-    const pool = Browser.itemsIn('All').filter((i) => i.audio && !autoTags(i).includes('loop') && i.section !== 'Presets' && i.section !== 'Sounds');
-    const listen = (i) => { if (!heard.has(i.id)) { const { data, sr } = i.audio(); heard.set(i.id, features(data, sr)); } return heard.get(i.id); };
-    let mine;
-    try {
-      if (item.audio) mine = listen(item);
+    const pool = Browser.itemsIn('All').filter((i) => i.audio && !tagsOf(i).includes('loop') && i.section !== 'Presets' && i.section !== 'Sounds');
+    // (The worker makes each sound and listens to it; only the numbers come back.)
+    const listen = async (i) => {
+      if (heard.has(i.id)) return heard.get(i.id);
+      let job;
+      if (i.recipe) job = { recipe: i.recipe, sr: state.sr || 48000, bpm: grid().bpm };
+      else if (i.audio) { const { data, sr } = i.audio(); job = { data: [data[0].slice(0, sr * 4)], sr }; }
       else {
-        const ctx = new OfflineAudioContext(1, 1, 48000), b = await ctx.decodeAudioData(await (await item.file()).arrayBuffer());
-        mine = features([b.getChannelData(0)], b.sampleRate);
+        const ctx = new OfflineAudioContext(1, 1, 48000), b = await ctx.decodeAudioData(await (await i.file()).arrayBuffer());
+        job = { data: [b.getChannelData(0).slice(0, b.sampleRate * 4)], sr: b.sampleRate };
       }
-    } catch (e) { console.error(e); run.doing = "Couldn't listen to that sound."; Browser.draw(); return; }
+      const got = await Browser.ask({ ...job, features: true }).catch(async () => { const { data, sr } = await Browser.sound(i); return features(data, sr); });
+      heard.set(i.id, got);
+      return got;
+    };
+    let mine;
+    try { mine = await listen(item); } catch (e) { console.error(e); run.doing = "Couldn't listen to that sound."; Browser.draw(); return; }
     let since = performance.now();
     for (let i = 0; i < pool.length; i++) {
       if (alike !== run) return;
-      try { listen(pool[i]); } catch (e) { console.error(e); }
-      if (performance.now() - since > 40) {
+      try { await listen(pool[i]); } catch (e) { console.error(e); }
+      if (performance.now() - since > 500) {
         run.doing = `Listening to sounds… ${i + 1} of ${pool.length}`;
         if (Browser.where.section === 'Similar') Browser.draw();
-        await new Promise((r) => setTimeout(r));
         since = performance.now();
       }
     }
@@ -159,7 +167,7 @@ const BrowserFind = (() => {
     menu = el('div', { id: 'libMenu' }, el('div', { className: 'libDots' }, ...[1, 2, 3, 4, 5, 6, 7, 0].map(dot)), tag,
       ...(mine.t || []).map((t) => entry(`Remove #${t}`, () => note(item, { t: mine.t.filter((x) => x !== t) }))),
       ...(item.audio || item.file ? [entry('Similar sounds', () => similar(item))] : []),
-      ...(item.section === 'Project' ? [entry('Keep in your library', () => BrowserPlaces.keepFiles([Browser.asFile(item)]))] : []),
+      ...(item.section === 'Project' ? [entry('Keep in your library', async () => BrowserPlaces.keepFiles([await Browser.asFile(item)]))] : []),
       ...(item.remove ? [entry('Remove from your library', item.remove)] : []));
     Browser.panel.append(menu);
     const box = Browser.panel.getBoundingClientRect(), zoom = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--zoom')) || 1;
@@ -180,18 +188,11 @@ const BrowserFind = (() => {
     if (m.c) row.prepend(el('i', { className: 'libMark', style: `background:${COLOURS[m.c - 1]}` }));
     row.title += `\nTags: ${[...autoTags(item), ...(m.t || [])].map((t) => `#${t}`).join(' ') || 'none'}. Right-click for collections, tags and more.`;
     row.oncontextmenu = (e) => openMenu(e, item);
-    const click = row.onclick;
-    row.onclick = () => { click(); if (swapping) swap(item); };
   });
+  hooks.picks.push((item) => { if (swapping) swap(item); });
   hooks.keys.push((e, picked, typing) => {
     if (typing || e.ctrlKey || e.metaKey || e.altKey || !picked) return false;
     if (/^[0-7]$/.test(e.key)) { note(picked, { c: Number(e.key) }); return true; }
-    if (swapping && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-      const rows = [...Browser.panel.querySelectorAll('.libRow')], at = rows.findIndex((r) => r.classList.contains('picked'));
-      const next = rows[at + (e.key === 'ArrowDown' ? 1 : -1)];
-      if (next) { next.onclick(); }
-      return true;
-    }
     return false;
   });
   hooks.sides.push((at) => (at !== 'top' ? [] : [
