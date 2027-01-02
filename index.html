@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Transient Phase Tool</title>
+<title>DAW</title>
 <style>
   :root { color-scheme: dark; --bg: #14161a; --panel: #1d2026; --line: #30353e; --text: #e6e8eb; --dim: #98a0ab; --accent: #ff9d2e; --wave: #4cc2ff; --radius: 8px; --radius-s: 6px; }
   * { box-sizing: border-box; }
@@ -87,6 +87,12 @@
   /* Ableton-style: transport on top, tracks in the middle, a dock of device panels below. */
   header { flex: none; padding: 6px 10px; gap: 6px 14px; }
   header h1 { font-size: 14px; }
+  #mainMenu { position: relative; }
+  #menuPanel { position: absolute; top: calc(100% + 4px); left: 0; z-index: 300; display: flex; gap: 14px; padding: 10px 12px 12px; width: max-content; max-width: calc(100vw - 16px); max-height: 80vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius, 8px); box-shadow: 0 8px 30px #000a; }
+  #menuPanel[hidden] { display: none; }
+  .menuColumn { display: flex; flex-direction: column; gap: 3px; min-width: 150px; }
+  .menuColumn h4 { margin: 4px 0 2px; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--dim); }
+  #menuPanel button { text-align: left; white-space: nowrap; }
   #main { flex: 1; min-height: 0; overflow: auto; }
   #dock { flex: none; height: 262px; display: flex; gap: 3px; padding: 4px; overflow-x: auto; overflow-y: hidden; background: #0e1013; border-top: 2px solid #000; }
   .device { flex: none; display: flex; flex-direction: column; background: #262a31; border: 1px solid #000; border-radius: var(--radius-s); min-width: 250px; max-width: 640px; overflow: hidden; }
@@ -655,7 +661,7 @@
 </head>
 <body>
 <header>
-  <h1>Transient Phase Tool</h1>
+  <h1>DAW</h1>
   <span>
     <button id="modeSingle" class="on">Single track</button>
     <button id="modeMulti">Multi-track</button>
@@ -1144,5 +1150,6 @@
 <script src="reverbui.js"></script>
 <script src="bridge.js"></script>
 <script src="playhead.js"></script>
+<script src="menu.js"></script>
 </body>
 </html>

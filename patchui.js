@@ -288,7 +288,7 @@ const PatchUI = (() => {
     return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, restore(x)]));
   }
   const HOW = [
-    'A patch for Transient Phase Tool. Change "patch" and give back the whole JSON (or just the patch) to be pasted in with "Paste JSON".',
+    'A patch for DAW. Change "patch" and give back the whole JSON (or just the patch) to be pasted in with "Paste JSON".',
     'patch.modules: {id, type, x, y, params}. patch.cables: {from: [moduleId, output number], to: [moduleId, input number or knob name]}; several cables into one input add up.',
     'A cable onto a knob name moves that knob: params["~knob"] = {lo, hi, inv, from: [low, high]} with lo and hi as places 0..1 on the knob\u2019s travel and "from" the signal values that reach them.',
     'patch.assign: {from: macro knob, XY pad or XYZ cube id, axis: "value", "x", "y", "z", "x2".. , to: [moduleId, knob], lo, hi, inv}. Pitch signals count octaves from middle C. A synth needs a "midi" module (outputs pitch, gate, velocity) and an "out" module.',
