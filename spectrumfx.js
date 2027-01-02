@@ -14,24 +14,35 @@ const SpectrumFx = (() => {
   // (One saved with its peaks on, from before there was a choice, keeps them as it did.)
   const holdOf = (p) => p.hold ?? (p.hold = p.peak ? 0 : 3);
 
-  // The held peaks brought up to `now` (in seconds) with the levels just heard: each stays `hold`
-  // seconds, then falls, by the clock and not by how often this is asked. Says if any is still to fall.
+  // The held peaks brought up to `now` (in seconds) with the levels just heard: each spectrum heard is
+  // kept whole for `hold` seconds (0: for ever), then sinks as one, and the trace is the highest of
+  // them at each place. So it falls keeping the shapes they had; a timer for each pixel by itself
+  // left steps and walls. By the clock, not by how often this is asked. Says if any is still to fall.
+  const SLICE = 0.1, GONE = 160; // seconds to each spectrum kept; dB fallen before one is let go
   function holdPeaks(mine, levels, hold, now) {
     if (!mine.peaks || mine.peaks.length !== levels.length) {
       mine.peaks = Float64Array.from(levels);
-      mine.since = new Float64Array(levels.length).fill(now);
-      mine.asked = now;
-    }
+      mine.past = [];
+    } else if (!hold) {
+      for (let x = 0; x < levels.length; x++) mine.peaks[x] = Math.max(mine.peaks[x], levels[x]);
+      mine.past = [];
+      return false;
+    } else if (!mine.past.length) mine.past.push({ at: now, top: Float64Array.from(mine.peaks) }); // (held for ever till now)
+    if (!hold) return false;
+    const last = mine.past[mine.past.length - 1];
+    if (last && now - last.began < SLICE) {
+      for (let x = 0; x < levels.length; x++) last.top[x] = Math.max(last.top[x], levels[x]);
+      last.at = now;
+    } else mine.past.push({ began: now, at: now, top: Float64Array.from(levels) });
+    while (mine.past.length && (now - mine.past[0].at - hold) * FALL > GONE) mine.past.shift();
+    mine.peaks.set(levels);
     let falling = false;
-    for (let x = 0; x < levels.length; x++) {
-      const v = levels[x];
-      if (v >= mine.peaks[x]) { mine.peaks[x] = v; mine.since[x] = now; continue; }
-      if (!hold) continue;
-      const over = now - mine.since[x] - hold;
-      if (over > 0) mine.peaks[x] = Math.max(v, mine.peaks[x] - FALL * Math.min(over, now - mine.asked));
-      falling = falling || mine.peaks[x] > v + 0.01;
+    for (const { at, top } of mine.past) {
+      const down = Math.max(0, now - at - hold) * FALL;
+      for (let x = 0; x < levels.length; x++) {
+        if (top[x] - down > mine.peaks[x]) { mine.peaks[x] = top[x] - down; falling = true; }
+      }
     }
-    mine.asked = now;
     return falling;
   }
 
