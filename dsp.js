@@ -2712,7 +2712,37 @@
     const drawn = (points) => !!points && points.some((p) => p[3]);
     // The fastest LFO drawn on it, in Hz.
     const fastest = (points, bpm = 120) => (points || []).reduce((m, p) => (p[3] ? Math.max(m, hz(p[3], bpm)) : m), 0);
-    return { SHAPES, bend, wave, clean, brush, run, swing, stretch, line, at, drawn, fastest };
+    // Work on the stretch [a, b] alone: the curve outside it stays exactly as it was, LFOs and all.
+    // `cut` puts a point at `t`, on the line, splitting the stretch it falls in.
+    function cut(points, t) {
+      if (points.some((p) => Math.abs(p[0] - t) < 1)) return points;
+      if (t < points[0][0]) return [[t, points[0][1], 0], ...points];
+      const i = stretch(points, t), p = points[i];
+      const made = [t, line(points, i, t), p[2] || 0, ...(p[3] ? [{ ...p[3], cont: 1 }] : [])];
+      return [...points.slice(0, i + 1), made, ...points.slice(i + 1)];
+    }
+    // (The stretch from `b` on is no longer carried on from what was before it.)
+    const alone = (p, b) => {
+      if (Math.abs(p[0] - b) >= 1 || !p[3]?.cont) return p;
+      const { cont, ...own } = p[3];
+      return [p[0], p[1], p[2] || 0, own];
+    };
+    function lfoOver(points, a, b, lfo) {
+      let first = true;
+      return cut(cut(points, a), b).map((p) => {
+        if (p[0] <= a - 1 || p[0] >= b - 1) return alone(p, b);
+        const own = { ...lfo, ...(first ? null : { cont: 1 }) };
+        first = false;
+        return [p[0], p[1], p[2] || 0, own];
+      });
+    }
+    // `shape` (points from `a` to `b`) in place of what was between them.
+    function put(points, a, b, shape) {
+      const whole = cut(cut(points, a), b);
+      return [...whole.filter((p) => p[0] <= a - 1), ...(a > 1 ? [[a - 0.5, at(points, a - 0.5), 0]] : []), ...shape,
+        ...whole.filter((p) => p[0] >= b - 1).map((p) => alone(p, b))];
+    }
+    return { SHAPES, bend, wave, clean, brush, cut, lfoOver, put, run, swing, stretch, line, at, drawn, fastest };
   })();
 
   // ------------------------------------------------------------- modulation curves

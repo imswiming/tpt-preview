@@ -467,6 +467,15 @@ document.head.append(Object.assign(document.createElement('style'), { textConten
 // where there are any, a bend and an LFO.
 const picked = new WeakMap(); // curve -> the stretch picked with shift, ms
 let copied = null; // points, from the start of what they were copied from
+const picks = new WeakMap(); // curve or layer -> { nodes, segs } picked on it
+let keysFor = null; // the editor Delete and the arrows go to
+addEventListener('pointerdown', (e) => { if (!e.target.closest?.('.autoOver, #autoStrip, .autoRow')) keysFor = null; }, true);
+addEventListener('keydown', (e) => {
+  if (!keysFor || e.ctrlKey || e.metaKey || typingIn(e.target) || !/^(Delete|Backspace|Arrow)/.test(e.key)) return;
+  if (!keysFor.key?.(e)) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
 const layerOn = new WeakMap(); // curve -> the layer being drawn on (none: the base)
 const layerOf = (entry) => { const i = layerOn.get(entry) ?? -1; return entry.layers && i < entry.layers.length ? i : -1; };
 function editCurve(canvas, drawn) {
@@ -489,17 +498,24 @@ function editCurve(canvas, drawn) {
     stampCurves();
     heard();
   };
-  const selection = { get: () => picked.get(entry), set: (span) => (span ? picked.set(entry, span) : picked.delete(entry)) };
-  // What the buttons work on: the stretch picked, else all that is on screen.
-  const span = () => selection.get() || [view().from, view().from + view().span];
-  const lineAt = (points, ms) => (ms < points[0][0] ? points[0][1] : C.line(points, C.stretch(points, ms), ms));
-  // `inner` in place of [a, b], the curve to either side left as it was.
-  const replace = (a, b, inner) => {
-    const points = read();
-    write([...points.filter((p) => p[0] < a - 1), ...(a > 1 ? [[a - 0.5, lineAt(points, a), 0]] : []), ...inner,
-      [b + 0.5, lineAt(points, b), 0], ...points.filter((p) => p[0] > b + 1)]);
-    el.refresh();
+  const selection = { get: () => picked.get(holder), set: (span) => (span ? picked.set(holder, span) : picked.delete(holder)) };
+  if (!picks.has(holder)) picks.set(holder, { nodes: new Set(), segs: new Set() });
+  const mine = picks.get(holder);
+  const letGo_ = () => { mine.nodes.clear(); mine.segs.clear(); };
+  // What the buttons work on: a stretch Shift-dragged, else the lines picked, else what lies between the
+  // picked nodes. Nothing picked, nothing changed.
+  const spans = () => {
+    const points = read(), end = (i) => points[i + 1]?.[0] ?? view().from + view().span;
+    let list = selection.get() ? [selection.get()] : [...mine.segs].filter((i) => points[i]).map((i) => [points[i][0], end(i)]);
+    if (!list.length && mine.nodes.size > 1) { const ts = [...mine.nodes].filter((i) => points[i]).map((i) => points[i][0]); list = [[Math.min(...ts), Math.max(...ts)]]; }
+    list = list.filter(([a, b]) => b - a >= 1).sort((a, b) => a[0] - b[0]);
+    const joined = [];
+    for (const [a, b] of list) { const last = joined[joined.length - 1]; if (last && a <= last[1] + 1) last[1] = Math.max(last[1], b); else joined.push([a, b]); }
+    if (!joined.length) status('Pick a line first: click it (Shift adds), or Shift-drag a stretch.');
+    return joined;
   };
+  const lineAt = (points, ms) => (ms < points[0][0] ? points[0][1] : C.line(points, C.stretch(points, ms), ms));
+  // A shape in place of [a, b], the curve to either side left as it was.
   const within = (a, b) => {
     const points = read();
     return [[a, lineAt(points, a), 0], ...points.filter((p) => p[0] > a && p[0] < b), [b, lineAt(points, b), 0]];
@@ -509,35 +525,47 @@ function editCurve(canvas, drawn) {
     Triangle: [[0, 0], [0.5, 1], [1, 0]], Square: [[0, 1], [0.4999, 1], [0.5, 0], [1, 0]],
     Sine: Array.from({ length: 25 }, (_, i) => [i / 24, 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / 24)]), Noise: null,
   };
-  const shapes = make('select', { title: 'Put a shape on the picked stretch (Shift and drag picks one; else what is on screen)' }, new Option('Shape…', ''), ...Object.keys(SHAPES).map((k) => new Option(k, k)));
+  const shapes = make('select', { title: 'Put a shape on the picked lines, or on a stretch Shift-dragged' }, new Option('Shape…', ''), ...Object.keys(SHAPES).map((k) => new Option(k, k)));
   shapes.onchange = () => {
-    const [a, b] = span(), name = shapes.value;
-    const shape = name === 'Noise' ? Array.from({ length: 65 }, (_, i) => [i / 64, Math.random()]) : SHAPES[name];
+    const name = shapes.value;
     shapes.value = '';
-    if (shape) replace(a, b, shape.map(([t, v]) => [a + t * (b - a), layer ? 2 * v - 1 : v, 0])); // (a layer swings about nothing)
+    const shape = name === 'Noise' ? Array.from({ length: 65 }, (_, i) => [i / 64, Math.random()]) : SHAPES[name];
+    if (!shape) return;
+    for (const [a, b] of spans().reverse()) write(C.put(read(), a, b, shape.map(([t, v]) => [a + t * (b - a), layer ? 2 * v - 1 : v, 0]))); // (a layer swings about nothing)
+    letGo_();
+    el.refresh();
   };
   const button = (textContent, title, onclick) => make('button', { textContent, title, onclick });
   const extra = [shapes,
-    button('LFO', 'Make the picked stretch an LFO', () => {
-      const [a, b] = span(), lfo = { depth: 0.25, shape: 0, rate: 4, beats: 1 };
-      replace(a, b, within(a, b).map((p, i, all) => (i < all.length - 1 ? [p[0], p[1], p[2], i ? { ...lfo, cont: 1 } : { ...lfo }] : p)));
+    button('LFO', 'Make the picked lines (or the stretch Shift-dragged) an LFO', () => {
+      const chosen = spans();
+      if (!chosen.length) return;
+      for (const [a, b] of chosen.slice().reverse()) write(C.lfoOver(read(), a, b, { depth: 0.25, shape: 0, rate: 4, beats: 1 }));
+      // (The same stretches stay picked.)
+      letGo_();
+      read().forEach((p, i) => { if (chosen.some(([a, b]) => p[0] >= a - 1 && p[0] < b - 1)) mine.segs.add(i); });
+      el.refresh();
     }),
-    button('Copy', 'Copy the picked stretch (Shift and drag to pick one)', () => { const [a, b] = span(); copied = within(a, b).map((p) => [p[0] - a, ...p.slice(1)]); status('Curve copied.'); }),
+    button('Copy', 'Copy the picked stretch', () => { const chosen = spans(); if (!chosen.length) return; const a = chosen[0][0], b = chosen[chosen.length - 1][1]; copied = within(a, b).map((p) => [p[0] - a, ...p.slice(1)]); status('Curve copied.'); }),
     button('Paste', 'Paste at the picked stretch, or at the playback bar', () => {
       if (!copied) return;
-      const a = selection.get()?.[0] ?? (source ? position() : state.cursor) * per();
-      replace(a, a + copied[copied.length - 1][0], copied.map((p) => [p[0] + a, ...p.slice(1)]));
+      const a = (selection.get() || mine.segs.size ? spans()[0]?.[0] : undefined) ?? (source ? position() : state.cursor) * per();
+      write(C.put(read(), a, a + copied[copied.length - 1][0], copied.map((p) => [p[0] + a, ...p.slice(1)])));
+      letGo_();
+      el.refresh();
     }),
-    button('Delete', 'Delete the points in the picked stretch', () => {
-      const [a, b] = span();
+    button('Delete', 'Delete the picked nodes (a line: both its ends), or the points in a Shift-dragged stretch', () => {
+      if (!selection.get()) { if (!el.key({ key: 'Delete' })) status('Pick a line or nodes first.'); return; }
+      const [a, b] = selection.get();
       write(read().filter((p) => p[0] < a || p[0] > b));
       selection.set(null);
+      letGo_();
       el.refresh();
     })];
   const target = layer ? { name: layer.name, unit: '', min: -1, most: 1, reach: 1, depth: 0.25, swing: 1, step: 0.001, show: (u) => `${Math.round(u * 100)}%`, swingShow: (d) => `${Math.round(d * 100)}%` } : { name: entry.label, unit: '', min: 0, most: 1, reach: 1, depth: 0.25, swing: 1, step: 0.001,
     show: (u) => settingText(entry, settingAt(entry, u)), swingShow: (d) => `${Math.round(d * 100)}%` };
   const el = PitchUI.editor({
-    key: 'automation', get: read, set: write, target, canvas, view, bare: true, free: true, selection, title: '', compact: true, extra,
+    key: 'automation', get: read, set: write, target, canvas, view, bare: true, free: true, selection, picks: mine, title: '', compact: true, extra,
     done: () => { audioChanged(); draw(); },
     // Places in the song, as bar.beat.
     where: (ms) => { const beats = sampleToBeats(ms / per()); return `${Math.floor(beats / 4) + 1}.${Math.floor((beats % 4) * 100) / 100 + 1}`; },
@@ -552,7 +580,9 @@ function editCurve(canvas, drawn) {
     mark: () => (source ? position() : state.cursor) * per(),
   });
   el.querySelector('.bar').after(layerBar(entry, now));
-  canvas.title = `${entry.label}: double-click adds or removes a point; drag points and lines; right-click a line for an LFO; Shift and drag picks a stretch`;
+  // Delete and the arrows are the curve's after a press on it (or on its tools), until one elsewhere.
+  for (const part of [canvas, el]) part.addEventListener('pointerdown', () => { keysFor = el; }, true);
+  canvas.title = `${entry.label}: double-click adds or removes a point. Click a line or point to pick it (Shift adds), drag a rectangle round points; drag picked ones to move them (Shift: fine). Alt-drag a line to bend it; right-click it for an LFO; Shift-drag picks a stretch of time. Delete and arrows work on what is picked`;
   return el;
 }
 

@@ -46,6 +46,10 @@ const PitchUI = (() => {
     const value = (v) => (target.show ? target.show(v) : `${v > 0 ? '+' : ''}${neat(v)}${unit}`);
     kept.set(key, state_);
     const B = BeatSynth, view = state_.view;
+    const picks = opts.picks;
+    let box = null; // the rectangle being dragged round nodes
+    // What a change to stretch `i` goes to: every picked line, if it is one of them.
+    const alike = (i) => (picks?.segs.has(i) ? [...picks.segs] : [i]);
     // Laid over the arrangement (`bare`): the song's own view (`view`), no grid of its own, no ends
     // that have to stay (`free`), and a canvas of the owner's.
     const px = opts.bare ? 0 : 8, py = opts.bare ? 6 : 14;
@@ -168,6 +172,36 @@ const PitchUI = (() => {
         g.lineWidth = 1.5;
         g.strokeRect(X(lastMs() + opts.tail.ms()) - 4, Y(0) - 4, 8, 8);
       }
+      if (picks) {
+        g.strokeStyle = '#ffffff';
+        g.lineWidth = 3.5;
+        for (const i of picks.segs) {
+          const p = points[i], next = points[i + 1];
+          if (!p) continue;
+          const to = next ? next[0] : v.from + v.span;
+          g.beginPath();
+          for (let k = 0; k <= 60; k++) { const ms = p[0] + ((to - p[0]) * k) / 60; g[k ? 'lineTo' : 'moveTo'](X(ms), Y(line(points, i, ms))); }
+          g.stroke();
+        }
+        const lit = new Set([...picks.nodes, ...[...picks.segs].flatMap((i) => [i, i + 1])]);
+        g.lineWidth = 2;
+        for (const i of lit) {
+          const p = points[i];
+          if (!p) continue;
+          g.fillStyle = '#6fd3c1';
+          g.beginPath();
+          g.arc(X(p[0]), Y(p[1]), 6, 0, 2 * Math.PI);
+          g.fill();
+          g.stroke();
+        }
+        if (box) {
+          g.fillStyle = 'rgba(111, 211, 193, .18)';
+          g.strokeStyle = '#6fd3c1';
+          g.lineWidth = 1;
+          g.fillRect(box.x, box.y, box.w, box.h);
+          g.strokeRect(box.x, box.y, box.w, box.h);
+        }
+      }
       const now = opts.mark?.();
       if (now !== null && now !== undefined) { g.fillStyle = '#fff'; g.fillRect(Math.round(X(now)), 0, 1, h); }
     };
@@ -219,12 +253,15 @@ const PitchUI = (() => {
       const lfo = i >= 0 && ms > points[i][0] ? points[i][3] : null;
       const point = [ms, neat(i >= 0 ? line(points, i, ms) : p.st), lfo ? points[i][2] : 0, ...(lfo ? [{ ...lfo, cont: 1 }] : [])];
       const grown = where < 0 ? [...points, point] : [...points.slice(0, where), point, ...points.slice(where)];
+      picks?.nodes.clear();
+      picks?.segs.clear();
       set(grown);
       state_.chosen = grown.indexOf(point);
       settled();
     };
     const toggle = (i) => {
-      change(i, (p) => (p[3] ? [p[0], p[1], p[2]] : [p[0], p[1], p[2], { depth: target.depth, shape: 0, rate: 30, beats: 0 }]));
+      const has = !!get()[i][3], those = alike(i);
+      set(get().map((p, n) => (!those.includes(n) ? p : has ? [p[0], p[1], p[2]] : p[3] ? p : [p[0], p[1], p[2] || 0, { depth: target.depth, shape: 0, rate: 30, beats: 0 }])));
       state_.chosen = i;
       settled();
     };
@@ -232,6 +269,8 @@ const PitchUI = (() => {
     const stays = (i) => (opts.free ? false : opts.wrap ? get().length <= 2 : i === 0 || i >= get().length - 1);
     const remove = (i) => {
       if (stays(i)) return;
+      picks?.nodes.clear();
+      picks?.segs.clear();
       set(get().filter((_, n) => n !== i));
       state_.chosen = Math.max(0, Math.min(state_.chosen, get().length - 1));
       settled();
@@ -259,14 +298,18 @@ const PitchUI = (() => {
         });
         return;
       }
-      // Shift and drag picks a stretch of time, for the owner to work on.
-      if (opts.selection && down.shiftKey && !down.button) {
+      // Shift and drag picks a stretch of time, for the owner to work on (on a line or node, see below).
+      if (opts.selection && down.shiftKey && !down.button && !(picks && state_.tool === 'curves' && (nearPoint(at(down)) >= 0 || nearLine(at(down)) >= 0))) {
         const from = snapped(at(down).ms, down);
+        picks?.nodes.clear();
+        picks?.segs.clear();
         drag((e) => { const to = snapped(at(e).ms, e); opts.selection.set(to === from ? null : [Math.min(from, to), Math.max(from, to)]); paint(); }, () => {});
         opts.selection.set(null);
         paint();
         return;
       }
+      // (The other tools remake the points: nothing stays picked.)
+      if (state_.tool !== 'curves') { picks?.nodes.clear(); picks?.segs.clear(); }
       const draw = state_.tool === 'draw', p = at(down), n = state_.tool === 'curves' ? nearPoint(p) : -1;
       // The release: its end is pulled sideways, its line up and down to bend it.
       if (opts.tail && state_.tool === 'curves' && !down.button && n < 0) {
@@ -365,6 +408,7 @@ const PitchUI = (() => {
         }, settled);
         return;
       }
+      if (picks && state_.tool === 'curves') return pickDrag(down, p, n);
       const i = n >= 0 ? -1 : nearLine(p), from = i >= 0 ? get()[i].slice() : null, next = i >= 0 ? get()[i + 1]?.slice() : null;
       let moved = false, panned = down.clientX;
       drag((e) => {
@@ -394,6 +438,98 @@ const PitchUI = (() => {
         if (n >= 0 || i >= 0) { state_.chosen = n >= 0 ? n : i; fill(); }
       });
     };
+    // Nodes and lines are picked (click; Shift adds or takes away; a rectangle dragged from empty room
+    // takes the nodes in it) and what is picked moves together: lines up and down, nodes both ways,
+    // Shift for fine. Alt and drag on a line bends it.
+    function pickDrag(down, p, n) {
+      const i = n >= 0 ? -1 : nearLine(p), shift = down.shiftKey;
+      let moved = false;
+      const far = (e) => Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) >= 4;
+      opts.selection?.set(null);
+      if (n < 0 && i < 0) { // empty room
+        const before = shift ? [...picks.nodes] : [];
+        picks.nodes.clear();
+        picks.segs.clear();
+        before.forEach((k) => picks.nodes.add(k));
+        drag((e) => {
+          if (!moved && !far(e)) return;
+          moved = true;
+          const q = at(e);
+          box = { x: Math.min(p.x, q.x), y: Math.min(p.y, q.y), w: Math.abs(q.x - p.x), h: Math.abs(q.y - p.y) };
+          picks.nodes.clear();
+          before.forEach((k) => picks.nodes.add(k));
+          get().forEach(([ms, v], k) => { const x = X(ms), y = Y(v); if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) picks.nodes.add(k); });
+          paint();
+        }, () => { box = null; fill(); paint(); });
+        paint();
+        return;
+      }
+      const set_ = n >= 0 ? picks.nodes : picks.segs, k = n >= 0 ? n : i, had = set_.has(k);
+      if (!had) {
+        if (!shift) { picks.nodes.clear(); picks.segs.clear(); }
+        set_.add(k);
+      }
+      state_.chosen = k;
+      const before = get().map((q) => q.slice()), bent = i >= 0 ? before[i][2] || 0 : 0;
+      const ids = [...new Set([...picks.nodes, ...[...picks.segs].flatMap((s) => [s, s + 1])])].filter((j) => before[j]);
+      drag((e) => {
+        if (!moved && !far(e)) return;
+        moved = true;
+        const q = at(e), fine_ = e.shiftKey ? 0.2 : 1;
+        if (i >= 0 && e.altKey) { // bent
+          const next = before[i + 1];
+          if (next) set(before.map((w, j) => (j === i ? [w[0], w[1], bendBy(bent, ((e.clientY - down.clientY) / 60) * (next[1] < w[1] ? -1 : 1)), ...(w[3] ? [w[3]] : [])] : w)));
+        } else {
+          const dv = (q.st - p.st) * fine_;
+          let dt = 0;
+          if (n >= 0 && before[n]) {
+            dt = e.shiftKey ? (q.ms - p.ms) * fine_ : snapped(before[n][0] + q.ms - p.ms, e) - before[n][0];
+            // (Nodes don't pass the ones that are not moving.)
+            let least_ = -Infinity, most_ = Infinity;
+            for (const j of ids) {
+              if (!ids.includes(j - 1)) least_ = Math.max(least_, (j ? before[j - 1][0] : 0) - before[j][0]);
+              if (!ids.includes(j + 1)) most_ = Math.min(most_, (before[j + 1] ? before[j + 1][0] : longest()) - before[j][0]);
+            }
+            dt = clamp(dt, least_, most_);
+          }
+          set(before.map((w, j) => (ids.includes(j) ? [round(w[0] + dt), clamp(neat(w[1] + dv), least, most), ...w.slice(2)] : w)));
+        }
+        paint();
+      }, () => {
+        if (moved) return settled();
+        if (had && shift) set_.delete(k); // (Shift+click on a picked one lets it go)
+        else if (had && !shift) { picks.nodes.clear(); picks.segs.clear(); set_.add(k); }
+        fill();
+        paint();
+      });
+      paint();
+    }
+    // Delete and the arrow keys, on what is picked (the owner says when the keys are the curve's).
+    function key_(e) {
+      const points = get();
+      const ids = [...new Set([...picks.nodes, ...[...picks.segs].flatMap((s) => [s, s + 1])])].filter((j) => points[j]);
+      if (!ids.length) return false;
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        set(points.filter((_, j) => !ids.includes(j)));
+        picks.nodes.clear();
+        picks.segs.clear();
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        const by = (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 0.002 : 0.01) * (most - least);
+        set(points.map((w, j) => (ids.includes(j) ? [w[0], clamp(neat(w[1] + by), least, most), ...w.slice(2)] : w)));
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        const step = (e.key === 'ArrowRight' ? 1 : -1) * (shownView().span / Math.max(1, size().w)) * (e.shiftKey ? 1 : 8);
+        let least_ = -Infinity, most_ = Infinity;
+        for (const j of ids) {
+          if (!ids.includes(j - 1)) least_ = Math.max(least_, (j ? points[j - 1][0] : 0) - points[j][0]);
+          if (!ids.includes(j + 1)) most_ = Math.min(most_, (points[j + 1] ? points[j + 1][0] : longest()) - points[j][0]);
+        }
+        const dt = clamp(step, least_, most_);
+        set(points.map((w, j) => (ids.includes(j) ? [round(w[0] + dt), ...w.slice(1)] : w)));
+      } else return false;
+      settled();
+      return true;
+    }
+
     // Ctrl+wheel (a pinch on a touchpad) zooms up and down.
     if (!single) canvas.addEventListener('wheel', (e) => {
       if (!e.ctrlKey) return;
@@ -424,7 +560,7 @@ const PitchUI = (() => {
     function fill() {
       const points = get(), i = Math.min(state_.chosen, points.length - 1), p = points[i], next = points[i + 1], lfo = p[3];
       const st = value, run = lfo ? C.run(points, i) : null, open = run && !points[run[1] + 1] && ending() === undefined;
-      const lfoSet = (more) => change(i, (was) => (was[3] ? [was[0], was[1], was[2], { ...was[3], ...more }] : was));
+      const lfoSet = (more) => { const those = alike(i); set(get().map((was, n) => (those.includes(n) && was[3] ? [was[0], was[1], was[2], { ...was[3], ...more }] : was))); };
       // The fades are the whole LFO's, over however many stretches it now has.
       const lfoAll = (more) => {
         const [first, last] = C.run(get(), i);
@@ -479,6 +615,7 @@ const PitchUI = (() => {
     new ResizeObserver(paint).observe(canvas);
     el.repaint = paint;
     el.refresh = () => { fill(); paint(); };
+    if (picks) el.key = key_;
     el.canvas = canvas;
     return el;
   }

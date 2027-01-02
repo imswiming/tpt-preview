@@ -279,7 +279,7 @@ const BusUI = (() => {
 
   addEventListener('pointerdown', (e) => {
     const headEl = e.target.closest?.('#lanes .lane > .head');
-    area = headEl ? 'tracks' : e.target.closest?.('#chain') ? 'chain' : e.target.closest?.('.modMenu') ? area : '';
+    area = headEl ? 'tracks' : e.target.closest?.('.autoOver, .autoRow, #autoStrip') ? 'curve' : e.target.closest?.('#chain') ? 'chain' : e.target.closest?.('.modMenu') ? area : '';
     const track = headEl && trackOf(headEl.parentElement);
     if (!track || e.target.closest(CONTROLS)) return;
     if (e.button === 2) { if (!picked.has(track) && picked.size) { picked.clear(); show(); } return; }
