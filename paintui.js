@@ -58,7 +58,7 @@ const PaintUI = (() => {
   }
   // The real thing, beside the painting: the spectrogram of the sound as it is made, through the
   // track's effects, on the same pitch and time scale and in the same colours.
-  let realOn = true, realBox = null, realCanvas = null, realTimer = null;
+  let realOn = true, realBox = null, realCanvas = null, realHead = null, realTimer = null;
   function realLater() {
     clearTimeout(realTimer);
     if (realOn) realTimer = setTimeout(() => { try { real(); } catch (e) { console.error(e); realBox.dataset.note = 'Could not be worked out.'; } }, 250);
@@ -156,15 +156,18 @@ const PaintUI = (() => {
       g.beginPath(); g.arc(Math.max(7, Math.min(w - 7, U(mark))), 24, 6, 0, 2 * Math.PI); g.fill();
       g.fillText(`blend ${Math.round((s.blend || 0) * 100)}%`, Math.min(w - 70, U(mark) + 9), 28);
     }
-    if (player) {
-      const L = P.length(s, grid().bpm);
-      let u = (audioContext.currentTime - started) / L;
-      if (P.bounded(s)) { u = P.loopHead(s, u); if (s.direction === 'backward') u = 1 - u; }
-      else if (s.direction === 'ping-pong') { u %= 2; if (u > 1) u = 2 - u; } else { u = s.mode === 'loop' ? u % 1 : Math.min(1, u); if (s.direction === 'backward') u = 1 - u; }
+    // The head: of the canvas being auditioned, else of the track's last note sounding (from the
+    // song, a key or a click).
+    const u = player ? P.canvasHead(s, audioContext.currentTime - started, P.length(s, grid().bpm))
+      : Playhead.sounding().get(track)?.at(-1)?.at ?? -1;
+    if (u >= 0) {
       g.fillStyle = '#7fffd4';
       g.fillRect(U(u) - 1, 0, 2, h);
-      wav.frame(u);
-    } else wav.frame(-1);
+    }
+    wav.frame(u);
+    // (A line of its own over the real sound, so that is not drawn again.)
+    realHead.hidden = u < 0;
+    if (u >= 0) realHead.style.left = `${((u - va) / (vb - va)) * 100}%`;
   }
   // Selecting, or drawing an envelope over a selection, takes the pointer from the brushes.
   const picking = () => PICKERS.some(([id]) => id === tool) || (wav.hasPaintSelection() && !!wav.envelope());
@@ -356,6 +359,7 @@ const PaintUI = (() => {
       choice('Root ', String(s.root), Array.from({ length: 73 }, (_, i) => [String(24 + i), noteName2(24 + i)]), (v) => commit({ root: Number(v) }), 'The note that plays the canvas as painted'),
       slider('Level ', s.gainDb, -24, 24, 0.5, (v) => `${v} dB`, (v) => commit({ gainDb: v })),
       button('Undo', 'Ctrl+Z', () => step(undo, redo)), button('Redo', 'Ctrl+Y', () => step(redo, undo)),
+      choice('Sound ', s.tones || 'textured', [['textured', 'Textured'], ['pure', 'Pure tone']], (v) => commit({ tones: v }), 'Textured: every row of a stroke is a tone of its own, beating together. Pure tone: each stroke is one smooth sine along its middle.'),
       button('Real view', 'Show the spectrogram of the sound itself beside the painting', () => { realOn = !realOn; realBox.hidden = !realOn; show(); }, realOn ? 'on' : ''),
       button('Close', 'Esc', close));
     if (player) panel.querySelector('.playPaint').textContent = '■ Stop';
@@ -384,7 +388,9 @@ const PaintUI = (() => {
       canvas = make('canvas', { width: W, height: H, className: 'paintCanvas' });
       over = make('canvas', { className: 'paintOver' });
       realCanvas = make('canvas', { width: W, height: H, className: 'paintCanvas' });
-      realBox = make('div', { className: 'paintStage paintReal' }, realCanvas);
+      realHead = make('div', { hidden: true });
+      realHead.style.cssText = 'position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:#7fffd4;pointer-events:none';
+      realBox = make('div', { className: 'paintStage paintReal' }, realCanvas, realHead);
       realBox.dataset.note = 'Real sound';
       wav = PaintWave({ P, make, button, choice, slider, spec, commit: () => commit({}), remember, place, picture, show, hear: hearNow,
         set: (next) => { track.paint = next; }, data: () => current().data, visible: () => current().visible, tool: () => tool,

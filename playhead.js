@@ -12,6 +12,13 @@ const Playhead = (() => {
   // is over, else {from, to, at} as fractions of the recording (no more than {} where there is none).
   // `slice` gives a slice's own settings.
   function heard(instrument, sound, pitch, held, t, base, slice) {
+    // The painted synth: where its head is across the canvas.
+    if (instrument === 'Paint' && sound) {
+      const P = typeof Paint !== 'undefined' ? Paint : require('./paint.js');
+      const long = P.length(sound, typeof grid === 'function' ? grid().bpm : 120);
+      if (!(t < Math.max(LEAST, sound.mode === 'loop' ? held + sound.release / 1000 : long))) return null;
+      return { n: 0, from: 0, to: 1, at: P.canvasHead(sound, t, long) };
+    }
     if (t < 0 || !(t < Infinity)) return null;
     if (instrument === 'Slice sequencer') return sequenced(sound, pitch, held, t);
     if (instrument === 'Sampler' && sound && sound.data) return sampled(sound, pitch, held, t, base, slice);
@@ -128,7 +135,7 @@ const Playhead = (() => {
     : track.instrument === 'Sampler' ? !!track.sample?.mute?.[pitch - Midi.SLICE_BASE] : false);
 
   function add(out, track, pitch, held, t) {
-    const sound = track.instrument === 'Sampler' ? track.sample : track.instrument === 'Slice sequencer' ? track.sequence : null;
+    const sound = track.instrument === 'Sampler' ? track.sample : track.instrument === 'Slice sequencer' ? track.sequence : track.instrument === 'Paint' ? track.paint : null;
     const at = heard(track.instrument, sound, pitch, held, t, Midi.SLICE_BASE, (n) => Midi.sliceSettings(sound, n));
     if (!at) return false;
     if (!out.has(track)) out.set(track, []);

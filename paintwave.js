@@ -48,7 +48,7 @@ const PaintWave = (host) => {
   // The painted part takes a while to work out, so it is kept until the painting changes; the drawn
   // layers go on top of a copy, which is quick.
   let made = new Map(), madeFrom = [], shown = null, shownFrom = [], pending = null;
-  const painting = () => { const s = spec(); return [s.layers, s.seconds, s.sync, s.beats, s.mode, s.direction, s.gainDb, s.release, grid().bpm, rate()]; };
+  const painting = () => { const s = spec(); return [s.layers, s.seconds, s.sync, s.beats, s.mode, s.direction, s.gainDb, s.release, s.tones, grid().bpm, rate()]; };
   const stale = () => painting().some((v, i) => v !== madeFrom[i]);
   function rawFor(held) {
     if (stale()) { made = new Map(); madeFrom = painting(); }

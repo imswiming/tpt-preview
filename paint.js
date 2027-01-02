@@ -430,6 +430,81 @@
   // (`speed` hurries or slows the head across the canvas; the pitches stay where they are painted.)
   const length = (p, bpm) => (p.sync ? (p.beats * 60) / (bpm || 120) : p.seconds) / (p.speed || 1);
 
+  // ------------------------------------------------------------ pure tones
+  // With `tones: 'pure'` each stroke is one sine along its centre line, as loud as its brightest part:
+  // however thick, it is not a cluster of rows that beat. Without it (and in paintings saved before
+  // there was a choice) every row is a sine of its own. Noise layers are noise either way.
+  const DIP = 0.15, FADE = 0.01; // how deep a dip makes two strokes of one; seconds to fade in or out
+  // The strokes of the tone grid, as lines through the columns.
+  function ridges(tone) {
+    const lines = [];
+    let open = [];
+    for (let x = 0; x < COLS; x++) {
+      const next = [], v = (y) => tone[y * COLS + x];
+      // (Looked at a little blurred, so that grain in a stroke doesn't split it.)
+      const soft = (y) => (v(Math.max(0, y - 1)) + 2 * v(y) + v(Math.min(ROWS - 1, y + 1))) / 4;
+      const take = (lo, hi) => {
+        let sum = 0, at = 0, top = 0;
+        for (let y = lo; y <= hi; y++) {
+          const w = v(y) ** 4;
+          sum += w; at += w * y; top = Math.max(top, v(y));
+        }
+        if (!sum) return;
+        const row = at / sum, amp = ampOf(top);
+        // Carried on from the nearest stroke it touches in the column before.
+        let from = -1;
+        open.forEach((l, i) => { if (l && l.lo <= hi + 2 && l.hi >= lo - 2 && (from < 0 || Math.abs(l.row - row) < Math.abs(open[from].row - row))) from = i; });
+        let line = from < 0 ? null : open[from];
+        if (line) open[from] = null; else lines.push((line = { start: x, rows: [], amps: [] }));
+        line.rows.push(row); line.amps.push(amp);
+        Object.assign(line, { lo, hi, row });
+        next.push(line);
+      };
+      for (let lo = 0; lo < ROWS; lo++) {
+        if (!(v(lo) > 0.001)) continue;
+        let hi = lo;
+        while (hi + 1 < ROWS && v(hi + 1) > 0.001) hi++;
+        // Cut at the bottom of every dip deep enough on both sides.
+        let from = lo, peak = soft(lo), low = Infinity, where = lo;
+        for (let y = lo + 1; y <= hi; y++) {
+          const w = soft(y);
+          if (w < low) { low = w; where = y; }
+          if (peak - low > DIP && w - low > DIP) { take(from, where); from = where + 1; peak = w; low = Infinity; }
+          else if (w > peak) { peak = w; low = Infinity; }
+        }
+        take(from, hi);
+        lo = hi;
+      }
+      open = next;
+    }
+    return lines;
+  }
+  // Each line as one oscillator that glides: its phase never jumps.
+  function sing(out, lines, cols, ratio, sr, BLOCK) {
+    for (const line of lines) {
+      const last = line.rows.length - 1;
+      const amp = (c) => line.amps[c - line.start] || 0, row = (c) => line.rows[clamp(c - line.start, 0, last)];
+      const most = line.amps.reduce((m, a) => Math.max(m, a), 0) * (BLOCK / (FADE * sr));
+      let phase = 0, was = 0;
+      for (let n = 0, i0 = 0; i0 < out.length; n++, i0 += BLOCK) {
+        const x = cols[n], k = x | 0, t = x - k, k1 = Math.min(COLS - 1, k + 1);
+        const want = amp(k) + (amp(k1) - amp(k)) * t, now = was + clamp(want - was, -most, most);
+        if (!was && !now) { phase = 0; continue; }
+        // (Where only one of the two columns has it, its pitch is that one's.)
+        const a0 = amp(k) ? row(k) : row(k1), a1 = amp(k1) ? row(k1) : a0;
+        const f = hzOfRow(a0 + (a1 - a0) * t) * ratio, count = Math.min(BLOCK, out.length - i0), step = (TAU * f) / sr;
+        if (f < sr * 0.45) {
+          const by = (now - was) / count;
+          let a = was, s = Math.sin(phase), c = Math.cos(phase);
+          const ds = Math.sin(step), dc = Math.cos(step);
+          for (let i = 0, j = i0; i < count; i++, j++) { a += by; out[j] += a * s; const next = s * dc + c * ds; c = c * dc - s * ds; s = next; }
+        }
+        phase = (phase + step * count) % TAU;
+        was = now;
+      }
+    }
+  }
+
   // The painted part of one note: every row a sine wave (for noise, one whose pitch jitters) following
   // its brightness.
   function raw(p, semis, held, sr, bpm) {
@@ -446,7 +521,9 @@
     const cols = new Float32Array(Math.ceil(total / BLOCK) + 1).map((_, n) => column(n * BLOCK));
     let seed = 1;
     const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-    for (const [grid, jitter] of [[tone, 0], [noise, 1]]) {
+    const pure = p.tones === 'pure';
+    if (pure) sing(out, ridges(tone), cols, ratio, sr, BLOCK);
+    for (const [grid, jitter] of pure ? [[noise, 1]] : [[tone, 0], [noise, 1]]) {
       for (let r = 0; r < ROWS; r++) {
         const row = grid.subarray(r * COLS, (r + 1) * COLS), f = hzOfRow(r) * ratio;
         if (f >= sr * 0.45 || !row.some((v) => v > 0.001)) continue;
@@ -521,6 +598,14 @@
     if (p.direction === 'ping-pong') { if (t <= hi) return t; const c = (t - hi) % (2 * span); return c < span ? hi - c : lo + c - span; }
     return t <= hi - fade ? t : lo + ((t - (hi - fade)) % (span - fade));
   }
+  // Where on the canvas (0 to 1) the head is `t` seconds into a note whose one pass takes `L`.
+  function canvasHead(p, t, L) {
+    let u = t / L;
+    if (bounded(p)) u = loopHead(p, u);
+    else if (p.direction === 'ping-pong') { u %= 2; return u > 1 ? 2 - u : u; }
+    else u = p.mode === 'loop' ? u % 1 : Math.min(1, u);
+    return p.direction === 'backward' ? 1 - u : u;
+  }
   const oncePass = (p) => ({ ...p, mode: 'once', direction: p.direction === 'backward' ? 'backward' : 'forward' });
   // `total` samples of the loop. Also: where WebAudio may repeat it from (`intro`), and how often.
   function loopSound(pass, p, total) {
@@ -564,7 +649,7 @@
     return out;
   }
 
-  const api = { upgrade, bounded, loopBounds, loopHead, loopBuffer, COLS, ROWS, TOOLS, SHAPES, BRUSH, BLENDS, KINDS, FILTERS, layer, fresh, composite, weight, dab, stroke, shape, shift, filter, fromSound, raw, finish, render, length,
+  const api = { upgrade, bounded, loopBounds, loopHead, canvasHead, loopBuffer, COLS, ROWS, TOOLS, SHAPES, BRUSH, BLENDS, KINDS, FILTERS, layer, fresh, composite, weight, dab, stroke, shape, shift, filter, fromSound, raw, finish, render, length,
     WAVE_MODES, WAVE_SHAPES, waveLayer, spansAt, write, rub, content, mixWave, brushWave, overlay, resample, reverse, gain, volume, fadeWave, smoothWave, sharpenWave, pitchWave, stretchWave,
     inRegion, lasso, grab, clearRegion, putPiece, pieceReverse, pieceVolume, pieceGain, pieceFade, pieceSmooth, pieceSharpen, piecePitch, pieceStretch, hzOfRow, rowOfHz, PER_OCTAVE };
   if (typeof module !== 'undefined') module.exports = api;
