@@ -549,6 +549,7 @@ function effectDevice(track, fx, index) {
         button('◀', 'Earlier in the chain', () => moveEffect(track, index, index - 1)),
         button('▶', 'Later in the chain', () => moveEffect(track, index, index + 1)),
         addNext('Add an effect after this one', index + 1, 'Add after…')]),
+      ...(def.looks ? [SpectrumFx.pinButton(fx)] : []),
       button('✕', 'Remove', () => { track.fx.splice(index, 1); chainChanged(); })));
   const body = make('div', { className: 'body' });
   // What of this effect modulators can move.
@@ -590,6 +591,7 @@ function effectDevice(track, fx, index) {
     body.append(row);
   }
   if (fx.type === 'graph') body.append(...makeMiniEq(fx));
+  else if (def.looks) body.append(...SpectrumFx.controls(track, fx));
   else body.prepend(makeFxView(track, fx));
   if (fx.type === 'flanger') { body.prepend(flangerPad(track, fx)); body.append(flangerFollow(track, fx)); }
   if (fx.type === 'resonator' || fx.type === 'body') body.append(flangerFollow(track, fx));
@@ -610,7 +612,7 @@ function effectDevice(track, fx, index) {
   const modules = modPanel(track, fx);
   if (modules) body.append(modules);
   if (targets.length) body.append(ModRack.panel(track, device, targets));
-  const section = make('section', { className: `device fx${fx.type === 'duck' || fx.type === 'vst' || fx.type === 'flanger' || fx.type === 'bandsplit' || fx.type === 'trash' || fx.type === 'transient' || fx.type === 'multiband' || fx.type === 'compressor' || fx.type === 'fshift' ? ' wide' : fx.type === 'reverb' ? ' reverbDevice' : fx.type === 'graph' ? ' graphDevice' : ''}${fx.on ? '' : ' off'}` }, title, body);
+  const section = make('section', { className: `device fx${fx.type === 'duck' || fx.type === 'vst' || fx.type === 'flanger' || fx.type === 'bandsplit' || fx.type === 'trash' || fx.type === 'transient' || fx.type === 'multiband' || fx.type === 'compressor' || fx.type === 'fshift' ? ' wide' : fx.type === 'reverb' ? ' reverbDevice' : fx.type === 'graph' ? ' graphDevice' : def.looks ? ` spectrumDevice${fx.pin ? ' pinned' : ''}` : ''}${fx.on ? '' : ' off'}` }, title, body);
   title.ondragstart = (e) => e.dataTransfer.setData('text/fx', String(index));
   section.ondragover = (e) => { if (e.dataTransfer.types.includes('text/fx')) e.preventDefault(); };
   section.ondrop = (e) => { e.preventDefault(); moveEffect(track, Number(e.dataTransfer.getData('text/fx')), index); };
@@ -1178,7 +1180,7 @@ function noteEditDevice(track) {
 
 const subsFor = (track) => track.midi && (track.instrument === 'Drum kit' || track.instrument === 'Eight drum' || track.instrument === 'Note edit' || (track.instrument === 'Sampler' && !!track.sample && !!(track.sample.slices || track.sample.pads && track.sample.slicing === 'pads')));
 const subFx = (track, key) => ((track.subs || {})[key] || { fx: [] }).fx;
-const subHasFx = (track) => Object.values(track.subs || {}).some((s) => s.fx.some((f) => f.on));
+const subHasFx = (track) => Object.values(track.subs || {}).some((s) => s.fx.some((f) => f.on && !Engine.FX[f.type]?.looks));
 // A sound under an instrument is known by a key: its pitch (a drum, slice or pad), or which note of the recording it is.
 const subKeyOf = (track, note) => (track.instrument === 'Note edit' ? `n${note.src}` : String(note.pitch));
 const noteLabel = (src) => `${noteName2(Math.round(src.pitch))} · ${((src.u0 * Notes.HOP) / (state.sr || 48000)).toFixed(2)} s`;
@@ -1206,7 +1208,7 @@ function subsDevices(track) {
     make('div', { className: 'body' }, list, make('small', { textContent: 'Pick one to give that sound effects of its own. The chain to the right is the whole instrument.' })));
   if (picked === null || !keys.includes(picked)) return [device];
   const sub = track.subs[picked] = track.subs[picked] || { fx: [] };
-  const view = { fx: sub.fx, owner: track, name: subLabel(track, picked) };
+  const view = { fx: sub.fx, owner: track, key: picked, name: subLabel(track, picked) };
   const add = AddMenu.effectButton(`+ Add effect to ${view.name}…`, Engine.FX, (type) => { sub.fx.push(newEffect(type)); chainChanged(); }, ['map', 'bandsplit', 'duck']);
   return [device, ...sub.fx.map((fx, i) => { const d = effectDevice(view, fx, i); d.classList.add('subFx'); return d; }),
     make('section', { className: 'device add subFx' }, make('div', { className: 'title', textContent: `Effects for ${view.name}` }), make('div', { className: 'body' }, add))];
@@ -1249,7 +1251,7 @@ function renderSubs(track, bpm, offset, length) {
   const drive = noteEdit || typeof ModRack === 'undefined' ? undefined : ModRack.drive(track);
   if (typeof ModRack !== 'undefined') ModRack.note(track, drive);
   const make1 = (notes, leftover = true) => Midi.channels(notes, track.instrument, state.sr, bpm, offset, length, noteEdit && !leftover ? { ...sound, keepResidual: false } : sound, drive);
-  const subs = subsFor(track) ? Object.entries(track.subs || {}).filter(([, s]) => s.fx.some((f) => f.on)) : [];
+  const subs = subsFor(track) ? Object.entries(track.subs || {}).filter(([, s]) => s.fx.some((f) => f.on && !Engine.FX[f.type]?.looks)) : [];
   if (!subs.length) return make1(track.notes);
   const own = new Set(subs.map(([k]) => k));
   let mix = make1(track.notes.filter((n) => !own.has(subKeyOf(track, n))));

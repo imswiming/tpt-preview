@@ -51,6 +51,17 @@
       out: [[0, 1], ...sounds.map((_, n) => [n + 1, 1])] }];
   };
   const FX = {
+    // These two show the sound at their place in the chain (spectrumfx.js) and leave it as it is.
+    spectrum: {
+      looks: true, name: 'Spectrum', group: 'Resonance and spectral', controls: [], params: () => ({ range: 84, size: 4096, peak: false }),
+      live: () => ({ type: 'spectrum' }),
+      apply: (DSP, t) => t,
+    },
+    spectrogram: {
+      looks: true, name: 'Spectrogram', group: 'Resonance and spectral', controls: [], params: () => ({ range: 84, size: 4096, freeze: false }),
+      live: () => ({ type: 'spectrum' }), // (the same listening stage)
+      apply: (DSP, t) => t,
+    },
     graph: {
       name: 'Equalizer (graph)', controls: [], params: () => ({ bands: [], linear: false }),
       live: liveEq,
@@ -623,7 +634,7 @@
     return end > 0.8 * total ? total : end;
   }
   function applyChain(DSP, track, sr, chain, onsets) {
-    const on = chain.filter((fx) => fx.on && FX[fx.type]);
+    const on = chain.filter((fx) => fx.on && FX[fx.type] && !FX[fx.type].looks);
     const run = (input) => on.reduce((t, fx) => applyFx(DSP, fx, t, sr, onsets), input);
     if (!on.length || inside(on).some((fx) => fx.type === 'vst')) return run(track);
     const total = track[0].length, end = chainSpan(track, sr, on);

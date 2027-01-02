@@ -485,6 +485,28 @@
     }
 
     const STAGES = {
+      // Passes the sound on untouched, keeping the latest of it for the Spectrum and Spectrogram devices.
+      spectrum: (input) => {
+        const ring = new Float32Array(16384);
+        let at = 0, sid = '';
+        return {
+          set(settings) { sid = settings.sid; },
+          pull(n) {
+            const block = input(n);
+            for (let i = 0; i < n; i++) {
+              ring[at] = (block[0][i] + block[1][i]) / 2;
+              at = (at + 1) & 16383;
+            }
+            return block;
+          },
+          tap() {
+            const data = new Float32Array(ring.length);
+            data.set(ring.subarray(at));
+            data.set(ring.subarray(0, at), ring.length - at);
+            return [sid, data];
+          },
+        };
+      },
       // New harmonics of the tones in a range, a frame at a time on the export's grid of frames.
       harmonics(pull, at) {
         const { SIZE, HOP, hann, frame } = DSP.stft;
@@ -1429,6 +1451,7 @@
       };
       const follows = () => (base.bands ? base.bands.some((b) => b.mods) : !!(base.curves || base.mods));
       return {
+        tap: stage.tap,
         set(settings, glide) {
           const first = !base;
           base = settings;
@@ -1608,6 +1631,11 @@
       levels() {
         const said = peaks;
         peaks = { stems: {}, out: [0, 0] };
+        for (const node of nodes.values()) {
+          if (!node.stage || !node.stage.tap) continue;
+          const [sid, data] = node.stage.tap();
+          (said.taps || (said.taps = {}))[sid] = data;
+        }
         return said;
       },
       // The next `n` samples, or null when a sound that doesn't loop has finished.
