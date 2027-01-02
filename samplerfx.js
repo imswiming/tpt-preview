@@ -138,7 +138,7 @@
   }
   const states = (sample) => [sample, ...(sample.shots || []).map((s) => s.state).filter(Boolean)];
   const anyLimited = (sample) => !!sample && states(sample).some((s) => s.voices > 0 || s.retrig);
-  const stereo = (sample, notes = []) => states(sample).some((s) => (s.lfo && s.lfo.on && s.lfo.pan) || (s.slices && (s.per || []).some((p) => p && p.pan)))
+  const stereo = (sample, notes = []) => states(sample).some((s) => (s.lfo && s.lfo.on && s.lfo.pan) || (s.slices && (s.per || []).some((p) => p && p.pan)) || curvedPan(s))
     || notes.some((n) => n.cut && n.cut.pan);
 
   // A number from 0 to 1 that is the same for the same two numbers.
@@ -248,32 +248,51 @@
   const wobbling = (s) => !!(s.lfo && s.lfo.on);
   const dressed = (s) => filtering(s) || wobbling(s) || !!s.preDb || (s.sustain !== undefined && s.sustain < 1);
 
-  // The pitch bend with the LFO's added to it, in semitones at sample i of the note.
-  function bend(gl, sample, sr, bpm) {
-    if (!wobbling(sample) || !sample.lfo.pitch) return gl;
-    const l = { ...LFO, ...sample.lfo }, step = lfoHz(l, bpm) / sr;
-    const made = (i) => (gl ? gl(i) : 0) + l.pitch * wave(l.shape, i * step);
-    made.low = (gl ? gl.low : 0) - Math.abs(l.pitch);
+  // Curves drawn over the recording (pitch in semitones, cutoff in octaves, resonance and pan added):
+  // a slice's own, else the whole sampler's; only those that move anything.
+  const CURVES = ['pitch', 'cutoff', 'res', 'pan'];
+  function curvesOf(sample, n) {
+    const own = (sample.slices && sample.per && sample.per[n] && sample.per[n].curves) || null;
+    if (!own && !sample.curves) return null;
+    let found = null;
+    for (const key of CURVES) {
+      const points = (own && own[key]) || (sample.curves && sample.curves[key]);
+      if (points && points.some((p) => p[1] || (p[3] && p[3].depth))) (found || (found = {}))[key] = points;
+    }
+    return found;
+  }
+  const curvedPan = (sample) => [sample.curves, ...(sample.per || []).map((p) => p && p.curves)].some((c) => c && c.pan && c.pan.some((p) => p[1] || (p[3] && p[3].depth)));
+
+  // The pitch bend with the LFO's and the drawn curve's added to it, in semitones at sample i of the note.
+  function bend(gl, sample, sr, bpm, drawn) {
+    const l = wobbling(sample) && sample.lfo.pitch ? { ...LFO, ...sample.lfo } : null, curve = drawn && drawn.pitch;
+    if (!l && !curve) return gl;
+    const step = l ? lfoHz(l, bpm) / sr : 0;
+    const made = (i) => (gl ? gl(i) : 0) + (l ? l.pitch * wave(l.shape, i * step) : 0) + (curve ? curve(i) : 0);
+    made.low = (gl ? gl.low : 0) - (l ? Math.abs(l.pitch) : 0) + (curve ? curve.low : 0);
     made.modulated = true;
     return made;
   }
 
   // The voice put through the filter and shaped. The filter remembers what it has heard, so a run that
   // starts part way in works through the note from its beginning first.
-  function dress(voice, c, sample) {
-    const sr = c.sr, f = filtering(sample) ? { ...FILTER, ...sample.filter } : null, l = wobbling(sample) ? { ...LFO, ...sample.lfo } : null;
+  function dress(voice, c, sample, drawn = null) {
+    const cutting = drawn && drawn.cutoff, ringing = drawn && drawn.res, placed = drawn && drawn.pan;
+    const sr = c.sr, f = filtering(sample) || cutting || ringing ? { ...FILTER, ...(filtering(sample) ? sample.filter : { type: (sample.filter || {}).type || FILTER.type }) } : null, l = wobbling(sample) ? { ...LFO, ...sample.lfo } : null;
     const sustain = sample.env ? 1 : sample.sustain ?? 1; // (a drawn envelope has its own)
     const rise = Math.max(1, (sample.attack ?? 0.002) * sr), sink = Math.max(1, (sample.decay ?? 0.6) * sr);
     const before = 10 ** ((sample.preDb || 0) / 20); // the gain ahead of the filter's drive
-    if (!f && !(l && (l.volume || l.pan)) && sustain >= 1 && before === 1) return voice;
+    if (!f && !(l && (l.volume || l.pan)) && sustain >= 1 && before === 1 && !placed) return voice;
     const step = l ? lfoHz(l, c.bpm) / sr : 0;
     const stages = f ? (f.slope === 24 ? 2 : 1) : 0;
-    const res = f ? Math.max(0, Math.min(1, f.res)) : 0, k = Math.SQRT2 * (1 - res) + 0.06 * res;
+    const res = f ? Math.max(0, Math.min(1, f.res)) : 0;
+    let k = Math.SQRT2 * (1 - res) + 0.06 * res;
     const push = f ? 10 ** (Math.max(0, f.drive) / 20) : 1, calm = 1 / Math.sqrt(push);
     const states = new Float64Array(8); // two stages for each side
     let done = 0, a1 = 0, a2 = 0, a3 = 0, tuned = -1, aside = null, right = null;
     const tune = (i) => {
-      const hz = f.freq * (l && l.cutoff ? 2 ** (l.cutoff * wave(l.shape, i * step)) : 1);
+      const hz = f.freq * (l && l.cutoff ? 2 ** (l.cutoff * wave(l.shape, i * step)) : 1) * (cutting ? 2 ** cutting(i) : 1);
+      if (ringing) { const r = Math.max(0, Math.min(1, res + ringing(i))); k = Math.SQRT2 * (1 - r) + 0.06 * r; }
       const g = Math.tan(Math.PI * Math.max(20, Math.min(sr * 0.45, hz)) / sr);
       a1 = 1 / (1 + g * (g + k)); a2 = g * a1; a3 = g * a2;
     };
@@ -310,6 +329,7 @@
           if (l.volume) { gl *= 1 - l.volume * 0.5 * (1 - v); gr = gl; }
           if (l.pan && stereo) { gl *= Math.min(1, 1 - l.pan * v); gr *= Math.min(1, 1 + l.pan * v); }
         }
+        if (placed && stereo) { const v = placed(i); gl *= Math.max(0, Math.min(1, 1 - v)); gr *= Math.max(0, Math.min(1, 1 + v)); }
         if (outL) { outL[j + m] += x * gl; if (stereo) outR[j + m] += y * gr; }
       }
     };
@@ -352,7 +372,7 @@
     }).filter((v) => v && v.from < v.to);
   }
 
-  const api = { copy, stateOf, addShot, switchShot, removeShot, shotId, shotOf, anyLimited, stereo, chance, between, model, FILTER, LFO, WARP, span, ordered, moveStart, moveEnd, addAt, remove, snapshot, restore, before,
+  const api = { copy, stateOf, addShot, switchShot, removeShot, shotId, shotOf, curvesOf, anyLimited, stereo, chance, between, model, FILTER, LFO, WARP, span, ordered, moveStart, moveEnd, addAt, remove, snapshot, restore, before,
     warping, warpRatio, warped, warpedPart, guessBars, wave, lfoHz, filtering, wobbling, dressed, bend, dress, limited, limit };
   api.source = String(samplerFxModule); // for the audio thread
   if (typeof module !== 'undefined') module.exports = api;

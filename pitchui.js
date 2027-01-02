@@ -94,6 +94,7 @@ const PitchUI = (() => {
       g.setTransform(ratio, 0, 0, ratio, 0, 0);
       g.fillStyle = '#12151b';
       g.fillRect(0, 0, w, h);
+      opts.underlay?.(g, w, h, v); // (what the curve is drawn over, e.g. the recording)
       g.font = '10px system-ui';
       const { step, text } = CurveView.ticks(v.span);
       for (let ms = Math.ceil(v.from / step) * step; ms < v.from + v.span; ms += step) {

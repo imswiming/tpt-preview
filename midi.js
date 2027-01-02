@@ -602,9 +602,25 @@
   function samplerVoice(c, at, held, pitch, sample, gl) {
     const Fx = Sfx();
     if (sample.tempo) c = { ...c, bpm: sample.tempo };
-    if (!Fx.dressed(sample)) return bareVoice(c, at, held, pitch, sample, gl);
-    const voice = bareVoice(c, at, held, pitch, sample, Fx.bend(gl, sample, c.sr, c.bpm));
-    return voice && Fx.dress(voice, c, sample);
+    const drawn = curvesAt(c, sample, pitch);
+    if (!Fx.dressed(sample) && !drawn) return bareVoice(c, at, held, pitch, sample, gl);
+    const voice = bareVoice(c, at, held, pitch, sample, Fx.bend(gl, sample, c.sr, c.bpm, drawn));
+    return voice && Fx.dress(voice, c, sample, drawn);
+  }
+
+  // The curves a note is played with, each as its value at sample i of the note; null for none.
+  function curvesAt(c, sample, pitch) {
+    let n = pitch - SLICE_BASE;
+    if (sample.map) n = (sample.map.find((e) => pitch >= e.low && pitch <= e.high) || {}).n ?? n;
+    const found = Sfx().curvesOf(sample, n);
+    if (!found) return null;
+    const C = Dsp().curves, ms = 1000 / c.sr;
+    return Object.fromEntries(Object.entries(found).map(([key, points]) => {
+      const clean = C.clean(points.filter(Array.isArray)).slice().sort((a, b) => a[0] - b[0]);
+      const fn = (i) => C.at(clean, i * ms, c.bpm);
+      fn.low = Math.min(0, ...clean.map((p) => p[1] - ((p[3] && p[3].depth) || 0)));
+      return [key, fn];
+    }));
   }
 
   function bareVoice(c, at, held, pitch, sample, gl) {
@@ -695,8 +711,8 @@
     if (!c.made.has(key)) c.made.set(key, new Map());
     const own = { ...c, sample: as, made: c.made.get(key) };
     const one = (start, long) => {
-      const v = slicedVoice(own, start, long, 0, Fx.bend(gl, as, c.sr, c.bpm));
-      return Fx.dressed(as) ? Fx.dress(v, own, as) : v;
+      const drawn = curvesAt(c, as, SLICE_BASE - 1), v = slicedVoice(own, start, long, 0, Fx.bend(gl, as, c.sr, c.bpm, drawn));
+      return Fx.dressed(as) || drawn ? Fx.dress(v, own, as, drawn) : v;
     };
     const times = Math.max(1, Math.round(k.rep || 1));
     if (times === 1) return one(at, held);
@@ -720,7 +736,7 @@
     const model = Sfx().model(sample.data, sample.sr, a, b), speed = set.speed ?? 1;
     const long = sample.mode === 'once' && !set.loop && Math.abs(speed) > 0.05 ? Math.round((((b - a) / sample.sr) / Math.abs(speed)) * c.sr) : held;
     return spectralVoice(c, at, long, model.root + (set.semis || 0) + shift, { model, position: set.position || 0, speed, blur: set.blur || 0, tilt: set.tilt || 0,
-      loop: !!set.loop, attack: sample.attack ?? 0.002, release: sample.release ?? 0.05, gainDb: (sample.gainDb || 0) + (set.db || 0) });
+      loop: !!set.loop, env: ((sample.per || [])[n] || {}).env || sample.env, attack: sample.attack ?? 0.002, release: sample.release ?? 0.05, gainDb: (sample.gainDb || 0) + (set.db || 0) });
   }
 
   // A note of a recording broken into notes (see notes.js): played as it was if it has not been touched,

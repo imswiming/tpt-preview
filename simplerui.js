@@ -42,6 +42,8 @@ const SimplerUI = (() => {
   .sp input[type=number] { width: 66px; }
   .sp .spAsk { grid-column: 2; background: #3a2d20; padding: 3px 6px; border-radius: var(--radius-s); }
   .sp .pads { grid-column: auto; }
+  .sp .spWave { position: relative; }
+  .sp .spCurve { position: absolute; top: 14px; right: 6px; opacity: .85; }
   .sp .spEmpty { display: flex; align-items: center; justify-content: center; gap: 8px; height: 88px; border: 1px dashed #5f697d; border-radius: var(--radius-s); }`;
 
   let tab = 'sample', asking = null; // asking: { id, text, run } — something that would lose work
@@ -584,7 +586,11 @@ const SimplerUI = (() => {
       make('button', { className: mode === key ? 'on' : '', onclick: () => choose(track, key) }, make('b', { textContent: icon }), label)));
     const ask = asking && asking.id === track.id ? [make('div', { className: 'spAsk spRow' }, make('span', { textContent: asking.text }),
       button('Go ahead', () => { const { run } = asking; asking = null; run(); showChain(); }), button('Cancel', () => { asking = null; showChain(); }))] : [];
-    return make('div', { className: 'sp' }, modes, mode === 'pads' || !s.data.length ? drumPads(track) : wave(track), ...ask,
+    const drawing = mode !== 'pads' && s.data.length && SamplerXUI.curves(track);
+    if (drawing) return make('div', { className: 'sp' }, modes, drawing, ...ask);
+    const picture = mode === 'pads' || !s.data.length ? drumPads(track) : wave(track);
+    if (mode !== 'pads' && s.data.length) picture.append(Object.assign(SamplerXUI.curveOpen(track), { className: 'spCurve' }));
+    return make('div', { className: 'sp' }, modes, picture, ...ask,
       // (Slices played from their spectrum have their own settings in place of the filter and envelope.)
       make('div', { className: 'spLine' }, ...(mode === 'slice' && s.spec && s.spec.on ? [...row(track, mode).slice(0, -1), SamplerXUI.spectralGroup(track)] : [...row(track, mode), filterGroup(track), lfoGroup(track), ...envelope(track)])));
   }

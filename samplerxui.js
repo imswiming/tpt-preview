@@ -25,6 +25,14 @@ const SamplerXUI = (() => {
   .sxTable td, .sxTable th { padding: 1px 6px; text-align: left; }
   .sxTable input { width: 52px; font-size: 11px; }
   .sp .spWave.short canvas { height: 66px; }
+  .sxCurves { grid-column: 2; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .sxCurves .beatPitch { display: flex; flex-direction: column; gap: 2px; margin: 0; }
+  .sxCurves .beatPitch canvas { height: 78px; width: 100%; }
+  .sxCurves .beatPitch .bar { flex-wrap: nowrap; gap: 4px; margin: 0; font-size: 11px; white-space: nowrap; }
+  .sxCurves .beatPitch .bar button { font-size: 11px; padding: 1px 5px; }
+  .sxCurves.full { position: fixed; inset: 8px; z-index: 60; background: var(--panel, #1b1f27); border: 1px solid var(--line, #39404d); border-radius: 8px; padding: 10px; }
+  .sxCurves.full .beatPitch { flex: 1; min-height: 0; }
+  .sxCurves.full .beatPitch canvas { flex: 1; height: auto; min-height: 0; }
   #rollShots { display: inline-flex; align-items: center; gap: 4px; }
   #rollShots .shot { border-left: 6px solid var(--shot); }`;
   document.head.append(style);
@@ -497,5 +505,84 @@ const SamplerXUI = (() => {
     return e ? `Slice ${e.n + 1} ${noteName(pitch)}` : null;
   }
 
-  return { LANE, LANES, tag, shots, tint, roll, looper, overlay, drag, sliceTools, spectralGroup, heardKey, rows, name };
+  // ------------------------------------------------------------ curves drawn over the recording
+
+  let curve = null, scope = 'slice', full = false; // which is being drawn, and for what
+  const TARGETS = () => ({
+    amp: PitchUI.LEVEL,
+    pitch: { name: 'Pitch', unit: 'st', reach: 24, most: 96, depth: 7, swing: 48 },
+    cutoff: { name: 'Cutoff', unit: 'oct', reach: 4, most: 10, depth: 1, swing: 6 },
+    res: { name: 'Resonance', unit: '', min: -1, most: 1, reach: 1, depth: 0.25, swing: 1, step: 0.01 },
+    pan: { name: 'Pan', unit: '', min: -1, most: 1, reach: 1, depth: 0.5, swing: 1, step: 0.01 },
+  });
+  const CURVE_NAMES = [['amp', 'Amplitude'], ['pitch', 'Pitch'], ['cutoff', 'Cutoff'], ['res', 'Resonance'], ['pan', 'Pan']];
+  const drawing = (s) => !!curve && s.slicing !== 'pads';
+
+  function curveOpen(track) {
+    return kit().button('✎ Curves', () => { curve = 'amp'; showChain(); }, false, 'Draw the envelope and other curves over the waveform');
+  }
+
+  // The chosen curve's editor, with the part of the recording it runs over behind it.
+  function curves(track) {
+    const s = track.sample;
+    if (!drawing(s)) return null;
+    const sliced_ = !!s.slices, mine = sliced_ && scope === 'slice', n = s.sel || 0;
+    const span = (mine && F().span(s, n)) || (sliced_ ? [0, 1] : [s.start ?? 0, s.end ?? 1]);
+    const a = Math.floor(span[0] * s.data.length), long = Math.max(1, ((span[1] - span[0]) * s.data.length * 1000) / s.sr);
+    const holder = () => (mine ? (s.per || (s.per = []))[n] || (s.per[n] = {}) : s);
+    const read = () => (mine ? (s.per || [])[n] : s);
+    const stored = () => (curve === 'amp' ? read()?.env : read()?.curves?.[curve]);
+    const store = (points) => {
+      const h = holder();
+      if (curve === 'amp') { if (points) h.env = points; else delete h.env; return; }
+      if (points) (h.curves || (h.curves = {}))[curve] = points;
+      else if (h.curves) { delete h.curves[curve]; if (!Object.keys(h.curves).length) delete h.curves; }
+    };
+    // What is there before anything is drawn: the knobs' envelope, or a flat line at nothing.
+    const start = () => {
+      if (curve !== 'amp') return [[0, 0, 0], [Math.round(long), 0, 0]];
+      const att = Math.min(long / 2, Math.max(1, (s.attack ?? 0.002) * 1000)), out = [[0, 0, 0], [att, 1, 0]], sus = s.sustain ?? 1;
+      if (sus < 1) out.push([Math.min(long - 1, att + (s.decay ?? 0.6) * 1000), sus, 0]);
+      return [...out, [Math.round(long), sus, 0]];
+    };
+    const note = mine ? Midi.SLICE_BASE + n : s.slices ? Midi.SLICE_BASE : s.root;
+    const underlay = (g, w, h, view) => {
+      const d = s.data, per = (view.span * s.sr) / 1000 / Math.max(1, w - 16);
+      let peak = 0.05;
+      for (let i = a; i < Math.min(d.length, a + (long * s.sr) / 1000); i += 7) peak = Math.max(peak, Math.abs(d[i]));
+      g.fillStyle = Theme.name === 'light' ? 'rgba(120, 230, 160, .55)' : 'rgba(76, 194, 255, .38)';
+      for (let x = 8; x < w - 8; x++) {
+        const from = a + Math.floor((view.from * s.sr) / 1000 + (x - 8) * per);
+        if (from >= d.length || (from - a) * 1000 / s.sr > long) break;
+        let tall = 0;
+        for (let i = from, end = Math.min(d.length, from + Math.max(1, Math.ceil(per))); i < end; i++) tall = Math.max(tall, Math.abs(d[i]));
+        const half = (tall / peak) * (h / 2 - 14);
+        g.fillRect(x, h / 2 - half, 1, Math.max(1, half * 2));
+      }
+    };
+    const editor = PitchUI.editor({
+      target: TARGETS()[curve], key: `sampler:${track.id}:${curve}:${mine ? n : 'all'}`, compact: true, title: '', bpm: () => grid().bpm,
+      end: () => Math.max(long, ...(stored() || []).map((p) => p[0])), underlay,
+      get: () => (stored() || start()).map((p) => p.slice()),
+      set: (points) => { store(points); instrumentMoved(track, note); },
+      done: () => { kit().again(track); },
+      reset: () => { store(null); kit().again(track); },
+      extra: [],
+    });
+    const picks = make('div', { className: 'sxBar' },
+      ...CURVE_NAMES.map(([key, label]) => kit().button(`${label}${(key === 'amp' ? read()?.env : read()?.curves?.[key]) ? ' •' : ''}`, () => { curve = key; showChain(); }, curve === key)),
+      ...(sliced_ ? [kit().button(`Slice ${n + 1}`, () => { scope = 'slice'; showChain(); }, mine, 'The curve of the chosen slice'), kit().button('All slices', () => { scope = 'all'; showChain(); }, !mine, 'One curve for every slice without its own'),
+        kit().button('‹', () => step_(-1), false, 'The slice before'), kit().button('›', () => step_(1), false, 'The slice after')] : []),
+      kit().button(full ? 'Smaller' : 'Full screen', () => { full = !full; showChain(); }, full),
+      kit().button('Close', () => { curve = null; full = false; showChain(); }));
+    function step_(by) {
+      const list = F().ordered(s), i = list.findIndex((o) => o.n === n);
+      s.sel = list[(i + by + list.length) % list.length].n;
+      scope = 'slice';
+      showChain();
+    }
+    return make('div', { className: `sxCurves${full ? ' full' : ''}` }, picks, editor);
+  }
+
+  return { curves, curveOpen, LANE, LANES, tag, shots, tint, roll, looper, overlay, drag, sliceTools, spectralGroup, heardKey, rows, name };
 })();
