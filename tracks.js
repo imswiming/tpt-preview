@@ -1063,13 +1063,8 @@ function showChain() {
   showEq();
   if (typeof parkBandControls === 'function') parkBandControls();
   if (typeof showMapButton === 'function') showMapButton();
-  if (typeof mapDevice === 'function' && mapOpen && !state.selected) { mapOpen = false; showMapButton(); }
-  if (typeof mapDevice === 'function' && mapOpen) {
-    const picked = mapPick && mapPick.fx ? track.fx.findIndex((f) => f.id === mapPick.fx) : -1;
-    box.replaceChildren(...(track.midi ? [instrumentDevice(track)] : []), mapDevice(track),
-      ...(picked < 0 ? [] : [effectDevice(track, track.fx[picked], picked)]));
-    return;
-  }
+  if (typeof mapDevice === 'function' && mapOpen && !state.tracks.length) { mapOpen = false; showMapButton(); }
+  if (typeof mapDevice === 'function' && mapOpen) { box.replaceChildren(mapDevice()); return; }
   const add = AddMenu.effectButton('+ Add effect…', Engine.FX, (type) => {
     const fx = newEffect(type);
     track.fx.push(fx);
