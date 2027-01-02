@@ -30,6 +30,7 @@ function showSelected() {
   $('chainTrack').className = track ? 'on' : '';
   $('chainTrack').textContent = track ? track.name : '';
   showChain();
+  if (typeof NotesView !== 'undefined') NotesView.selected();
   showRoll();
   draw();
 }
@@ -83,7 +84,7 @@ function instrumentDevice(track) {
   return withModulators(track, make('section', { className: `device${sampler || spectral ? ' sampler' : ''}` },
     make('div', { className: 'title', textContent: sampler ? 'Sampler' : spectral ? 'Spectral instrument' : 'Instrument' }),
     make('div', { className: 'body' }, make('label', {}, 'Sound ', pick), ...(sampler ? samplerControls(track) : spectral ? spectralControls(track) : [
-      make('small', { textContent: 'Double-click in the grid under the tracks to add notes. The effects to the right work on what this plays.' })]))));
+      make('small', { textContent: 'Double-click this track\u2019s lane to edit its notes. The effects to the right work on what this plays.' })]))));
 }
 
 // Gives an instrument's device its modulators: the settings with a control there can have one dropped
@@ -1440,7 +1441,9 @@ const rollTrack = () => (state.selected && state.selected.midi ? state.selected 
 // Top row first: the drums by name, or four octaves of keys.
 // Rows with names (drums, slices) rather than keys.
 const named = (track) => track.instrument === 'Drum kit' || track.instrument === 'Eight drum' || (sliced(track) && !BlueNotes.has(track));
-function rollPitches(track) {
+// (The Notes view can fold away the rows with no notes.)
+const rollPitches = (track) => (typeof NotesView === 'undefined' ? allPitches(track) : NotesView.rows(track, allPitches(track)));
+function allPitches(track) {
   if (track.instrument === 'Note slices') return Array.from({ length: 72 }, (_, i) => 96 - i);
   // With blue notes the rows are keys, far enough to hold them and the slices.
   if (BlueNotes.has(track)) {
@@ -1507,6 +1510,10 @@ function showRoll() {
   drawRoll();
 }
 
+// The stretch of time across the roll: the Notes view's own, which scrolls apart from the arrangement.
+const rollView = () => (typeof NotesView === 'undefined' ? state.view : NotesView.view());
+const rollX = (sample, w) => ((sample - rollView().start) / rollView().length) * w;
+
 const rollPicked = new Set(); // the notes selected in the grid
 let rollBox = null; // the selection rectangle being dragged, as fractions of the grid
 
@@ -1523,18 +1530,18 @@ function drawRoll() {
   });
   // Grid lines: the step being drawn on, beats, and bars.
   const step = Math.max(rollStep() || 0.25, 0.0625);
-  if ((step * beatSamples() * w) / state.view.length > 5) {
-    for (let b = Math.ceil(sampleToBeats(state.view.start) / step) * step; beatsToSample(b) < state.view.start + state.view.length; b += step) {
+  if ((step * beatSamples() * w) / rollView().length > 5) {
+    for (let b = Math.ceil(sampleToBeats(rollView().start) / step) * step; beatsToSample(b) < rollView().start + rollView().length; b += step) {
       const bar = Math.abs(b / BAR - Math.round(b / BAR)) < 1e-6, beat = Math.abs(b - Math.round(b)) < 1e-6;
       g.fillStyle = bar ? '#59626f' : beat ? '#3a414c' : '#2b3038';
-      g.fillRect(Math.round(xOf(beatsToSample(b), w)), 0, 1, h);
+      g.fillRect(Math.round(rollX(beatsToSample(b), w)), 0, 1, h);
     }
   }
   g.font = `${10 * ratio}px system-ui`;
   for (const note of track.notes) {
     const row = pitches.indexOf(note.pitch);
     if (row < 0) continue;
-    const x = xOf(beatsToSample(note.start), w), wide = (note.length * beatSamples() * w) / state.view.length;
+    const x = rollX(beatsToSample(note.start), w), wide = (note.length * beatSamples() * w) / rollView().length;
     g.fillStyle = rollPicked.has(note) ? '#ffe0ad' : '#ff9d2e';
     g.globalAlpha = 0.4 + 0.6 * (note.velocity ?? 1); // a softer note is fainter
     g.fillRect(x, row * rh + 1, Math.max(2, wide - 1), rh - 2);
@@ -1551,7 +1558,7 @@ function drawRoll() {
     const gl = note.glide ? Midi.glideOf(track.notes, note) : null;
     if (gl) {
       const from = pitches.indexOf(Math.round(note.pitch + (note.fine || 0) + gl.semis));
-      const ms = (gl.ms / 1000) * state.sr, reach = Math.min((ms * w) / state.view.length, Math.max(2, wide));
+      const ms = (gl.ms / 1000) * state.sr, reach = Math.min((ms * w) / rollView().length, Math.max(2, wide));
       g.strokeStyle = '#4cc2ff';
       g.lineWidth = 2 * ratio;
       g.beginPath();
@@ -1562,11 +1569,6 @@ function drawRoll() {
   }
   if (BlueNotes.has(track)) BlueNotes.draw(g, track, pitches, rh, w, ratio);
   updateRollTools(track);
-  g.fillStyle = '#98a0ab';
-  pitches.forEach((p, i) => {
-    if (drums) g.fillText(rowName(track, p), 4, (i + 0.5) * rh + 3 * ratio);
-    else if (p % 12 === 0) g.fillText(noteName2(p), 4, (i + 1) * rh - 3);
-  });
   if (rollBox) {
     const { x0, y0, x1, y1 } = rollBox, box = [Math.min(x0, x1) * w, Math.min(y0, y1) * h, Math.abs(x1 - x0) * w, Math.abs(y1 - y0) * h];
     g.fillStyle = 'rgba(76, 194, 255, .18)';
@@ -1576,7 +1578,8 @@ function drawRoll() {
     g.strokeRect(...box);
   }
   g.fillStyle = '#fff';
-  g.fillRect(xOf(position(), w), 0, 1, h);
+  g.fillRect(rollX(position(), w), 0, 1, h);
+  if (typeof NotesView !== 'undefined') NotesView.drawn();
 }
 
 // Plays a sound (one channel or two) straight to the speakers. Returns what lets it go early,
@@ -1798,8 +1801,8 @@ function rollPoint(event) {
   const track = rollTrack(), canvas = $('rollCanvas'), box = canvas.getBoundingClientRect();
   const pitches = rollPitches(track), x = event.clientX - box.left;
   const row = Math.max(0, Math.min(pitches.length - 1, Math.floor(((event.clientY - box.top) / box.height) * pitches.length)));
-  const beats = sampleToBeats(state.view.start + (x / box.width) * state.view.length);
-  const perBeat = (beatSamples() * box.width) / state.view.length; // pixels
+  const beats = sampleToBeats(rollView().start + (x / box.width) * rollView().length);
+  const perBeat = (beatSamples() * box.width) / rollView().length; // pixels
   const pitch = pitches[row];
   let hit = -1;
   track.notes.forEach((n, i) => {
@@ -1833,7 +1836,7 @@ function selectNotes(down, p) {
     dragged = true;
     const [x1, y1] = at(e);
     rollBox = { x0, y0, x1, y1 };
-    const beatsAt = (x) => sampleToBeats(state.view.start + x * state.view.length);
+    const beatsAt = (x) => sampleToBeats(rollView().start + x * rollView().length);
     const from = beatsAt(Math.min(x0, x1)), to = beatsAt(Math.max(x0, x1));
     const top = Math.floor(Math.min(y0, y1) * pitches.length), bottom = Math.floor(Math.max(y0, y1) * pitches.length);
     rollPicked.clear();
@@ -1850,7 +1853,7 @@ function selectNotes(down, p) {
       rollPicked.clear();
       // The playback bar moves once it is clear this is not the first half of a double-click
       // (which adds a note and should leave playback where it is).
-      const to = Math.max(0, Math.round(state.view.start + x0 * state.view.length));
+      const to = Math.max(0, Math.round(rollView().start + x0 * rollView().length));
       clearTimeout(rollMove);
       rollMove = setTimeout(() => {
         state.cursor = to;

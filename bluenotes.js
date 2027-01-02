@@ -54,7 +54,7 @@ const BlueNotes = (() => {
     for (const s of all(track)) {
       const row = pitches.indexOf(s.pitch);
       if (row < 0) continue;
-      const x = xOf(beatsToSample(s.start), w), wide = Math.max(3, (s.length * beatSamples() * w) / state.view.length - 1);
+      const x = rollX(beatsToSample(s.start), w), wide = Math.max(3, (s.length * beatSamples() * w) / rollView().length - 1);
       g.fillStyle = picked.has(s.part) ? '#b8e6ff' : '#4cc2ff';
       // In the lower part of its row, so that an orange note on the same row can still be taken hold of.
       g.fillRect(x, row * rh + rh * 0.45, wide, rh * 0.55 - 1);
@@ -68,13 +68,13 @@ const BlueNotes = (() => {
     g.textBaseline = 'top';
     for (const n of track.notes) {
       const row = pitches.indexOf(n.pitch);
-      if (row >= 0 && n.event !== undefined) g.fillText(String(n.event + 1), xOf(beatsToSample(n.start), w) + 2 * ratio, row * rh + 1);
+      if (row >= 0 && n.event !== undefined) g.fillText(String(n.event + 1), rollX(beatsToSample(n.start), w) + 2 * ratio, row * rh + 1);
     }
   }
 
   function under(track, p) {
     if (p.hit >= 0 && p.down < 0.45) return undefined; // the orange note's own part of the row
-    const spare = 4 / ((beatSamples() * $('rollCanvas').getBoundingClientRect().width) / state.view.length);
+    const spare = 4 / ((beatSamples() * $('rollCanvas').getBoundingClientRect().width) / rollView().length);
     return all(track).reverse().find((s) => s.pitch === p.pitch && p.beats >= s.start && p.beats < s.start + Math.max(s.length, spare));
   }
 
@@ -100,7 +100,7 @@ const BlueNotes = (() => {
       hit = { ...hit, part: made.get(hit.part) };
     }
     const step = rollStep(), snap = (v) => (step ? Math.round(v / step) * step : v);
-    const perBeat = (beatSamples() * canvas.getBoundingClientRect().width) / state.view.length;
+    const perBeat = (beatSamples() * canvas.getBoundingClientRect().width) / rollView().length;
     const resize = (hit.start + hit.length - p.beats) * perBeat < 7;
     const group = all(track).filter((s) => picked.has(s.part)).map((s) => ({ ...s, was: s.part }));
     let changed = false;

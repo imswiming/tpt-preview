@@ -15,11 +15,11 @@
     #osk .oskTools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
     #osk .oskTools button { font-size: 12px; padding: 1px 10px; }
     #osk .oskTools small { color: var(--dim); }
-    #osk .piano { position: relative; height: 110px; max-width: 900px; touch-action: none; }
+    #osk .piano { position: relative; height: 110px; touch-action: none; }
     #osk .piano button { position: absolute; top: 0; margin: 0; padding: 0 0 4px; display: flex; align-items: flex-end; justify-content: center; border: 1px solid #000; border-radius: 0 0 4px 4px; font-size: 10px; min-width: 0; }
     #osk .piano .white { height: 100%; background: #e8e8e8; color: #333; }
     #osk .piano .black { height: 62%; background: #17191d; color: #aaa; z-index: 1; }
-    #osk .padGrid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; max-width: 900px; touch-action: none; }
+    #osk .padGrid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; touch-action: none; }
     #osk .padGrid button { height: 53px; overflow: hidden; font-size: 11px; line-height: 1.2; padding: 2px; }
     #osk .padGrid button:disabled { opacity: .35; }
     #osk button.down, #osk .piano button.down { background: #ff9d2e; color: #000; }
@@ -84,6 +84,11 @@
 
   const noteText = (p) => `${['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'][p % 12]}${Math.floor(p / 12) - 1}`;
 
+  // How much fits across: white keys of a playing width, and whole banks of sixteen pads.
+  const wide = () => (panel.clientWidth || window.innerWidth) - 16;
+  const whiteKeys = () => Math.max(15, Math.floor(wide() / 46));
+  const banks = () => Math.max(1, Math.min(6, Math.floor(wide() / 600)));
+
   function padText(track, i) {
     if (!track) return String(i + 1);
     if (track.instrument === 'Drum kit') return Midi.DRUMS[i]?.name || '';
@@ -98,8 +103,11 @@
 
   function piano() {
     const box = make('div', { className: 'piano' });
-    const steps = Array.from({ length: 25 }, (_, i) => i);
     const black = (i) => [1, 3, 6, 8, 10].includes(i % 12);
+    // As many keys up from the first C as fit, ending on a white one, and no higher than a note can be.
+    const steps = [], want = whiteKeys();
+    for (let i = 0, n = 0; n < want && base() + i <= 127; i++) { steps.push(i); if (!black(i)) n++; }
+    while (black(steps[steps.length - 1])) steps.pop();
     const width = 100 / steps.filter((i) => !black(i)).length;
     let whites = 0;
     for (const i of steps) {
@@ -114,9 +122,13 @@
   function padGrid() {
     const box = make('div', { className: 'padGrid' });
     const first = targets()[0];
-    for (let i = 0; i < 16; i++) {
+    const across = banks();
+    if (across > 1) box.style.gridTemplateColumns = `repeat(${8 * across}, minmax(0, 1fr))`;
+    for (let i = 0; i < 16 * across; i++) {
       const text = padText(first, i);
       const pad = make('button', { textContent: text || '–', disabled: !!first && !text });
+      // Each bank keeps its two rows of eight; further banks go on to the right.
+      if (across > 1) Object.assign(pad.style, { gridColumn: Math.floor(i / 16) * 8 + (i % 8) + 1, gridRow: Math.floor((i % 16) / 8) + 1 });
       box.append(playable(pad, (track) => playPad(track, i)));
     }
     return box;
@@ -129,7 +141,7 @@
     if (!shown.open) { releaseAll(); drawn = ''; return; }
     const tracks = targets(), now = mode();
     const names = tracks.map((t) => t.name).join(', ');
-    const signature = JSON.stringify([now, keyOctave, names, now === 'pads' ? Array.from({ length: 16 }, (_, i) => padText(tracks[0], i)) : null]);
+    const signature = JSON.stringify([now, keyOctave, names, now === 'pads' ? Array.from({ length: 16 * banks() }, (_, i) => padText(tracks[0], i)) : whiteKeys()]);
     if (signature === drawn || held.size) return;
     drawn = signature;
     const choose = (value, text) => make('button', { textContent: text, className: now === value ? 'on' : '', onclick: () => { shown.mode = value; keep(); render(); } });
@@ -142,6 +154,7 @@
       now === 'pads' ? padGrid() : piano());
   }
 
+  addEventListener('resize', () => { if (shown.open) setTimeout(render); });
   open.onclick = () => { shown.open = !shown.open; keep(); render(); };
   // Tracks, their MIDI buttons, the pads' sounds and the octave can all change under it.
   for (const type of ['click', 'keyup', 'change', 'drop']) document.addEventListener(type, () => setTimeout(render));

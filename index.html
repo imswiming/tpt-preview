@@ -662,6 +662,38 @@
   .pick > :first-child { border-radius: var(--radius) var(--radius) 0 0; }
   .pick > :last-child { border-radius: 0 0 var(--radius) var(--radius); }
   .lane { border-radius: var(--radius); overflow: clip; }
+  /* The Notes view, in the dock in place of the devices. */
+  #notesView { flex: none; height: min(380px, 48vh); display: flex; gap: 4px; padding: 4px; background: var(--panel); overflow: hidden; }
+  #notesView[hidden], #dock[hidden] { display: none; }
+  #clipCol { flex: none; width: 196px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; padding: 4px 6px; font-size: 11px; border: 1px solid #000; border-radius: var(--radius-s); }
+  #clipCol > * { flex: none; }
+  #clipCol small { color: var(--dim); }
+  #clipCol label { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+  #clipCol input { width: 86px; font-size: 11px; padding: 1px 4px; }
+  #clipCol button, .nvHead button { font-size: 11px; padding: 1px 6px; }
+  #clipCol .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; }
+  #clipCol .grid.four { grid-template-columns: repeat(4, 1fr); }
+  #clipCol button.on, .nvHead button.on, #dockTabs button.on { background: var(--accent); color: #000; }
+  #notesView #rollPanel { flex: 1; min-width: 0; display: flex; flex-direction: column; --gutter: 60px; }
+  #notesView #rollPanel.named { --gutter: 128px; }
+  #notesView #rollPanel[hidden] { display: none; }
+  #rollPanel .strip { flex: none; }
+  .nvRow { flex: none; display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); }
+  .nvHead { display: flex; flex-direction: column; gap: 2px; justify-content: center; font-size: 10px; color: var(--dim); overflow: hidden; }
+  .nvHead select { font-size: 10px; padding: 0; width: 100%; }
+  #rollRuler { display: block; width: 100%; min-width: 0; height: 26px; touch-action: none; cursor: pointer; }
+  #rollScroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+  .nvRow.grid { position: relative; align-items: start; }
+  #rollKeys { display: block; width: 100%; touch-action: none; cursor: pointer; }
+  #rollCanvas { display: block; width: 100%; }
+  .nvRow.vel { border-top: 1px solid #000; }
+  #velCanvas { display: block; width: 100%; min-width: 0; height: 52px; touch-action: none; cursor: ns-resize; background: #15181d; }
+  #nvTime { overflow-x: scroll; overflow-y: hidden; }
+  #nvTime > div { height: 1px; }
+  /* The two little maps at the bottom right of the dock. */
+  #dockFoot { flex: none; display: flex; justify-content: flex-end; gap: 6px; padding: 3px 8px; background: var(--panel); border-top: 1px solid #000; }
+  #dockFoot canvas { height: 24px; width: min(240px, 40vw); background: #15181d; border: 1px solid #000; border-radius: 3px; cursor: pointer; touch-action: none; }
+  #dockFoot canvas[hidden] { display: none; }
 </style>
 <script src="coi.js"></script>
 <script src="zoom.js"></script>
@@ -818,20 +850,6 @@
 <div id="editor" hidden>
   <div class="lane rulerLane"><div class="head"></div><canvas id="ruler" title="Drag: set or resize the loop (right-click clears). Click: move the playback bar. Alt+click: add or remove a hit."></canvas></div>
   <div id="lanes"></div>
-<div id="rollPanel" hidden>
-  <div class="strip">
-    <strong id="rollTitle"></strong>
-    <label>Grid <select id="rollGrid"><option value="1">1 beat</option><option value="0.5">1/8</option><option value="0.25" selected>1/16</option><option value="0.125">1/32</option><option value="0">off</option></select></label>
-    <label title="The selected notes slide to their pitch from the note before them, over this long (0 is off)">Glide <input id="rollGlide" type="number" min="0" max="3000" step="10" value="0" style="width:64px"> ms</label>
-    <label title="How hard the selected notes are struck: what velocity modulators, the drum synths, the granular instrument and patches' Note module take">Velocity <input id="rollVelocity" type="number" min="1" max="100" step="5" value="100" style="width:56px"> %</label>
-    <button id="rollFollow" title="Marks the selected notes as the ones a flanger set to 'only marked notes' follows">Flanger: mark / unmark</button>
-    <button id="rollSpectral" title="Break the selected note's sound into the notes it holds (blue). The orange note moves them all; each can be moved on its own" hidden>Convert to notes</button>
-    <button id="rollPlain" title="Take the blue notes away and play the sample again" hidden>Back to sample</button>
-    <button id="rollClear">Clear notes</button>
-    <small>Double-click to add a note. Drag an empty spot to select, click it to move the playback bar. Drag notes to move them, or a right end to lengthen. Double-click, right-click or Delete removes.</small>
-  </div>
-  <div class="lane"><div class="head"><div class="name">Notes</div></div><canvas id="rollCanvas"></canvas></div>
-</div>
 <div id="curvesPanel" hidden>
   <div class="strip">
     <strong id="curvesTitle"></strong>
@@ -893,8 +911,58 @@
   <button id="chainMaster" class="on" title="The master's own effect chain, on the whole mix">Master</button>
   <button id="chainDevices" title="The devices that work on the whole mix: beat grid, de-flange, equalizer, limiters, widener and the rest">Mix devices</button>
   <button id="chainTrack" hidden></button>
+  <button id="dockNotes" hidden title="The selected track's notes, on a piano roll">Notes</button>
+  <button id="dockDevices" hidden title="The selected track's instrument and effects">Devices</button>
   <button id="mapToggle" hidden title="The selected track's effects as boxes and cables: split the sound into paths, or feed it back">Chain map</button>
   <small>Click a track to see its chain.</small>
+</div>
+<div id="notesView" hidden>
+  <div id="clipCol">
+    <strong>Notes</strong><small id="nvScope"></small>
+    <label title="Where the first note starts (bar.beat.sixteenth); changing it moves the notes">Start <input id="nvStart" type="text"></label>
+    <label title="Where the last note ends; changing it stretches the notes to end there">End <input id="nvEnd" type="text"></label>
+    <label title="From the start to the end (bars.beats.sixteenths); changing it stretches the notes">Length <input id="nvLength" type="text"></label>
+    <button id="nvLoop" title="Play the loop round and round">Loop</button>
+    <label title="Where the loop starts">Position <input id="nvLoopFrom" type="text" placeholder="none"></label>
+    <label title="How long the loop is">Loop length <input id="nvLoopLength" type="text" placeholder="none"></label>
+    <div class="grid">
+      <button data-do="double" title="Twice as long: half speed">×2</button>
+      <button data-do="halve" title="Half as long: double speed">÷2</button>
+      <button data-do="reverse" title="Back to front in time">Reverse</button>
+      <button data-do="invert" class="pitched" title="Upside down in pitch">Invert</button>
+      <button data-do="legato" title="Each note lasts until the next one starts">Legato</button>
+      <button data-do="duplicate" title="A copy straight after, whole bars along">Duplicate</button>
+      <button data-do="random" title="A different velocity for each note">Randomize</button>
+      <button data-do="quantize" title="Starts moved onto the grid">Quantize</button>
+    </div>
+    <small>Transpose (semitones)</small>
+    <div class="grid four">
+      <button data-transpose="-12" class="pitched">-12</button><button data-transpose="-1" class="pitched">-1</button>
+      <button data-transpose="1" class="pitched">+1</button><button data-transpose="12" class="pitched">+12</button>
+    </div>
+  </div>
+<div id="rollPanel" hidden>
+  <div class="strip">
+    <strong id="rollTitle" title="Double-click to add a note. Drag an empty spot to select, click it to move the playback bar. Drag notes to move them, or a right end to lengthen. Double-click, right-click or Delete removes. Ctrl+wheel zooms.">Notes</strong>
+    <label>Grid <select id="rollGrid"><option value="1">1 beat</option><option value="0.5">1/8</option><option value="0.25" selected>1/16</option><option value="0.125">1/32</option><option value="0">off</option></select></label>
+    <label title="The selected notes slide to their pitch from the note before them, over this long (0 is off)">Glide <input id="rollGlide" type="number" min="0" max="3000" step="10" value="0" style="width:64px"> ms</label>
+    <label title="How hard the selected notes are struck: what velocity modulators, the drum synths, the granular instrument and patches' Note module take">Velocity <input id="rollVelocity" type="number" min="1" max="100" step="5" value="100" style="width:56px"> %</label>
+    <button id="rollFollow" title="Marks the selected notes as the ones a flanger set to 'only marked notes' follows">Flanger: mark / unmark</button>
+    <button id="rollSpectral" title="Break the selected note's sound into the notes it holds (blue). The orange note moves them all; each can be moved on its own" hidden>Convert to notes</button>
+    <button id="rollPlain" title="Take the blue notes away and play the sample again" hidden>Back to sample</button>
+    <button id="rollClear">Clear notes</button>
+  </div>
+  <div class="nvRow">
+    <div class="nvHead"><button id="nvFold" title="Show only the rows that have notes">Fold</button><button id="nvScale" title="Shade the rows that are in the track's key and scale">Scale</button></div>
+    <canvas id="rollRuler" title="Drag to set the loop, or pull its ends or middle. Click moves the playback bar. Right-click clears the loop."></canvas>
+  </div>
+  <div id="rollScroll"><div class="nvRow grid"><canvas id="rollKeys"></canvas><canvas id="rollCanvas"></canvas></div></div>
+  <div class="nvRow vel">
+    <div class="nvHead">Velocity<select id="nvScaleKey" hidden></select><select id="nvScaleMode" hidden></select></div>
+    <canvas id="velCanvas"></canvas>
+  </div>
+  <div class="nvRow"><span></span><div id="nvTime"><div></div></div></div>
+</div>
 </div>
 <div id="dock">
   <div id="chain"></div>
@@ -1068,6 +1136,10 @@
     </div>
   </section>
 </div>
+<div id="dockFoot">
+  <canvas id="ovNotes" title="The track's notes. Press or drag to move along them." hidden></canvas>
+  <canvas id="ovChain" title="The devices. Press or drag to move along them."></canvas>
+</div>
 
 <script src="log.js"></script>
 <script src="addmenu.js"></script>
@@ -1159,5 +1231,6 @@
 <script src="playhead.js"></script>
 <script src="spectrumfx.js"></script>
 <script src="menu.js"></script>
+<script src="notesview.js"></script>
 </body>
 </html>

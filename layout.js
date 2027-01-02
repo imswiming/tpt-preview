@@ -3,7 +3,7 @@
 
 const LAYOUT_KEY = 'panel-layout';
 const EDGE = 6; // pixels either side of a border that grab it
-let layout = { heights: {}, order: [], dock: 0 };
+let layout = { heights: {}, order: [], dock: 0, notes: 0 };
 try { layout = { ...layout, ...JSON.parse(localStorage.getItem(LAYOUT_KEY)) }; } catch (e) { /* start afresh */ }
 const keepLayout = () => { try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)); } catch (e) { /* not remembered */ } };
 
@@ -19,8 +19,9 @@ function sizeKey(canvas) {
 const sizes = document.head.appendChild(document.createElement('style'));
 function applySizes() {
   const selector = (key) => (key === 'track' ? '#lanes canvas[data-index]' : key.startsWith('roll-') ? `#rollCanvas.${key}` : `#${key}`);
-  sizes.textContent = Object.entries(layout.heights).map(([key, h]) => `${selector(key)} { height: ${h}px !important; }`).join('\n')
-    + (layout.dock ? `\n#dock { height: ${layout.dock}px; }` : '');
+  sizes.textContent = Object.entries(layout.heights).filter(([key]) => !key.startsWith('roll-')).map(([key, h]) => `${selector(key)} { height: ${h}px !important; }`).join('\n')
+    + (layout.dock ? `\n#dock { height: ${layout.dock}px; }` : '')
+    + (layout.notes ? `\n#notesView { height: ${layout.notes}px; }` : '');
 }
 
 // The graph whose bottom border is under the pointer.
@@ -100,10 +101,12 @@ $('main').addEventListener('pointerdown', (down) => {
 $('dockTabs').addEventListener('pointerdown', (down) => {
   if (down.button !== 0 || down.target.closest('button')) return;
   down.preventDefault();
-  const from = $('dock').getBoundingClientRect().height;
+  // (The Notes view and the devices each keep their own height.)
+  const which = $('notesView').hidden ? 'dock' : 'notes';
+  const from = $(which === 'dock' ? 'dock' : 'notesView').getBoundingClientRect().height;
   document.body.style.cursor = 'row-resize';
   dragging((e) => {
-    layout.dock = Math.round(Math.max(90, Math.min(window.innerHeight - 200, from - (e.clientY - down.clientY))));
+    layout[which] = Math.round(Math.max(which === 'dock' ? 90 : 160, Math.min(window.innerHeight - 200, from - (e.clientY - down.clientY))));
     applySizes();
     redraw();
   }, keepLayout);
@@ -112,7 +115,7 @@ $('dockTabs').addEventListener('pointerdown', (down) => {
 // ------------------------------------------------------------------------ order
 
 // The panels that can change places, under the ruler and above the scroll bar.
-const PANELS = ['lanes', 'rollPanel', 'curvesPanel', 'outputLane', 'spectrumLane', 'gramLane'];
+const PANELS = ['lanes', 'curvesPanel', 'outputLane', 'spectrumLane', 'gramLane'];
 
 function applyOrder() {
   const order = [...layout.order.filter((id) => PANELS.includes(id)), ...PANELS.filter((id) => !layout.order.includes(id))];
