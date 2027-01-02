@@ -3288,17 +3288,17 @@
     const type = b.type === 'lowshelf' ? 'highcut' : b.type === 'highshelf' ? 'lowcut' : b.type;
     return eqSections({ ...b, type, freq, q, gain: /comb|flange|phaser|vowel|tilt/.test(type) ? 18 : 0 }, sr);
   }
-  // A bank listening to a recording, worked out ahead like a follower's levels (one value for each
-  // ENV_BLOCK samples): the level of node `m.node`, or with 0 of whichever rings loudest.
-  function bankLevels(channels, sr, offset, length, m) {
-    const blocks = Math.ceil(length / ENV_BLOCK), out = new Float32Array(blocks), secs = ENV_BLOCK / sr;
+  // The listening part of a bank: each node's filters and follower, a block at a time. `run` takes in
+  // the ENV_BLOCK samples from `from` and gives back how loud each node now is (by node number; 0 for
+  // one that is off, or not `only`). The bank's levels and the live curve on its graph both come from it.
+  function bankDetector(sr, m, only) {
+    const secs = ENV_BLOCK / sr;
     const up = 1 - Math.exp(-secs / Math.max(0.0001, m.attack / 1000)), down = 1 - Math.exp(-secs / Math.max(0.0005, m.release / 1000));
-    const bands = (m.bands || []).filter((b, n) => b.on !== false && (!m.node || n === m.node - 1));
-    const nodes = bands.map((b) => ({ gain: 10 ** ((b.gain || 0) / 20), sections: bankSections(b, sr).map((c) => ({ c, z1: 0, z2: 0 })), held: 0 }));
-    for (let b = 0; b < blocks; b++) {
-      const from = b * ENV_BLOCK - offset;
-      let most = 0;
-      for (const node of nodes) {
+    const nodes = (m.bands || []).map((b, n) => (b.on === false || (only && n !== only - 1) ? null
+      : { gain: 10 ** ((b.gain || 0) / 20), sections: bankSections(b, sr).map((c) => ({ c, z1: 0, z2: 0 })), held: 0 }));
+    return {
+      run: (channels, from) => nodes.map((node) => {
+        if (!node) return 0;
         let peak = 0;
         for (let i = from, end = from + ENV_BLOCK; i < end; i++) {
           let v = i >= 0 && i < channels[0].length ? (channels[0][i] + channels[channels.length - 1][i]) / 2 : 0;
@@ -3312,10 +3312,16 @@
         }
         peak *= node.gain;
         node.held += (peak - node.held) * (peak > node.held ? up : down);
-        most = Math.max(most, node.held);
-      }
-      out[b] = Math.min(1, most * (m.amount ?? 4));
-    }
+        return node.held;
+      }),
+    };
+  }
+  // A bank listening to a recording, worked out ahead like a follower's levels (one value for each
+  // ENV_BLOCK samples): the level of node `m.node`, or with 0 of whichever rings loudest.
+  function bankLevels(channels, sr, offset, length, m) {
+    const blocks = Math.ceil(length / ENV_BLOCK), out = new Float32Array(blocks);
+    const detector = bankDetector(sr, m, m.node);
+    for (let b = 0; b < blocks; b++) out[b] = Math.min(1, Math.max(0, ...detector.run(channels, b * ENV_BLOCK - offset)) * (m.amount ?? 4));
     return out;
   }
   const modSignal = (m, at, sr) => (m.mods && m.mods.length ? modSignal(moved(m, at, sr), at, sr) : m.kind === 'seq' ? seqAt(m, at, sr) : m.kind === 'env' || m.kind === 'resbank' || m.kind === 'physics' ? envAt(m, at) : m.kind === 'hits' ? hitAt(m, at, sr) : m.kind === 'pitch' || m.kind === 'vel' ? pitchAt(m, at, sr) : lfoAt(m, at, sr));
@@ -4803,7 +4809,7 @@
     return v.buffer;
   }
 
-  const api = { autoLive, onAt, onEnvelope, curves, bankSections, bankLevels, seqAt, seqHits, windowed, partValue, modSignal, noteSteps, pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, transientDrive, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, REVERB_MODES, REVERB_PRESETS, REVERB_START, reverbUpgrade, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, withCurves, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, fastLink, fadeGain, lfoFade, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, moved, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, entryAt, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, bandEdited, bandReach, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, shiftTones, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
+  const api = { autoLive, onAt, onEnvelope, curves, bankSections, bankDetector, bankLevels, seqAt, seqHits, windowed, partValue, modSignal, noteSteps, pitchSteps, pitchAt, compressorStream, isHit, hitBand, hitSample, hitEq, hitAt, HIT_BLOCK, quick, CHORDS, RESONATOR_KINDS, BODIES, tunedNotes, hzOfNote, bodyModes, vowelFormants, resonatorStream, bodyStream, formantStream, throughStream, notesAt, NOISE_AHEAD, harmonicMaker, addedLevel, addedRun, transientRun, transientDrive, shiftRun, bandSpan, bandKernel, fft, mono, detectOnsets, alignSingle, alignTracks, cancellation, fixCancellation, matchGain, limit, spectralLimit, spectrumAt, applyEq, estimateGrid, quantize, deflange, widen, stereoStats, spectralReduction, bandShape, harmonicsOf, delayEcho, reverbFx, REVERB_MODES, REVERB_PRESETS, REVERB_START, reverbUpgrade, multibandStream, delayStream, reverbStream, trashStream, trashFx, clipper, clipOne, curveAt, autoValues, withCurves, subLevelStream, subLevel, transientDesign, lfoCycles, noteDelayAt, lfoShape, MOD_SHAPES, fastLink, fadeGain, lfoFade, ENV_BLOCK, envelopeLevels, modValues, bendAt, ahdsr, sourceValue, moved, linkValue, along, back, lfoHeight, triggerAt, bandSplit, bandSplitAll, flangerStream, flanger, FLANGE_SHAPES, TRASH_SHAPES: TRASH.map((s) => s[0]), TRASH_CUSTOM, TRASH_POINTS, trashCurve, entryAt, curveRead, eqResponse, shiftBands, findPositions, SPLITS, CURVE_POINTS, splitBands, stretch, emptyBand, editBand, windowOf, applyBandEdits, bandEdited, bandReach, smoothBand, envelope, remakeHits, analyse, parseWav, encodeWav, eqSections, spectralEq, duckRegions, duckBlock, SHIFT, shiftKernel, shiftStep, freqShift, shiftOf, shiftTones, detectTempo, warp, maximiser, maximize, isDynamic, spectralActs, isDistort, distortTones, tonesOf, toneGains, linearPhaseFir, linearPhaseDesign, LINEAR, distorter, dynamicBand, dynamicNow, dynamicMeter, dynamicPeak, stft: { SIZE, HOP, hann, frame, levels, holdBack, ceilingCurve } };
   api.source = String(dspModule); // for the background worker
   if (typeof module !== 'undefined') module.exports = api;
   else root.DSP = api;

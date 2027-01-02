@@ -9,14 +9,33 @@ const ResBankUI = (() => {
   const node = (tag, props = {}, ...kids) => { const el = Object.assign(document.createElement(tag), props); el.append(...kids); return el; };
   const open = new WeakMap(); // what is kept while a panel is redrawn, by the key it was made with
   const live = new Set();
-  setInterval(() => { for (const el of live) { if (el.isConnected) el.draw(); else if (el.seen) live.delete(el); } }, 80);
+  setInterval(() => { for (const el of live) { if (el.isConnected) el.tick(); else if (el.seen) live.delete(el); } }, 33);
 
   // `get()` the nodes; `set(next, removed)` takes new ones (`removed` is the number of the one taken
   // out, if any); `sound(w)` may give the level in dB at each of w places across, for the backdrop.
-  function editor({ get, set, most, sound, key, picked }) {
+  // `sensed()` may give how loud each node has the input just now (0..1); without it the levels
+  // handed to `ringing` are shown.
+  function editor({ get, set, most, sound, sensed, key, picked }) {
     const kept = (key && open.get(key)) || { picked: 0, big: false, range: 24 };
     if (key) open.set(key, kept);
-    let levels = [];
+    let levels = [], drawn = '', drawnAt = 0;
+    const responses = new Map(); // a node's settings and the width -> its response in dB across
+    function response(b, w) {
+      const name = [b.type, b.freq, b.gain, b.q, b.slope, w].join();
+      let found = responses.get(name);
+      if (found) return found;
+      const sr = 192000, sections = DSP.bankSections(b, sr);
+      found = new Float32Array(w + 1);
+      for (let px = 0; px <= w; px += 1) {
+        const om = (2 * Math.PI * F(px)) / sr, c1 = Math.cos(om), s1 = Math.sin(om), c2 = Math.cos(2 * om), s2 = Math.sin(2 * om);
+        let db = b.gain || 0;
+        for (const [b0, b1, b2, a1, a2] of sections) db += 20 * Math.log10((Math.hypot(b0 + b1 * c1 + b2 * c2, b1 * s1 + b2 * s2) + 1e-12) / (Math.hypot(1 + a1 * c1 + a2 * c2, a1 * s1 + a2 * s2) + 1e-12));
+        found[px] = db;
+      }
+      if (responses.size > 40) responses.clear();
+      responses.set(name, found);
+      return found;
+    }
     const canvas = node('canvas', { className: 'eqDraw', title: 'Drag a resonator. Wheel: its Q. Double-click: add or remove one' });
     const panel = node('div', { className: 'bankNode' });
     const large = node('button', { textContent: 'Large view', onclick: () => { kept.big = !kept.big; size(); draw(); } });
@@ -31,41 +50,60 @@ const ResBankUI = (() => {
 
     function draw() {
       root.seen = root.seen || root.isConnected;
-      const g = canvas.getContext('2d'), sr = 192000, list = get(), w = canvas.width, h = canvas.height;
+      const g = canvas.getContext('2d'), list = get(), w = canvas.width, h = canvas.height;
+      if (sensed) levels = sensed() || [];
+      drawn = state3(list);
+      drawnAt = performance.now();
       g.fillStyle = '#15181d';
       g.fillRect(0, 0, w, h);
       const heard = sound && sound(w);
       if (heard) {
-        g.fillStyle = 'rgba(122, 180, 235, .28)';
+        g.fillStyle = 'rgba(152, 160, 171, .18)'; // (as behind the graphic equalizer)
         g.beginPath();
         g.moveTo(0, h);
         heard.forEach((db, x) => g.lineTo(x, Math.min(h, ((6 - db) / 96) * h)));
         g.lineTo(w, h);
         g.fill();
-        g.strokeStyle = 'rgba(150, 200, 245, .7)';
-        g.lineWidth = 1;
-        g.beginPath();
-        heard.forEach((db, x) => g.lineTo(x, Math.min(h, ((6 - db) / 96) * h)));
-        g.stroke();
       }
       g.fillStyle = '#2a303a';
       for (const f of [100, 1000, 10000]) g.fillRect(X(f), 0, 1, h);
       for (let db = -kept.range + 12; db < kept.range; db += 12) g.fillRect(0, Y(db), w, 1);
       list.forEach((b, n) => {
-        const sections = DSP.bankSections(b, sr);
+        const across = response(b, w);
         g.strokeStyle = b.on === false ? '#555' : colours[n % 8];
         g.globalAlpha = n === kept.picked ? 1 : 0.5;
         g.lineWidth = n === kept.picked ? 2 : 1;
         g.beginPath();
-        for (let px = 0; px <= w; px += 1) {
-          const om = (2 * Math.PI * F(px)) / sr, c1 = Math.cos(om), s1 = Math.sin(om), c2 = Math.cos(2 * om), s2 = Math.sin(2 * om);
-          let db = b.gain || 0;
-          for (const [b0, b1, b2, a1, a2] of sections) db += 20 * Math.log10((Math.hypot(b0 + b1 * c1 + b2 * c2, b1 * s1 + b2 * s2) + 1e-12) / (Math.hypot(1 + a1 * c1 + a2 * c2, a1 * s1 + a2 * s2) + 1e-12));
-          if (px) g.lineTo(px, Y(db)); else g.moveTo(px, Y(db));
-        }
+        for (let px = 0; px <= w; px += 1) { if (px) g.lineTo(px, Y(across[px])); else g.moveTo(px, Y(across[px])); }
         g.stroke();
       });
       g.globalAlpha = 1;
+      // What the nodes are sensing at this moment, drawn the way the graphic equalizer draws what its
+      // spectral bands are doing: a yellow curve filled from the middle line. Each node lifts it by
+      // its level (the top of the graph is full), over the frequencies it listens to.
+      const now = list.map((b, n) => (b.on === false ? 0 : Math.min(1, levels[n] || 0)));
+      if (now.some((v) => v > 0.001)) {
+        const lift = new Float32Array(w + 1);
+        list.forEach((b, n) => {
+          if (!now[n]) return;
+          const across = response(b, w);
+          let top = -Infinity;
+          for (const db of across) top = Math.max(top, db);
+          for (let px = 0; px <= w; px += 1) lift[px] = Math.max(lift[px], now[n] * 10 ** ((across[px] - top) / 20));
+        });
+        const y = (px) => Y(0) - lift[px] * (Y(0) - 3);
+        g.beginPath();
+        g.moveTo(0, Y(0));
+        for (let px = 0; px <= w; px += 1) g.lineTo(px, y(px));
+        g.lineTo(w, Y(0));
+        g.fillStyle = 'rgba(255, 205, 40, .22)';
+        g.fill();
+        g.beginPath();
+        for (let px = 0; px <= w; px += 1) { if (px) g.lineTo(px, y(px)); else g.moveTo(px, y(px)); }
+        g.strokeStyle = '#ffcd28';
+        g.lineWidth = 2;
+        g.stroke();
+      }
       g.lineWidth = 1.5;
       list.forEach((b, n) => {
         const x = X(b.freq), y = Y(b.gain || 0), colour = b.on === false ? '#555' : colours[n % 8];
@@ -78,10 +116,21 @@ const ResBankUI = (() => {
         if (n === kept.picked) { g.strokeStyle = '#fff'; g.stroke(); }
         g.fillStyle = '#c9d1da';
         g.font = '9px system-ui';
-        g.fillText(String(n + 1), x + 8, y - 6);
+        g.fillText(now[n] > 0.001 ? `${n + 1}: ${Math.round(now[n] * 100)}%` : String(n + 1), x + 8, y - 6);
       });
       const b = list[kept.picked];
       if (b) { g.fillStyle = '#8b95a3'; g.font = '10px system-ui'; g.fillText(`${kept.picked + 1}: ${Math.round(b.freq)} Hz, ${(b.gain || 0).toFixed(1)} dB, Q ${(b.q || 1).toFixed(2)}`, 6, 12); }
+    }
+
+    // What the picture depends on, to leave it alone while nothing moves.
+    const state3 = (list) => JSON.stringify([list, kept.picked, kept.range, canvas.width, levels.map((v) => Math.round(v * 200)), typeof position === 'function' ? position() : 0]);
+    function tick() {
+      const box = canvas.getBoundingClientRect();
+      if (document.hidden || !box.width || box.bottom < 0 || box.top > innerHeight || box.right < 0 || box.left > innerWidth) { root.seen = true; return; }
+      if (sensed) levels = sensed() || [];
+      // (The sound behind can be remade with nothing else changing, so now and then regardless.)
+      if (performance.now() - drawnAt < 250 && state3(get()) === drawn) return;
+      draw();
     }
 
     // The chosen node's settings.
@@ -173,6 +222,7 @@ const ResBankUI = (() => {
     };
     root.onpointerdown = (e) => e.stopPropagation();
     root.draw = draw;
+    root.tick = tick;
     root.ringing = (values) => { levels = values; };
     size();
     fill();

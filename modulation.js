@@ -380,8 +380,22 @@ function modList(fx, info, track, refresh) {
         dial('Glide', 'glide', 0, 500, 1, (v) => `${v} ms`, 'Slides from one step to the next; 0 jumps'));
     } else if (m.kind === 'resbank') {
       preview.style.display = 'none';
+      // The same detector the modulator is worked out with, followed along behind the playback bar
+      // (started a little way back whenever the bar jumps or a setting changes).
+      let heard = null;
+      const sensed = () => {
+        const from = listened(track, m);
+        if (!from || !from.audio) return null;
+        const offset = from.offset || 0, size = DSP.ENV_BLOCK, back = Math.round((2 * state.sr) / size), now = Math.floor(position() / size);
+        const made = [offset, m.attack, m.release, m.amount, JSON.stringify(m.bands)].join();
+        if (!heard || heard.audio !== from.audio || heard.made !== made || now < heard.next - 1 || now > heard.next + back) {
+          heard = { audio: from.audio, made, detector: DSP.bankDetector(state.sr, m), next: Math.max(0, now - back), levels: [] };
+        }
+        for (; heard.next <= now; heard.next++) heard.levels = heard.detector.run(from.audio, heard.next * size - offset).map((v) => Math.min(1, v * (m.amount ?? 4)));
+        return heard.levels;
+      };
       const editor = ResBankUI.editor({
-        get: () => m.bands, most: 12, key: m,
+        get: () => m.bands, most: 12, key: m, sensed,
         set: (next, removed) => {
           // (The node listened to keeps its place when one before it goes.)
           if (removed !== undefined && m.node) m.node = m.node === removed + 1 ? 0 : m.node > removed + 1 ? m.node - 1 : m.node;
@@ -392,7 +406,7 @@ function modList(fx, info, track, refresh) {
         },
         sound: (w) => {
           const from = listened(track, m);
-          return from && from.audio ? columnsOf(Frame.analyse(from.audio, state.sr, position(), 4096), w) : null;
+          return from && from.audio ? columnsOf(Frame.analyse(from.audio, state.sr, Math.max(0, position() - (from.offset || 0)), 4096), w) : null;
         },
       });
       editor.style.gridColumn = '1 / -1';
