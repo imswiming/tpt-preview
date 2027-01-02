@@ -1466,7 +1466,20 @@
       const fine = () => (base.bands ? base.bands.some((b) => DSP.quick(b.mods)) : DSP.quick(base.mods));
       // One block of the stage, with the settings for its middle.
       const piece = (n) => {
-        const middle = !base.bands && fine() ? pos + n : pos + n / 2; // (the end, as the export: see there)
+        const middle = !base.bands && !base.table && fine() ? pos + n : pos + n / 2; // (the end, as the export: see there)
+        // Curves on an effect that takes only whole settings: the ones worked out for this level.
+        if (base.table) {
+          const { curves, levels, sets } = base.table;
+          const key = curves.map((c) => Math.round(DSP.curveAt(c.points, middle) * levels)).join();
+          if ((key !== level || moved) && sets[key]) {
+            stage.set(sets[key], level !== null); // faded over, but for the first
+            level = key;
+            moved = false;
+          }
+          pos += n;
+          if (loop && pos >= loop[1]) pos = loop[0] + ((pos - loop[0]) % (loop[1] - loop[0]));
+          return stage.pull(n);
+        }
         const set = base.bands ? { ...base, bands: base.bands.map((b) => (b.mods ? { ...b, ...DSP.modValues(b.mods, middle, sr, b) } : b)) }
           : drivenAt(base, middle);
         stage.set(base.type === 'patch' || base.type === 'glitch' ? { ...set, time: pos / sr } : set, moved);
@@ -1475,14 +1488,18 @@
         if (loop && pos >= loop[1]) pos = loop[0] + ((pos - loop[0]) % (loop[1] - loop[0]));
         return stage.pull(n);
       };
-      const follows = () => (base.bands ? base.bands.some((b) => b.mods) : !!(base.curves || base.mods));
+      let level = null; // which of a table's settings the stage has
+      const follows = () => !!base.table || (base.bands ? base.bands.some((b) => b.mods) : !!(base.curves || base.mods));
       return {
         tap: stage.tap,
         set(settings, glide) {
           const first = !base;
           base = settings;
-          if (first || !follows()) stage.set(settings, glide);
-          else moved = moved || glide;
+          if (base.table) moved = true; // (set as it is pulled, at the level where it has got to)
+          else if (first || !follows()) {
+            level = null;
+            stage.set(settings, glide);
+          } else moved = moved || glide;
         },
         pull(n) {
           if (!follows()) {

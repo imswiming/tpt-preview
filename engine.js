@@ -384,10 +384,49 @@
   const curvedWhole = (fx) => !FX[fx.type].stream && !!fx.auto && fx.auto.some((a) => !a.off && a.points && a.points.length);
   // Switched on and off over the song (its own switch, or its group's): worked out ahead, not live.
   const gates = (fx) => [fx.onAuto, fx.group && fx.group.onAuto].filter((a) => a && !a.off && a.blocks && a.blocks.length);
-  const canLive = (fx, quick) => !!FX[fx.type].live && !gates(fx).length && !curvedWhole(fx) && FX[fx.type].live(fx.params, quick) !== null;
+  // Played all the same where it can be: the stage's settings are worked out beforehand for every level
+  // the curves pass through, and the player picks the one for where it has got to (see curved in
+  // live.js). So a curve being edited is heard at once, without the song being reworked first.
+  const LEVELS = 100;
+  const tables = new WeakMap();
+  function curveStages(fx, quick) {
+    const make = FX[fx.type].live;
+    if (!make) return null;
+    const curves = fx.auto.filter((a) => !a.off && a.points.length), base = settingsOf(fx);
+    const version = JSON.stringify([fx.type, base, curves, !!quick]);
+    const kept = tables.get(fx);
+    if (kept && kept.version === version) return kept.stages;
+    const D = root.DSP || require('./dsp.js');
+    const level = (at) => curves.map((c) => Math.round(D.curveAt(c.points, at) * LEVELS));
+    let stages = [].concat(make(base, quick) || []);
+    const sets = stages.map(() => ({}));
+    const seen = new Set();
+    // False once a level needs other stages than the rest: such an effect is worked out ahead instead.
+    const add = (at) => {
+      const levels = level(at), key = levels.join();
+      if (seen.has(key)) return true;
+      seen.add(key);
+      const flat = curves.map((c, i) => ({ ...c, points: [[0, levels[i] / LEVELS]] }));
+      const made = [].concat(make(D.withCurves(base, flat, 0), quick) || []);
+      if (made.length !== stages.length || made.some((s, i) => s.type !== stages[i].type)) return false;
+      made.forEach((s, i) => { sets[i][key] = s; });
+      return true;
+    };
+    const marks = [...new Set(curves.flatMap((c) => c.points.map((p) => p[0])))].sort((a, b) => a - b);
+    let ok = stages.length > 0 && !stages.some((s) => s.type === 'map') && add(marks[0]);
+    for (let m = 1; ok && m < marks.length; m++) {
+      const a = marks[m - 1], b = marks[m], from = level(a), to = level(b);
+      const steps = Math.max(1, 2 * Math.max(...from.map((v, i) => Math.abs(to[i] - v))));
+      for (let k = 1; ok && k <= steps; k++) ok = add(a + ((b - a) * k) / steps);
+    }
+    stages = ok ? stages.map((s, i) => ({ ...s, table: { curves: curves.map((c) => ({ points: c.points.map((p) => p.slice()) })), levels: LEVELS, sets: sets[i] } })) : null;
+    tables.set(fx, { version, stages });
+    return stages;
+  }
+  const canLive = (fx, quick) => !!FX[fx.type].live && !gates(fx).length && FX[fx.type].live(fx.params, quick) !== null && (!curvedWhole(fx) || !!curveStages(fx, quick));
   function liveStages(fx, quick) {
-    if (curvedWhole(fx) || gates(fx).length) return null;
-    const stages = FX[fx.type].live && FX[fx.type].live(settingsOf(fx), quick);
+    if (gates(fx).length) return null;
+    const stages = curvedWhole(fx) ? curveStages(fx, quick) : FX[fx.type].live && FX[fx.type].live(settingsOf(fx), quick);
     if (!stages) return null;
     const curves = (fx.auto || []).filter((a) => !a.off && a.points.length);
     const mods = [...(fx.mods || []).filter((m) => m.on !== false).map((m) => ({ ...m })), // a copy, with the follower's levels
@@ -701,7 +740,7 @@
     // Effects that can't be played as they go come first in a chain; those after the last of them
     // can, so the page plays them live over the first part's result. That first part is worked out
     // (and kept) on its own, so moving a live effect's knob doesn't work it out again.
-    const splitAt = (fx) => { let cut = 0; fx.forEach((f, i) => { if (gates(f).length || !(FX[f.type] && FX[f.type].live && FX[f.type].live(f.params) !== null)) cut = i + 1; }); return cut; };
+    const splitAt = (fx) => { let cut = 0; fx.forEach((f, i) => { if (!(FX[f.type] && canLive(f))) cut = i + 1; }); return cut; };
     const through = (t, sr, onsets) => {
       const fx = (t.fx || []).filter((f) => f.on);
       if (!fx.length) return t.processed;

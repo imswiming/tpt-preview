@@ -1041,7 +1041,8 @@ function play(from = state.cursor, waited = false) {
   }
   const plan = canPlayLive ? playablePlan() : null;
   // The head is still being worked out: play as soon as it is, unless something is playing already.
-  if (canPlayLive && !plan && !waited) {
+  // (Where that takes a while, the last finished mix is played at once, and faded over when it is done.)
+  if (canPlayLive && !plan && !waited && !(renderMs > 500)) {
     if (!source) {
       showWaiting(true);
       settled().then(() => { showWaiting(false); if (!source) play(from, true); });
@@ -1049,7 +1050,8 @@ function play(from = state.cursor, waited = false) {
     }
   }
   const was = source;
-  if (was) { was.onended = null; stop(15); } else heardAt = null; // starting from stopped: nothing to move
+  // (A player takes a moment to start where a finished mix was playing: that is faded out the slower.)
+  if (was) { was.onended = null; stop(plan && !was.live ? 80 : 15); } else heardAt = null; // starting from stopped: nothing to move
   // A few milliseconds of fade-in so restarting while a slider moves doesn't click.
   const fade = audioContext.createGain();
   fade.gain.setValueAtTime(0, audioContext.currentTime);
