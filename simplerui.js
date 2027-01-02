@@ -253,7 +253,10 @@ const SimplerUI = (() => {
   function draw(canvas, track) {
     const s = track.sample;
     if (!canvas.clientWidth) return;
-    const { g, w, h } = fit(canvas), d = window.devicePixelRatio || 1, n = s.data.length, top = 13 * d, mid = (h + top) / 2, half = (h - top) / 2;
+    const { g, w: wide, h } = fit(canvas), d = window.devicePixelRatio || 1, n = s.data.length, top = 13 * d, mid = (h + top) / 2, half = (h - top) / 2;
+    // (Zoomed in, the whole sound is drawn wider than the canvas and the part in view slid into it.)
+    const v = waveView(s.data), w = wide / v.span;
+    g.setTransform(1, 0, 0, 1, -v.from * w, 0);
     g.fillStyle = laneColour();
     g.fillRect(0, 0, w, h);
     // Beats at the song's tempo, counted from where the sound starts.
@@ -355,9 +358,10 @@ const SimplerUI = (() => {
     const again_ = () => draw(canvas, track);
     redraw = again_;
     const place = (e) => {
-      const box = canvas.getBoundingClientRect();
-      return { x: Math.max(0, Math.min(1, (e.clientX - box.left) / box.width)), y: (e.clientY - box.top) / box.height, near: 7 / box.width, width: box.width };
+      const box = canvas.getBoundingClientRect(), v = waveView(s.data);
+      return { x: Math.max(0, Math.min(1, v.from + ((e.clientX - box.left) / box.width) * v.span)), y: (e.clientY - box.top) / box.height, near: (7 / box.width) * v.span, width: box.width / v.span };
     };
+    waveZoom(canvas, s.data, again_);
     const inside = (x) => SamplerFx.ordered(s).find((o) => x >= o.at[0] && x < o.at[1]);
     // The slice edge under the pointer: a start (which carries the end before it) or an end alone.
     const edgeAt = (x, y, near, alone) => {

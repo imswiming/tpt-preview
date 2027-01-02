@@ -49,6 +49,35 @@ function middleDrag(element, down, view, set, over = element) {
   });
 }
 
+// A sampler's waveform zooms and pans too (the part in view is { from, span } of the sound, 0 to 1):
+// the middle button as above, the wheel about the pointer, Shift+wheel along.
+const waveViews = new WeakMap();
+const waveView = (data) => waveViews.get(data) || { from: 0, span: 1 };
+function setWaveView(data, from, size) {
+  const span = Math.max(Math.min(1, Math.max(1 / 64, 64 / data.length)), Math.min(1, size));
+  waveViews.set(data, { from: Math.max(0, Math.min(1 - span, from)), span });
+}
+function waveZoom(canvas, data, repaint) {
+  const set = (from, span) => { setWaveView(data, from, span); repaint(); };
+  canvas.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
+  canvas.addEventListener('pointerdown', (down) => {
+    if (down.button !== 1) return;
+    down.preventDefault();
+    down.stopPropagation();
+    middleDrag(canvas, down, () => waveView(data), set);
+  });
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const v = waveView(data), box = canvas.getBoundingClientRect(), f = (e.clientX - box.left) / (box.width || 1);
+    if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) set(v.from + Math.sign(e.deltaX || e.deltaY) * v.span * 0.15, v.span);
+    else {
+      const span = v.span * (e.deltaY > 0 ? 1.3 : 1 / 1.3);
+      set(v.from + f * (v.span - span), span);
+    }
+  }, { passive: false });
+}
+
 (() => {
   const canvas = $('ovSong');
   const GRIP = 6; // pixels either side of the box's edge that take hold of it

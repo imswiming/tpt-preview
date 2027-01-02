@@ -330,6 +330,7 @@ function placeStrip() {
   if (!bar) { strip?.remove(); return; }
   if (!strip) {
     strip = make('div', { id: 'autoStrip' });
+    strip.addEventListener('wheel', (e) => { if (!e.ctrlKey && Math.abs(e.deltaY) > Math.abs(e.deltaX) && !e.target.closest('.knob, input, select')) strip.scrollLeft += e.deltaY; }, { passive: true });
     $('dock').before(strip);
   }
   if (strip.firstChild !== bar) strip.replaceChildren(bar);
@@ -426,8 +427,13 @@ document.head.append(Object.assign(document.createElement('style'), { textConten
   .autoOverWrap > canvas.autoOver { position: absolute; left: 0; width: 100%; pointer-events: auto; cursor: crosshair; touch-action: none; }
   .autoOver:focus { outline: none; }
   .lane.automating > .autoPanel { grid-row: 2; }
-  #autoStrip { flex: none; max-height: 30vh; overflow: auto; padding: 3px 4px; background: var(--panel); border-top: 1px solid var(--line); }
-  #autoStrip .autoBar { margin: 0; padding: 0; font-size: 11px; display: flex; flex-direction: column; gap: 3px; }
+  body:has(#layerStrip) #autoStrip { display: none; } /* (a clip being drawn on has the tools) */
+  /* One line, whatever is picked: it scrolls sideways where the window is too narrow. */
+  #autoStrip { flex: none; height: 36px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; padding: 0 6px; background: var(--panel); border-top: 1px solid var(--line); }
+  #autoStrip .autoBar { width: max-content; min-width: 100%; height: 100%; margin: 0; padding: 0; background: none; font-size: 11px; display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 12px; white-space: nowrap; }
+  #autoStrip .autoBar > .bar { flex: none; flex-wrap: nowrap; justify-content: flex-start; margin: 0; }
+  #autoStrip .autoBar .seg { flex-wrap: nowrap; }
+  #autoStrip .autoBar .knob, #autoStrip .autoBar .knob svg { width: 20px; height: 20px; }
   .autoBar > .bar.autoLayers { min-height: 0; }
   .autoBar > .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin: 0; }
   .autoBar button, .autoBar select { font-size: 11px; padding: 0 5px; }
@@ -533,6 +539,8 @@ function editCurve(canvas, drawn) {
   const el = PitchUI.editor({
     key: 'automation', get: read, set: write, target, canvas, view, bare: true, free: true, selection, title: '', compact: true, extra,
     done: () => { audioChanged(); draw(); },
+    // Places in the song, as bar.beat.
+    where: (ms) => { const beats = sampleToBeats(ms / per()); return `${Math.floor(beats / 4) + 1}.${Math.floor((beats % 4) * 100) / 100 + 1}`; },
     bpm: () => Number($('bpm').value) || 120,
     longest: Math.max(1, length() * per()),
     snap: (ms, e) => snapAt(canvas, e) * per(),

@@ -43,7 +43,8 @@ const SliceUI = (() => {
 
   function draw(canvas, s) {
     if (!canvas.clientWidth) return;
-    const { g, w, h, ratio } = fit(canvas), long = seconds(s), x = (t) => (t / long) * w;
+    const { g, w: wide, h, ratio } = fit(canvas), v = waveView(s.data), w = wide / v.span, long = seconds(s), x = (t) => (t / long) * w;
+    g.setTransform(1, 0, 0, 1, -v.from * w, 0); // (the part in view, slid into the canvas)
     g.fillStyle = laneColour();
     g.fillRect(0, 0, w, h);
     g.fillStyle = 'rgba(152, 160, 171, .7)';
@@ -68,9 +69,11 @@ const SliceUI = (() => {
 
   // Click: add a place. Drag one: move it. Drag its right end: its length. Shift+drag: all of them.
   function handle(canvas, track, redraw) {
-    const time = (e) => Math.min(1, Math.max(0, (e.clientX - canvas.getBoundingClientRect().left) / canvas.clientWidth)) * seconds(track.sequence);
+    const view = () => waveView(track.sequence.data);
+    const time = (e) => Math.min(1, Math.max(0, view().from + ((e.clientX - canvas.getBoundingClientRect().left) / canvas.clientWidth) * view().span)) * seconds(track.sequence);
+    waveZoom(canvas, track.sequence.data, redraw);
     const under = (t) => {
-      const s = track.sequence, long = seconds(s), near = (6 / canvas.clientWidth) * long;
+      const s = track.sequence, long = seconds(s), near = (6 / canvas.clientWidth) * long * view().span;
       for (let i = s.picks.length - 1; i >= 0; i--) {
         const p = s.picks[i], into = ((((t - p.at - s.shiftMs / 1000) % long) + long + near) % long) - near;
         if (into >= -near && into <= p.ms / 1000 + near) return { i, into, edge: Math.abs(into - p.ms / 1000) < near };
@@ -82,6 +85,7 @@ const SliceUI = (() => {
       if (found) { changed(track, { picks: track.sequence.picks.filter((_, i) => i !== found.i) }); showChain(); }
     };
     canvas.onpointerdown = (down) => {
+      if (down.button) return;
       const s = track.sequence, t0 = time(down), found = under(t0), all = down.shiftKey;
       if (!found && !all) {
         if (down.detail > 1) return;

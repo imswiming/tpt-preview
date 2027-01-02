@@ -810,7 +810,9 @@
   .wvRow { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; font-size: 11px; }
   .wvRow[hidden] { display: none; }
   /* Drawing on a clip in the arrangement: the tools above the devices, a see-through canvas on the lane. */
-  #layerStrip { flex: none; display: flex; flex-direction: column; gap: 3px; padding: 4px; background: var(--panel); border-top: 1px solid var(--line); }
+  #layerStrip { flex: none; display: flex; gap: 12px; align-items: center; height: 36px; padding: 0 6px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; white-space: nowrap; background: var(--panel); border-top: 1px solid var(--line); }
+  #layerStrip > .wvRow { flex: none; flex-wrap: nowrap; }
+  #layerStrip > #wvShape { padding: 1px 6px; }
   #layerStrip button, #layerStrip select { font-size: 11px; padding: 1px 6px; }
   #layerStrip button.on { background: var(--accent); color: #000; }
   #layerStrip input[type="range"] { width: 70px; vertical-align: middle; }

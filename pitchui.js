@@ -438,7 +438,9 @@ const PitchUI = (() => {
         notes.onchange = () => { lfoSet({ beats: Number(notes.value) }); settled(); };
       }
       row.replaceChildren(
-        make('strong', { textContent: `${lfo ? 'LFO' : next ? 'Line' : 'Held'} from ${+round(p[0]).toFixed(3)} ms${next ? ` to ${+round(next[0]).toFixed(3)} ms` : ''}` }),
+        // (Two points at one time are a step, not a line from there to there.)
+        make('strong', { textContent: opts.where ? (next && next[0] - p[0] < 1 ? `Step at ${opts.where(p[0])}` : `${lfo ? 'LFO' : next ? 'Line' : 'Held'} ${opts.where(p[0])}${next ? ` – ${opts.where(next[0])}` : ''}`)
+          : `${lfo ? 'LFO' : next ? 'Line' : 'Held'} from ${+round(p[0]).toFixed(3)} ms${next ? ` to ${+round(next[0]).toFixed(3)} ms` : ''}` }),
         ...[[next ? 'Start' : 'Value', p[1], i], ...(next ? [['End', next[1], i + 1]] : [])].map(([label, v, j]) => (single ? slide(label, v, least, most, fine, st, (x) => level(j, x)) : number(label, v, least, reach(), (x) => level(j, x)))),
         ...(lfo ? [
           make('div', { className: 'seg' }, ...B.LFO_SHAPES.map((name, n) => make('button', { textContent: name, className: n === lfo.shape ? 'on' : '', onclick: () => { lfoSet({ shape: n }); settled(); } }))),

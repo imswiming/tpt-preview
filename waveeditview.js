@@ -733,16 +733,20 @@ const WaveView = (() => {
     const at = (e) => { const r = mini.getBoundingClientRect(); return ((e.clientX - r.left) / r.width) * total(); };
     const press = at(down), near = (6 / mini.getBoundingClientRect().width) * total(), [a, b] = view;
     const edge = Math.min(Math.abs(press - a), Math.abs(press - b)) > near ? '' : Math.abs(press - a) < Math.abs(press - b) ? 'from' : 'to';
-    const held = press >= a && press <= b ? press - a : (b - a) / 2;
-    const least = Math.min(24, total());
-    const go = (e) => {
-      const to = at(e);
-      if (edge === 'from') { const from = clamp(to, 0, b - least); look(from, b - from); }
-      else if (edge === 'to') look(a, Math.min(to, total()) - a);
-      else look(to - held, view[1] - view[0]);
-    };
-    drag(go, () => {});
-    if (!edge) go(down);
+    const least = Math.min(24, total()), box = mini.getBoundingClientRect(), left = down.button === 0;
+    const f = clamp((press - a) / (b - a || 1), 0, 1);
+    // A press outside the box brings the box there; then, like the Song's strip, sideways moves it
+    // and up and down zooms (either button). The box's own edges are pulled with the left one.
+    if (left && !edge && (press < a || press > b)) look(press - (b - a) / 2, b - a);
+    stripDrag(mini, down, (dx, dy) => {
+      const per = total() / (box.width || 1), [from, to] = view, span = to - from;
+      if (left && edge === 'from') look(clamp(from + dx * per, 0, to - least), to - clamp(from + dx * per, 0, to - least));
+      else if (left && edge === 'to') look(from, Math.max(least, Math.min(total(), to + dx * per) - from));
+      else {
+        const next = span * stripZoom(dy);
+        look(from + f * span + dx * per - f * next, next);
+      }
+    });
   }
 
   // ------------------------------------------------------------------- picture

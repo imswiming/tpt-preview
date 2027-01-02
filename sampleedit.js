@@ -34,7 +34,9 @@ const SampleEdit = (() => {
     let peak = 0;
     function draw() {
       if (!canvas.clientWidth) return;
-      const { g, w, h } = fit(canvas), n = o.data.length;
+      const { g, w: wide, h } = fit(canvas), n = o.data.length;
+      const v = waveView(o.data), w = wide / v.span; // (the part in view, slid into the canvas)
+      g.setTransform(1, 0, 0, 1, -v.from * w, 0);
       if (!peak) { peak = 1e-9; for (const v of o.data) peak = Math.max(peak, Math.abs(v)); }
       g.fillStyle = laneColour();
       g.fillRect(0, 0, w, h);
@@ -64,12 +66,14 @@ const SampleEdit = (() => {
       }
     }
 
+    waveZoom(canvas, o.data, draw);
     canvas.onpointerdown = (down) => {
       if (down.button) return;
       down.preventDefault();
       const box = canvas.getBoundingClientRect();
-      const at = (e) => clamp((e.clientX - box.left) / (canvas.clientWidth || box.width), 0, 1);
-      const x = at(down), near = 9 / (canvas.clientWidth || box.width), y = (down.clientY - box.top) / (box.height || 1);
+      const v = waveView(o.data);
+      const at = (e) => clamp(v.from + ((e.clientX - box.left) / (canvas.clientWidth || box.width)) * v.span, 0, 1);
+      const x = at(down), near = (9 / (canvas.clientWidth || box.width)) * v.span, y = (down.clientY - box.top) / (box.height || 1);
       let what = null;
       if (o.loop.get() && y < 0.75) {
         const marks = [['loopStart', onWave(get('loopStart'))], ['loopEnd', onWave(get('loopEnd'))]];
