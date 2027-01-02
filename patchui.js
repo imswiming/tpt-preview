@@ -17,6 +17,13 @@ const PatchUI = (() => {
   function edit(change, redraw = false) {
     const next = { ...open.patch(), modules: open.patch().modules.map((m) => ({ ...m, params: { ...m.params } })), cables: open.patch().cables.slice() };
     change(next);
+    // A knob whose last cable has gone forgets the range the cable moved it over, so that nothing of
+    // the modulation stays behind, or comes back with the next cable.
+    for (const c of open.patch().cables) {
+      if (typeof c.to[1] !== 'string' || c.to[1] === 'lr' || next.cables.some((x) => x.to[0] === c.to[0] && x.to[1] === c.to[1])) continue;
+      const m = next.modules.find((x) => x.id === c.to[0]);
+      if (m) delete m.params[`~${c.to[1]}`];
+    }
     const moved = follow(next);
     open.set(next);
     open.changed();
@@ -190,6 +197,14 @@ const PatchUI = (() => {
         e.preventDefault();
         e.stopImmediatePropagation();
         if (e.key === 'Escape') select(null); else removeChosen();
+        return;
+      }
+      // With a knob's range bar up (its socket or scope may not be what was last pressed), Delete
+      // takes away what moves that knob.
+      if (!many.size && !menu && !typing && chosen && (e.key === 'Delete' || e.key === 'Backspace') && moving(chosen.id, chosen.key)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        unmodulate(chosen.id, chosen.key);
         return;
       }
       if (many.size && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && ['delete', 'backspace', 'm', 'escape'].includes(e.key.toLowerCase())) {
@@ -682,6 +697,12 @@ const PatchUI = (() => {
           scope();
           return;
         }
+        // A click on a knob's socket picks its cable, so that Delete is about it.
+        if (!out && typeof i === 'string' && i !== 'lr' && Math.hypot(ev.clientX - began[0], ev.clientY - began[1]) < 5) {
+          const cable = open.patch().cables.find((x) => x.to[0] === id && x.to[1] === i);
+          if (cable) select(cable);
+          return;
+        }
         const over = under_(ev.clientX, ev.clientY, '.port');
         const onKnob = out && under_(ev.clientX, ev.clientY, '[data-knob]');
         if (!over && onKnob) {
@@ -1114,7 +1135,19 @@ const PatchUI = (() => {
     const def = Modular.MODULES[m.type], c = def.params.find((p) => p.key === chosen.key);
     bar.replaceChildren(make('strong', { textContent: `${def.name} · ${c.label}` }),
       ...rangeControls(m, c, cabled(patch, m.id, c.key) ? null : assignOf(patch, m.id, c.key)),
-      make('button', { textContent: '✕', title: 'Close', onclick: () => { chosen = null; rangeBar(); } }));
+      make('button', { textContent: 'Remove', className: 'unmodulate', title: 'Stop this knob being moved: takes the cable, or the macro, off it (Delete)', onclick: () => unmodulate(m.id, c.key) }),
+      make('button', { textContent: 'Close', title: 'Put this bar away; the knob goes on being moved', onclick: () => { chosen = null; rangeBar(); } }));
+  }
+  const moving = (id, key) => cabled(open.patch(), id, key) || !!assignOf(open.patch(), id, key);
+  // Takes off a knob whatever moves it: its cables, and any macro knob or pad.
+  function unmodulate(id, key) {
+    chosen = null;
+    chosenCable = null;
+    edit((p) => {
+      p.cables = p.cables.filter((x) => x.to[0] !== id || x.to[1] !== key);
+      if (p.assign) p.assign = p.assign.filter((a) => a.to[0] !== id || a.to[1] !== key);
+    }, true);
+    rangeBar();
   }
   // The controls for how a knob is moved: by a cable's signal, or (`on`) by a macro knob or pad,
   // whose signal runs from 0 to 1.
@@ -1208,6 +1241,7 @@ const PatchUI = (() => {
     document.querySelectorAll('.modMenu').forEach((el) => el.remove());
     const menu = make('div', { className: 'modMenu' });
     const item = (text, run) => menu.append(make('button', { textContent: text, onclick: () => { menu.remove(); run(); } }));
+    if (cabled(open.patch(), id, key)) item('Remove the cable from this knob', () => unmodulate(id, key));
     const on = (open.patch().assign || []).find((a) => a.to[0] === id && a.to[1] === key);
     if (on) item(`Take off ${macroName(on.from)}`, () => edit((p) => { p.assign = p.assign.filter((a) => a.to[0] !== id || a.to[1] !== key); }, true));
     // A macro can't turn a knob that a cable is turning.
