@@ -683,6 +683,8 @@ function editCurve(canvas, drawn) {
     color: () => (layer ? { line: '#6fd3c1' } : entry.layers?.length ? { line: 'rgba(255, 157, 46, .45)' } : entry.off ? { line: '#6b7380', fill: drawn.over ? 'rgba(107, 115, 128, .25)' : null } : { line: '#ff9d2e', fill: drawn.over ? 'rgba(255, 157, 46, .25)' : null }),
     underlay: (g, w, h) => underCurve(g, w, h, drawn, layer),
     mark: () => (source ? position() : state.cursor) * per(),
+    // Everything else the picture shows.
+    stamp: () => [entry, layerOf(entry), state.view.start, state.view.length, grid(), state.sr, Theme.name, drawn.over && drawn.others().map((a) => (a.curve ? a.curve.entry.points : a.onoff.get()?.blocks))],
   });
   el.querySelector('.bar').after(layerBar(entry, now));
   // Delete and the arrows are the curve's after a press on it (or on its tools), until one elsewhere.
@@ -779,7 +781,7 @@ function drawAuto() {
   follow();
   for (const [canvas, { entry, readout, now, knob, editor }] of autoCanvases) {
     if (!canvas.isConnected) { autoCanvases.delete(canvas); continue; }
-    editor.repaint();
+    if (Frame.visible(canvas, draw)) editor.repaint();
     // What the setting is at the playback bar.
     const value = DSP.autoValues([entry], source ? position() : state.cursor)[entry.key];
     if (readout) readout.textContent = settingText(entry, value === undefined ? now() : value);

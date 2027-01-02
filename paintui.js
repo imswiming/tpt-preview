@@ -58,12 +58,16 @@ const PaintUI = (() => {
   }
   // The real thing, beside the painting: the spectrogram of the sound as it is made, through the
   // track's effects, on the same pitch and time scale and in the same colours.
-  let realOn = true, realBox = null, realCanvas = null, realHead = null, realTimer = null;
+  let realOn = true, realBox = null, realCanvas = null, realHead = null, realTimer = null, realRun = 0;
   function realLater() {
     clearTimeout(realTimer);
-    if (realOn) realTimer = setTimeout(() => { try { real(); } catch (e) { console.error(e); realBox.dataset.note = 'Could not be worked out.'; } }, 250);
+    realRun++; // (one still being worked out is of the sound as it was)
+    if (realOn) realTimer = setTimeout(() => real().catch((e) => { console.error(e); realBox.dataset.note = 'Could not be worked out.'; }), 250);
   }
-  function real() {
+  // A few columns at a time, letting the mouse and keys be answered between them: all at once, it held
+  // the page up after every stroke.
+  async function real() {
+    const run = realRun;
     if (!panel || panel.hidden || !realOn) return;
     const s = spec(), sr = state.sr || 48000, bpm = grid().bpm, L = Math.round(P.length(s, bpm) * sr);
     const own = P.bounded(s) ? P.loopBuffer(s, sr, bpm) : null;
@@ -72,7 +76,13 @@ const PaintUI = (() => {
     if (chain.length) sound = Engine.applyChain(DSP, [sound], sr, chain, [])[0];
     const N = 4096, level = 10 ** ((s.gainDb || 0) / 20), g = realCanvas.getContext('2d'), img = g.createImageData(W, H);
     const re = new Float64Array(N), im = new Float64Array(N), mag = new Float32Array(N / 2);
+    let since = performance.now();
     for (let x = 0; x < W; x++) {
+      if (performance.now() - since > 8) {
+        await nextTask();
+        if (run !== realRun || !panel || panel.hidden || !realOn) return;
+        since = performance.now();
+      }
       const from = Math.round(((x + 0.5) / W) * L) - N / 2;
       for (let i = 0; i < N; i++) { re[i] = (sound[from + i] || 0) * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N)); im[i] = 0; }
       DSP.fft(re, im);

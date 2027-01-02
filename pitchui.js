@@ -94,8 +94,25 @@ const PitchUI = (() => {
       return ms <= from ? heard(points, ms) : ms - from >= r ? 0 : heard(points, ms) * (1 - C.bend((ms - from) / r, opts.tail.bend()));
     };
 
+    let still = null; // the picture but for the playback bar, kept while nothing in it changes
+    const mark = (g, h) => { const now = opts.mark?.(); if (now !== null && now !== undefined) { g.fillStyle = '#fff'; g.fillRect(Math.round(X(now)), 0, 1, h); } };
     const paint = () => {
       if (!canvas.clientWidth || (opts.bare && window.sizingTracks)) return;
+      // (Redrawing a long curve took tens of ms a lane, on every frame of anything being dragged.)
+      let key = null;
+      if (opts.stamp) {
+        const { w, h } = size();
+        key = JSON.stringify([w, h, window.devicePixelRatio, shownView(), state_, get(), opts.selection?.get(), picks && [[...picks.nodes], [...picks.segs]], pulling, opts.stamp()]);
+        if (still?.key === key) {
+          const g = canvas.getContext('2d');
+          g.setTransform(1, 0, 0, 1, 0, 0);
+          g.clearRect(0, 0, canvas.width, canvas.height);
+          g.drawImage(still.copy, 0, 0);
+          g.setTransform(window.devicePixelRatio || 1, 0, 0, window.devicePixelRatio || 1, 0, 0);
+          mark(g, h);
+          return;
+        }
+      }
       const ratio = window.devicePixelRatio || 1, { w, h } = size(), g = canvas.getContext('2d'), points = get(), v = shownView();
       if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) { canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio); }
       g.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -126,7 +143,8 @@ const PitchUI = (() => {
       g.strokeStyle = ink.line;
       g.lineWidth = opts.bare ? 2 : 1.4;
       g.beginPath();
-      for (let x = px; x <= w - px; x += 0.2) {
+      const fine = opts.height || points.some((p) => p[3]) ? 0.2 : 1; // (only an LFO needs looking at that closely)
+      for (let x = px; x <= w - px; x += fine) {
         const y = Y(shown(points, v.from + ((x - px) / (w - 2 * px)) * v.span));
         if (x === px) g.moveTo(x, y); else g.lineTo(x, y);
       }
@@ -195,8 +213,15 @@ const PitchUI = (() => {
           g.stroke();
         }
       }
-      const now = opts.mark?.();
-      if (now !== null && now !== undefined) { g.fillStyle = '#fff'; g.fillRect(Math.round(X(now)), 0, 1, h); }
+      if (key && canvas.width && canvas.height) {
+        const copy = still?.copy || document.createElement('canvas');
+        if (copy.width !== canvas.width || copy.height !== canvas.height) { copy.width = canvas.width; copy.height = canvas.height; }
+        const c = copy.getContext('2d');
+        c.clearRect(0, 0, copy.width, copy.height);
+        c.drawImage(canvas, 0, 0);
+        still = { key, copy };
+      }
+      mark(g, h);
     };
     // The stretch's own line, without any LFO on it.
     const line = (points, i, ms) => C.line(points, i, wrap() && ms < points[0][0] ? ms + wrap() : ms, wrap());
