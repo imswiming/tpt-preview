@@ -467,7 +467,7 @@ function mapDevice(track) {
 window.addEventListener('keydown', (e) => {
   const map = document.querySelector('.device.map');
   if (!map || e.target.matches?.('textarea, select, input:not([type=range]):not([type=checkbox])')) return;
-  if ([...document.querySelectorAll('#patchPanel, #patchMenu, #shatterPanel, #beatPanel, #cloudPanel, #resynthPanel, #paintPanel')].some((el) => el.getClientRects().length)) return;
+  if ([...document.querySelectorAll('#patchPanel, #patchMenu, #shatterPanel, #beatPanel, #cloudPanel, #resynthPanel, #paintPanel, .spectrumFull')].some((el) => el.getClientRects().length)) return;
   map.mapKey(e);
 }, true);
 

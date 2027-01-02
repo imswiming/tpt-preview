@@ -3,13 +3,13 @@
 // While playing, the live player hands over what goes through it (see STAGES.spectrum in live.js).
 // Otherwise, and where that part of the chain is worked out ahead, it is worked out round the
 // playback bar, as the other effects' pictures are (fxWindow in fxview.js). Either can be pinned to
-// the right-hand end of the chain, where it stays while the chain scrolls.
+// the right-hand end of the chain, where it stays while the chain scrolls, or opened full screen.
 'use strict';
 
 const SpectrumFx = (() => {
   const kept = new Map(); // fx.id -> { view, peaks, dry, dryFor, drawn }
   const SIZES = [2048, 4096, 8192, 16384], RANGES = [48, 60, 84, 102, 120], TOP = 6;
-  let timer = 0;
+  let timer = 0, big = null; // big: the one opened full screen, if any
   const of = (fx) => kept.get(fx.id) || (kept.set(fx.id, { view: { fx }, peaks: null }), kept.get(fx.id));
 
   // A chain under one drum, slice or pad is worked into the track's audio, so what goes into it is
@@ -50,7 +50,7 @@ const SpectrumFx = (() => {
   };
 
   // The Spectrogram: COLS moments across, ROWS pitches up (20 Hz to 20 kHz), kept as levels in dB.
-  const COLS = 240, ROWS = 96;
+  const COLS = 480, ROWS = 256;
   let colours = null;
   function palette() {
     if (colours) return colours;
@@ -81,15 +81,20 @@ const SpectrumFx = (() => {
         mine.last = heard.sound[0];
         changed = true;
       }
-    } else if (heard && (mine.scrolling || heard.sound[0] !== mine.last || p.size !== mine.size)) {
+    } else if (heard && (mine.scrolling || heard.sound[0] !== mine.last || p.size !== mine.size || (big && mine.stride > 1))) {
       // Stopped: the second or so round the playback bar, laid out whole.
       const length = heard.sound[0].length, first = p.size / 2, span = Math.max(0, length - p.size);
-      for (let x = 0; x < COLS; x++) column(mine, x, heard.sound, first + (span * x) / (COLS - 1), p.size);
-      Object.assign(mine, { scrolling: false, last: heard.sound[0], size: p.size, length });
+      // (Every other moment will do for the small picture.)
+      const stride = big ? 1 : 2;
+      for (let x = 0; x < COLS; x += stride) {
+        column(mine, x, heard.sound, first + (span * x) / (COLS - 1), p.size);
+        for (let y = 0; stride > 1 && y < ROWS; y++) mine.levels[y * COLS + x + 1] = mine.levels[y * COLS + x];
+      }
+      Object.assign(mine, { scrolling: false, last: heard.sound[0], size: p.size, length, stride });
       changed = true;
     }
     const mark = heard && !heard.live ? (heard.at - p.size / 2) / Math.max(1, mine.length - p.size) : null;
-    const sign = [mine.last, mark, p.range, canvas.pointer && canvas.pointer.join(), width, height];
+    const sign = [mine.last, mine.stride, mark, p.range, canvas.pointer && canvas.pointer.join(), width, height];
     if (!changed && canvas.drawn && sign.every((v, i) => v === canvas.drawn[i])) return;
     canvas.drawn = sign;
     if (canvas.width !== width) canvas.width = width;
@@ -109,7 +114,7 @@ const SpectrumFx = (() => {
     const g = canvas.getContext('2d'), ratio = window.devicePixelRatio || 1;
     g.drawImage(mine.picture, 0, 0, width, height);
     g.font = `${10 * ratio}px system-ui`;
-    for (const f of [100, 1000, 10000]) {
+    for (const f of height > 400 * ratio ? [50, 100, 200, 500, 1000, 2000, 5000, 10000] : [100, 1000, 10000]) {
       const y = height * (1 - Math.log(f / 20) / Math.log(1000));
       g.fillStyle = 'rgba(255, 255, 255, .25)';
       g.fillRect(0, y, 8 * ratio, 1);
@@ -149,7 +154,7 @@ const SpectrumFx = (() => {
     const step = range > 72 ? 24 : 12;
     for (let db = 0; db > TOP - range; db -= step) g.fillRect(0, yAt(db), w, 1);
     g.fillStyle = '#98a0ab';
-    for (const f of [100, 1000, 10000]) g.fillText(f < 1000 ? `${f}` : `${f / 1000}k`, xAt(f) + 3, h - 4);
+    for (const f of w > 700 * ratio ? [50, 100, 200, 500, 1000, 2000, 5000, 10000] : [100, 1000, 10000]) g.fillText(f < 1000 ? `${f}` : `${f / 1000}k`, xAt(f) + 3, h - 4);
     for (let db = 0; db > TOP - range; db -= step) g.fillText(`${db}`, w - 22 * ratio, yAt(db) - 2);
     if (!heard) { canvas.drawn = null; return; }
 
@@ -187,7 +192,8 @@ const SpectrumFx = (() => {
 
   function tick() {
     timer = 0;
-    const all = [...document.querySelectorAll('canvas.spectrumFx')];
+    // (Full screen covers the rest, so only it is drawn.)
+    const all = [...(big || document).querySelectorAll('canvas.spectrumFx')];
     if (!all.length) return;
     layout();
     const began = performance.now();
@@ -236,6 +242,8 @@ const SpectrumFx = (() => {
       if (gram) { hold.checked = !hold.checked; p.freeze = hold.checked; } else mine.peaks = null;
       canvas.drawn = null;
     };
+    // (The two clicks of a double click cancel each other's freezing.)
+    canvas.ondblclick = (e) => { e.stopPropagation(); if (!big) open(track, fx); };
     const pick = (label, values, key, text) => {
       const el = make('select');
       for (const v of values) el.add(new Option(text(v), v));
@@ -248,7 +256,31 @@ const SpectrumFx = (() => {
     wake();
     return [canvas, readout, make('div', { className: 'spectrumRow' },
       pick('Range', RANGES, 'range', (v) => `${v} dB`), pick('Block', SIZES, 'size', (v) => `${v}`),
-      make('label', { className: 'check' }, hold, gram ? ' Freeze' : ' Peak hold'))];
+      make('label', { className: 'check' }, hold, gram ? ' Freeze' : ' Peak hold'),
+      make('button', { textContent: 'Full screen', className: 'spectrumOpen', title: 'Open it full screen (or double-click the picture)', onclick: () => open(track, fx) }))];
+  }
+
+  function open(track, fx) {
+    const name = Engine.FX[fx.type].name;
+    const shut = () => {
+      window.removeEventListener('keydown', keys, true);
+      big.remove();
+      big = null;
+      showChain(); // (the device's own controls take up what was changed here)
+      wake();
+    };
+    // Esc closes this alone, not what is under it; undo closes it too, as it remakes the effects.
+    const keys = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); shut(); }
+      else if ((e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key)) shut();
+    };
+    big = make('div', { className: 'spectrumFull device' });
+    big.tabIndex = -1;
+    big.append(make('div', { className: 'spectrumHead' }, make('b', { textContent: name }), make('button', { textContent: 'Close', title: 'Close (Esc)', onclick: shut })),
+      ...controls(track, fx));
+    document.body.append(big);
+    window.addEventListener('keydown', keys, true);
+    big.focus();
   }
 
   function pinButton(fx) {

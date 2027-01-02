@@ -177,6 +177,11 @@
   .spectrumRow { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .device .spectrumRow label { display: flex; gap: 4px; margin: 0; }
   .device .spectrumRow select { width: auto; }
+  .device.spectrumFull { position: fixed; inset: 0; z-index: 80; display: flex; flex-direction: column; gap: 8px; padding: 10px 14px; max-width: none; width: auto; border: 0; border-radius: 0; background: #1d2026; outline: none; }
+  .spectrumFull .spectrumHead { display: flex; justify-content: space-between; align-items: center; }
+  .spectrumFull .spectrumFx { flex: 1; min-height: 0; height: auto; }
+  .spectrumFull .spectrumRead { font-size: 14px; min-height: 18px; }
+  .spectrumFull .spectrumOpen { display: none; }
   .device .order button.on { background: var(--accent); color: #111; }
   .bandSoloBar { grid-column: 1 / -1; display: flex; gap: 6px; }
   .bandSolo { flex: 1; padding: 4px 6px; }
