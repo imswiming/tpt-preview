@@ -53,7 +53,7 @@
   const FX = {
     // These two show the sound at their place in the chain (spectrumfx.js) and leave it as it is.
     spectrum: {
-      looks: true, name: 'Spectrum', group: 'Resonance and spectral', controls: [], params: () => ({ range: 84, size: 4096, peak: false }),
+      looks: true, name: 'Spectrum', group: 'Resonance and spectral', controls: [], params: () => ({ range: 84, size: 4096, peak: false, hold: 3 }),
       live: () => ({ type: 'spectrum' }),
       apply: (DSP, t) => t,
     },

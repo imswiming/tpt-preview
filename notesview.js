@@ -566,6 +566,9 @@ const NotesView = (() => {
   el('dockDevices').onclick = () => show('devices');
   el('chainTrack').addEventListener('click', () => show('devices'));
   el('mapToggle').addEventListener('click', () => show('devices'));
+  // Back to the devices: the button on the roll, or a click on the track's header.
+  el('clipCol').prepend(Object.assign(document.createElement('button'), { id: 'nvClose', textContent: 'Close', title: 'Back to the devices', onclick: () => show('devices') }));
+  el('lanes').addEventListener('click', (e) => { if (mode === 'notes' && e.target.closest('.head') && !e.target.closest('button, input, select, label')) show('devices'); });
   // Double-click on a MIDI lane opens its notes.
   el('lanes').addEventListener('dblclick', (e) => {
     const track = rollTrack();

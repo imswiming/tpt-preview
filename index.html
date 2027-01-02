@@ -199,7 +199,41 @@
   #chain { display: flex; gap: 3px; }
   /* A pinned Spectrum stands at the right-hand end of the dock and stays there as it scrolls. */
   #chain:has(> .pinned) { display: contents; }
-  .device.spectrumDevice { width: 320px; }
+  .device.spectrumDevice:not(.folded) { width: var(--wide, 600px); min-width: 260px; max-width: none; }
+  .device.spectrumDevice:not(.folded):not(.mapModule) { position: relative; }
+  .device.spectrumDevice.pinned:not(.folded):not(.mapModule) { position: sticky; }
+  /* The picture takes the card's height; its settings are one row under it. */
+  .device.spectrumDevice:not(.mapModule) > .body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; flex-wrap: nowrap; align-content: stretch; align-items: stretch; gap: 2px; padding: 4px 8px; overflow: hidden; }
+  .device.spectrumDevice:not(.mapModule) > .body > .spectrumFx { flex: 1 1 0; min-height: 40px; height: auto; }
+  .device.spectrumDevice:not(.mapModule) > .body > .spectrumRead { flex: none; }
+  .device.spectrumDevice:not(.mapModule) .spectrumRow { flex: none; flex-wrap: nowrap; overflow: hidden; font-size: 11px; }
+  .device .spectrumRow button, .device .spectrumRow select { font-size: 11px; padding: 0 5px; }
+  .spectrumGrip { position: absolute; top: 0; bottom: 0; right: 0; width: 6px; cursor: ew-resize; touch-action: none; }
+  .device.pinned > .spectrumGrip { right: auto; left: 0; }
+  .spectrumGrip:hover { background: var(--accent); opacity: .5; }
+  .device.folded > .spectrumGrip, .device.mapModule > .spectrumGrip { display: none; }
+  /* A level meter down the right of each instrument and effect, and room between the cards. */
+  #dock, #dock #chain { gap: 8px; }
+  #chain > .device:has(> .fxMeter) { padding-right: 9px; }
+  #chain > .device:has(> .fxMeter):not(.pinned) { position: relative; }
+  body #chain > .device.folded:has(> .fxMeter), body #chain > .device.fxGroupHead:has(> .fxMeter) { width: 37px; min-width: 37px; max-width: 37px; }
+  .fxMeter { position: absolute; top: 3px; bottom: 3px; right: 1px; width: 7px; display: flex; gap: 1px; }
+  .fxMeter > i { flex: 1; position: relative; background: #0c0e12; border-radius: 1px; }
+  .fxMeter > i > b { position: absolute; inset: 0; background: linear-gradient(to top, #3ecf6e 70%, #e8c547 90%, #ff7a45); clip-path: inset(100% 0 0 0); }
+  .fxMeter > i > s { position: absolute; left: 0; right: 0; height: 1px; background: #e6e9ee; }
+  .fxMeter > i.over, .fxMeter > i.over > b { background: #ff3b30; }
+  html[data-theme="light"] .fxMeter > i { background: #cfd4dc; }
+  html[data-theme="light"] .fxMeter > i > s { background: #222; }
+  /* The strips along the bottom, each in a box of its own, a line and a name between them. */
+  .footDiv { flex: none; align-self: stretch; display: flex; align-items: center; border-left: 2px solid #8b95ab; padding-left: 6px; font-size: 10px; color: var(--dim); }
+  .footDiv:has(+ canvas[hidden]) { display: none; }
+  html[data-theme] #dockFoot canvas { border: 1px solid #8b95ab; }
+  /* Beside a pinned analyser the card for adding effects is only its button. */
+  #dock:has(.device.pinned) .device.add:not(.subFx) { min-width: 0; width: 46px; }
+  #dock:has(.device.pinned) .device.add:not(.subFx) > .title, #dock:has(.device.pinned) .device.add:not(.subFx) small { display: none; }
+  #dock:has(.device.pinned) .device.add:not(.subFx) > .body { padding: 4px; align-content: center; flex: 1; }
+  #dock:has(.device.pinned) .device.add:not(.subFx) button { font-size: 0; padding: 6px 0; width: 100%; }
+  #dock:has(.device.pinned) .device.add:not(.subFx) button::after { content: '+'; font-size: 20px; }
   .device.pinned:not(.mapModule) { order: 999; position: sticky; right: 0; z-index: 5; border-left: 2px solid var(--accent); }
   .spectrumFx { width: 100%; height: 96px; background: #15171b; border-radius: var(--radius-s); cursor: crosshair; }
   .spectrumRead { font-size: 11px; color: var(--accent); min-height: 14px; }
@@ -271,7 +305,7 @@
   .device > .title .foldName { display: none; }
   .device.mapModule > .title .foldBtn { display: none; }
   body .device.folded:not(.mapModule), body .device.fxGroupHead { display: flex; width: 28px; min-width: 28px; max-width: 28px; resize: none; }
-  body .device.folded:not(.mapModule) > :not(.title) { display: none !important; }
+  body .device.folded:not(.mapModule) > :not(.title):not(.fxMeter) { display: none !important; }
   #dock .device.folded:not(.mapModule) > .title, #dock .device.fxGroupHead > .title { display: flex; flex: 1; min-height: 0; flex-direction: row; justify-content: flex-start; writing-mode: vertical-rl; padding: 6px 2px; gap: 8px; white-space: nowrap; overflow: hidden; }
   .device.folded > .title label, .device.fxGroupHead > .title label { flex-direction: row; }
   .device.folded:not(.mapModule) > .title > :not(label):not(.foldBtn):not(.foldName):not(.power) { display: none; }
@@ -833,6 +867,13 @@
   #dockFoot { flex: none; display: flex; justify-content: flex-end; gap: 6px; padding: 3px 8px; background: var(--panel); border-top: 1px solid #000; }
   #dockFoot canvas { height: 24px; width: min(240px, 40vw); background: #15181d; border: 1px solid #000; border-radius: 3px; cursor: pointer; touch-action: none; }
   #dockFoot canvas[hidden] { display: none; }
+  #dockNav { display: flex; gap: 4px; margin-right: auto; flex: none; }
+  #dockNav button { font-size: 12px; padding: 1px 10px; }
+  #dockNav button.on { background: var(--accent); color: #000; }
+  /* What is left of the tab row: the edge the dock is sized by. (Its buttons are pressed by the
+     scripts only; Mix devices is moved into the Menu.) */
+  #dockTabs#dockTabs { height: 5px; min-height: 0; padding: 0; overflow: hidden; }
+  #dockTabs > * { display: none; }
 
   /* The look: compact dark (or light) bars, flat buttons, the transport in the middle. */
   #transport { display: flex; align-items: center; gap: 6px; }
@@ -1109,14 +1150,11 @@
 </div>
 
 <div id="dockTabs">
-  <button id="chainMaster" class="on" title="The master's own effect chain, on the whole mix">Master</button>
   <button id="chainDevices" title="The devices that work on the whole mix: beat grid, de-flange, equalizer, limiters, widener and the rest">Mix devices</button>
   <button id="chainTrack" hidden></button>
   <button id="dockNotes" hidden title="The selected track's notes, on a piano roll">Notes</button>
   <button id="dockWave" class="on" hidden title="The waveform editor">Waveform</button>
   <button id="dockDevices" hidden title="The selected track's instrument and effects">Devices</button>
-  <button id="mapToggle" hidden title="The selected track's effects as boxes and cables: split the sound into paths, or feed it back">Chain map</button>
-  <small>Click a track to see its chain.</small>
 </div>
 <div id="notesView" hidden>
   <div id="clipCol">
@@ -1332,8 +1370,16 @@
   </section>
 </div>
 <div id="dockFoot">
+  <span id="dockNav">
+    <button id="chainMaster" class="on" title="The master's own effect chain, on the whole mix">Master</button>
+    <button id="mapToggle" title="The selected track's effects as boxes and cables: split the sound into paths, or feed it back">Chain map</button>
+    <button id="masterSpec" title="The spectrum of what comes out at the end of the Master, at the right of whichever chain is shown">Spectrum</button>
+  </span>
+  <span class="footDiv">Song</span>
   <canvas id="ovSong" title="The whole song. Press or drag to move along it; drag an edge of the box to zoom. Mouse wheel scrolls, Ctrl+wheel zooms. Click a waveform to set where playback starts. In multi-track mode, hold Shift and drag a track to move it by hand. Space plays and stops." hidden></canvas>
+  <span class="footDiv">Notes</span>
   <canvas id="ovNotes" title="The track's notes. Press or drag to move along them." hidden></canvas>
+  <span class="footDiv">Effects</span>
   <canvas id="ovChain" title="The devices. Press or drag to move along them."></canvas>
 </div>
 
@@ -1384,6 +1430,7 @@
 <script src="simplerui.js"></script>
 <script src="fxdrag.js"></script>
 <script src="fxgroup.js"></script>
+<script src="fxmeter.js"></script>
 <script src="trackmenu.js"></script>
 <script src="replay.js"></script>
 <script src="drumui.js"></script>
